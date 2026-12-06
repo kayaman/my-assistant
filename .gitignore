@@ -1,0 +1,37 @@
+# secrets & credentials
+.env
+.env.*
+!.env.example
+secrets.h
+*.pem
+*.key
+*.keystore
+*.jks
+key.properties
+google-services.json
+GoogleService-Info.plist
+client_secret*.json
+
+# node / build
+node_modules/
+dist/
+build/
+coverage/
+.turbo/
+*.tsbuildinfo
+
+# cdk
+infra/cdk.out/
+cdk.context.local.json
+
+# flutter
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/build/
+
+# editors / os
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
