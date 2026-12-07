@@ -59,7 +59,7 @@ describe('makeSnippet', () => {
     ]);
   });
 
-  it('matches whole words only', () => {
+  it('matches at word starts only', () => {
     const s = makeSnippet('cart is not art; art is here', ['art']);
     expect(s.highlights).toEqual([
       [12, 15],
@@ -73,6 +73,34 @@ describe('makeSnippet', () => {
     expect(s.snippet.startsWith('word')).toBe(true);
     expect(s.snippet.endsWith('…')).toBe(true);
     expect(s.highlights).toEqual([]);
+  });
+
+  it('highlights prefix matches of the query terms, diacritics folded', () => {
+    const s = makeSnippet('Café notes: the cafeteria opens at 8, unlike the cafe.', ['cafe']);
+    expect(marked(s)).toEqual(['Café', 'cafeteria', 'cafe']);
+  });
+
+  it('stays fast on a huge body full of prefix matches (regression: was quadratic)', () => {
+    // ~200K chars, 3000 distinct words all starting with 'a'.
+    const words: string[] = [];
+    let len = 0;
+    for (let i = 0; len < 200_000; i++) {
+      const w = `a${(i % 3000).toString(36)}`;
+      words.push(w);
+      len += w.length + 1;
+    }
+    const text = words.join(' ');
+    const docTerms = [...new Set(words)];
+    expect(docTerms.length).toBe(3000);
+
+    for (const terms of [['a'], docTerms]) {
+      const t0 = performance.now();
+      const s = makeSnippet(text, terms);
+      const ms = performance.now() - t0;
+      expect(ms).toBeLessThan(100);
+      expect(s.highlights.length).toBeGreaterThan(10);
+      expect(marked(s).every((w) => w.startsWith('a'))).toBe(true);
+    }
   });
 
   it('handles empty text', () => {

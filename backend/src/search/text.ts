@@ -10,13 +10,16 @@ const MARKS = /\p{M}/gu;
  * length as `s` and offsets found in the folded text are valid in the original.
  */
 export function fold(text: string): string {
-  let out = '';
-  for (const ch of text) {
-    const lower = ch.toLowerCase();
-    const bare = lower.normalize('NFD').replace(MARKS, '');
-    out += bare.length === ch.length ? bare : lower.length === ch.length ? lower : ch;
-  }
-  return out;
+  // ASCII in bulk; every other code point on its own (most text is mostly ASCII).
+  return text.replace(/[A-Z]+/g, (s) => s.toLowerCase()).replace(NON_ASCII, foldChar);
+}
+
+const NON_ASCII = /[^\0-\x7f]/gu;
+
+function foldChar(ch: string): string {
+  const lower = ch.toLowerCase();
+  const bare = lower.normalize('NFD').replace(MARKS, '');
+  return bare.length === ch.length ? bare : lower.length === ch.length ? lower : ch;
 }
 
 /** Markdown to searchable plain text on a single line: syntax dropped, words kept. */
@@ -42,31 +45,41 @@ export type Snippet = { snippet: string; highlights: [number, number][] };
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** [start, end) of every whole-word occurrence of `terms` (already folded) in `text`. */
+/** Only this much of the (folded) text is scanned for matches; snippets come from its start. */
+export const MAX_SCAN_CHARS = 64 * 1024;
+/** At most this many distinct terms are highlighted. */
+export const MAX_TERMS = 16;
+
+/**
+ * [start, end) of every word in `text` that starts with one of the first MAX_TERMS distinct
+ * `terms` (folded here too), within the first MAX_SCAN_CHARS characters. One combined regex, one pass: the
+ * cost does not grow with the number of document terms a prefix or fuzzy query expanded to.
+ */
 export function findTerms(text: string, terms: readonly string[]): [number, number][] {
-  const folded = fold(text);
+  const uniq = new Set<string>();
+  for (const t of terms) {
+    if (uniq.size >= MAX_TERMS) break;
+    const f = fold(t);
+    if (f) uniq.add(f);
+  }
+  if (!uniq.size) return [];
+  const re = new RegExp(
+    `(?<![\\p{L}\\p{N}])(?:${[...uniq].map(escapeRe).join('|')})[\\p{L}\\p{N}]*`,
+    'giu',
+  );
+  const folded = fold(text.slice(0, MAX_SCAN_CHARS));
   const out: [number, number][] = [];
-  for (const term of new Set(terms.map(fold).filter(Boolean))) {
-    const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(term)}(?![\\p{L}\\p{N}])`, 'gu');
-    for (const m of folded.matchAll(re)) out.push([m.index, m.index + term.length]);
-  }
-  out.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
-  // Drop ranges nested in, or overlapping, an earlier one.
-  const merged: [number, number][] = [];
-  for (const r of out) {
-    const last = merged.at(-1);
-    if (last && r[0] < last[1]) last[1] = Math.max(last[1], r[1]);
-    else merged.push([r[0], r[1]]);
-  }
-  return merged;
+  // Matches never overlap and come in order; each extends to the end of its word.
+  for (const m of folded.matchAll(re)) out.push([m.index, m.index + m[0].length]);
+  return out;
 }
 
 const ELLIPSIS = '…';
 
 /**
- * About `size` characters of `text` around the first occurrence of any of `terms` (the
- * document terms MiniSearch matched), with the [start, end) offsets of every occurrence that
- * falls inside the snippet. Without an occurrence, the start of the text.
+ * About `size` characters of `text` around the first word starting with any of `terms` (the
+ * query's own terms, not the document terms they expanded to), with the [start, end) offsets
+ * of every such word inside the snippet. Without an occurrence, the start of the text.
  */
 export function makeSnippet(text: string, terms: readonly string[], size = 160): Snippet {
   if (!text) return { snippet: '', highlights: [] };

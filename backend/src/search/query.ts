@@ -101,7 +101,11 @@ export async function searchVault(v: string, q: string, limit: number): Promise<
     } catch (err) {
       console.warn(`search: no body for ${v}/${String(item.id)}`, err);
     }
-    return { note: toMeta(item), ...makeSnippet(text, r.terms), score: r.score };
+    // The query's own terms first, highlighted as prefixes. r.terms (every document term a
+    // prefix or fuzzy match expanded to; thousands for a one-letter query) only fill up the
+    // remaining slots of findTerms' cap, so a fuzzy match ('maintenence') is still marked.
+    const terms = [...r.queryTerms, ...r.terms];
+    return { note: toMeta(item), ...makeSnippet(text, terms), score: r.score };
   });
   return { hits };
 }

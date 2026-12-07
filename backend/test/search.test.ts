@@ -189,8 +189,32 @@ describe('GET search: results', () => {
       { id: 'n2', title: 'B', body: 'cat' },
     ]);
     expect((await search({ q: 'moto' })).json.hits).toHaveLength(1);
-    expect((await search({ q: 'maintenence' })).json.hits).toHaveLength(1); // typo
+    const typo = (await search({ q: 'maintenence' })).json.hits;
+    expect(typo).toHaveLength(1);
+    // The fuzzy match is highlighted too.
+    const [a, b] = typo[0].highlights[0];
+    expect(typo[0].snippet.slice(a, b)).toBe('maintenance');
     expect((await search({ q: 'cot' })).json.hits).toHaveLength(0); // too short for fuzzy
+  });
+
+  it('a short query over a huge note answers quickly (regression: quadratic snippets)', async () => {
+    role('viewer');
+    const words: string[] = [];
+    let len = 0;
+    for (let i = 0; len < 200_000; i++) {
+      const w = `a${(i % 3000).toString(36)}`;
+      words.push(w);
+      len += w.length + 1;
+    }
+    vault([{ id: 'big', title: 'Big', body: words.join(' ') }]);
+    await search({ q: 'zzz' }); // load and cache the index outside the measurement
+    const t0 = performance.now();
+    const res = await search({ q: 'a' });
+    const ms = performance.now() - t0;
+    const hit = (res.json as SearchRes).hits[0]!;
+    expect(hit.note.id).toBe('big');
+    expect(hit.highlights.length).toBeGreaterThan(10);
+    expect(ms).toBeLessThan(250);
   });
 
   it('skips notes deleted since they were indexed', async () => {
