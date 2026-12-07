@@ -1,6 +1,8 @@
 import type {
   BacklinksRes,
   HistoryRes,
+  Member,
+  MembersRes,
   Note,
   NoteMeta,
   TagsRes,
@@ -11,6 +13,7 @@ import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 }
 import { requireRole } from '../auth';
 import { claims, empty, HttpError, ifMatch, json, optionalIfMatch, readJson } from '../http';
 import { createFolder, deleteFolder, getTree } from '../repo/folders';
+import { changeRole, inviteMember, listMembers, removeMember } from '../repo/members';
 import {
   backlinks,
   createNote,
@@ -125,6 +128,31 @@ export const routes: Record<string, Route> = {
     await requireRole(vault(c), c.sub, 'viewer');
     const res: TagsRes = { tags: await tagCounts(vault(c)) };
     return json(200, res);
+  },
+
+  // M7: sharing (repo/members.ts).
+  'GET /api/vaults/{vaultId}/members': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const res: MembersRes = { members: await listMembers(vault(c)) };
+    return json(200, res);
+  },
+
+  'POST /api/vaults/{vaultId}/members': async (c) => {
+    await requireRole(vault(c), c.sub, 'owner');
+    const res: Member = await inviteMember(vault(c), c.sub, readJson(c.event));
+    return json(201, res);
+  },
+
+  'PATCH /api/vaults/{vaultId}/members/{memberKey}': async (c) => {
+    await requireRole(vault(c), c.sub, 'owner');
+    const res: Member = await changeRole(vault(c), c.params.memberKey ?? '', readJson(c.event));
+    return json(200, res);
+  },
+
+  'DELETE /api/vaults/{vaultId}/members/{memberKey}': async (c) => {
+    const role = await requireRole(vault(c), c.sub, 'viewer');
+    await removeMember(vault(c), c.sub, role, c.params.memberKey ?? '');
+    return empty(204);
   },
 };
 

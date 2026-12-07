@@ -138,6 +138,44 @@ describe('bootstrapUser', () => {
     });
   });
 
+  it('acceptance deletes the vault-side invite mirror in the same transaction', async () => {
+    ddb.on(GetCommand).resolves({});
+    ddb.on(GetCommand, { Key: { PK: 'VAULT#v2', SK: 'META' } }).resolves({
+      Item: { PK: 'VAULT#v2', SK: 'META', id: 'v2', name: 'Renamed', ownerId: 'u0' },
+    });
+    ddb.on(QueryCommand, { KeyConditionExpression: 'PK = :pk' }).resolves({
+      Items: [
+        {
+          PK: 'INVITE#marco@gmail.com',
+          SK: 'VAULT#v2',
+          vaultId: 'v2',
+          role: 'viewer',
+          vaultName: 'Shared',
+        },
+      ],
+    });
+    ddb.on(TransactWriteCommand).resolves({});
+
+    const res = await bootstrapUser(me);
+
+    const accept = ddb
+      .commandCalls(TransactWriteCommand)
+      .map((c) => c.args[0].input.TransactItems!)
+      .find((items) => items.some((i) => i.Delete))!;
+    expect(accept.filter((i) => i.Delete).map((i) => i.Delete!.Key)).toEqual([
+      { PK: 'INVITE#marco@gmail.com', SK: 'VAULT#v2' },
+      { PK: 'VAULT#v2', SK: 'INVITE#marco@gmail.com' },
+    ]);
+    // The vault was renamed after the invite: the membership takes the current name.
+    const put = accept.find((i) => i.Put)!.Put!.Item!;
+    expect(put).toMatchObject({ SK: 'MEMBER#u1', vaultName: 'Renamed', role: 'viewer' });
+    expect(res.vaults.find((v) => v.id === 'v2')).toEqual({
+      id: 'v2',
+      name: 'Renamed',
+      role: 'viewer',
+    });
+  });
+
   it('skips invites when email unverified', async () => {
     ddb.on(GetCommand).resolves({});
     ddb.on(QueryCommand).resolves({ Items: [] });

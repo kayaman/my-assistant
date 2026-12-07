@@ -9,6 +9,10 @@
  *   Member   VAULT#v            MEMBER#sub                  USER#sub / VAULT#v
  *            { vaultId, vaultName (denormalized), role, userId }
  *   Invite   INVITE#email       VAULT#v                     -
+ *            { vaultId, vaultName, email, role, invitedBy, createdAt }
+ *   InviteMx VAULT#v            INVITE#email                -
+ *            { vaultId, email, role, invitedBy, createdAt }. Mirror of the Invite so a vault
+ *            can list its pending invites; always written/deleted in the Invite's transaction.
  *   Note     VAULT#v            NOTE#id                     -
  *            { id, path, pathKey, title, tags[], linkTargets[], version, updatedAt,
  *              updatedBy, s3VersionId }. The body lives in DATA_BUCKET at
@@ -48,6 +52,10 @@ export const keys = {
   invite: (email: string, vaultId: string): Key => ({
     PK: `INVITE#${email}`,
     SK: `VAULT#${vaultId}`,
+  }),
+  inviteMirror: (vaultId: string, email: string): Key => ({
+    PK: `VAULT#${vaultId}`,
+    SK: `INVITE#${email}`,
   }),
   note: (v: string, id: string): Key => ({ PK: `VAULT#${v}`, SK: `NOTE#${id}` }),
   noteVer: (v: string, id: string, version: number): Key => ({

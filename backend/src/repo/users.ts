@@ -58,15 +58,22 @@ async function acceptInvites(sub: string, email: string): Promise<VaultSummary[]
   );
   const accepted: VaultSummary[] = [];
   for (const inv of Items) {
+    // The invite's vaultName is a snapshot; a rename since then only updated META.
+    const meta = await ddb.send(
+      new GetCommand({ TableName: TABLE, Key: keys.vault(inv.vaultId), ConsistentRead: true }),
+    );
+    const vaultName: string = meta?.Item?.name ?? inv.vaultName;
     await ddb.send(
       new TransactWriteCommand({
         TransactItems: [
-          memberPut(inv.vaultId, inv.vaultName, sub, inv.role),
+          memberPut(inv.vaultId, vaultName, sub, inv.role),
           { Delete: { TableName: TABLE, Key: keys.invite(email, inv.vaultId) } },
+          // The vault-side mirror (M7) that lets the vault list its pending invites.
+          { Delete: { TableName: TABLE, Key: keys.inviteMirror(inv.vaultId, email) } },
         ],
       }),
     );
-    accepted.push({ id: inv.vaultId, name: inv.vaultName, role: inv.role });
+    accepted.push({ id: inv.vaultId, name: vaultName, role: inv.role });
   }
   return accepted;
 }
