@@ -129,6 +129,59 @@ describe('NotesStack', () => {
     expect(domain.DependsOn).toContain(appA);
   });
 
+  it('every notes API contract route exists behind the JWT authorizer', () => {
+    const routeKeys = [
+      'POST /api/vaults',
+      'PATCH /api/vaults/{vaultId}',
+      'GET /api/vaults/{vaultId}/tree',
+      'POST /api/vaults/{vaultId}/folders',
+      'DELETE /api/vaults/{vaultId}/folders',
+      'POST /api/vaults/{vaultId}/notes',
+      'GET /api/vaults/{vaultId}/notes/{noteId}',
+      'PUT /api/vaults/{vaultId}/notes/{noteId}',
+      'DELETE /api/vaults/{vaultId}/notes/{noteId}',
+      'GET /api/vaults/{vaultId}/notes/{noteId}/history',
+      'GET /api/vaults/{vaultId}/notes/{noteId}/history/{version}',
+      'POST /api/vaults/{vaultId}/notes/{noteId}/restore',
+      'GET /api/vaults/{vaultId}/notes/{noteId}/backlinks',
+      'GET /api/vaults/{vaultId}/tags',
+    ];
+    for (const RouteKey of routeKeys) {
+      t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey, AuthorizationType: 'JWT' });
+    }
+    const all = Object.values(t.findResources('AWS::ApiGatewayV2::Route'));
+    expect(all).toHaveLength(routeKeys.length + 1); // + GET /api/me
+  });
+
+  it('api function gets TABLE_NAME + DATA_BUCKET and read/write on the data bucket', () => {
+    const fns = t.findResources('AWS::Lambda::Function', {
+      Properties: {
+        Environment: {
+          Variables: Match.objectLike({
+            TABLE_NAME: Match.anyValue(),
+            DATA_BUCKET: Match.anyValue(),
+          }),
+        },
+      },
+    });
+    const [logicalId, fn] = Object.entries(fns)[0]!;
+    expect(fn.Properties).toMatchObject({ Runtime: 'nodejs22.x', Architectures: ['arm64'] });
+    const role = fn.Properties.Role['Fn::GetAtt'][0];
+    const policies = Object.values(t.findResources('AWS::IAM::Policy')).filter((p) =>
+      p.Properties.Roles.some((r: { Ref: string }) => r.Ref === role),
+    );
+    const actions = policies.flatMap((p) =>
+      p.Properties.PolicyDocument.Statement.flatMap((s: { Action: string | string[] }) => s.Action),
+    );
+    expect(actions).toEqual(
+      expect.arrayContaining(['s3:GetObject*', 's3:PutObject', 's3:DeleteObject*']),
+    );
+    expect(actions).toEqual(
+      expect.arrayContaining(['dynamodb:UpdateItem', 'dynamodb:Query', 'dynamodb:BatchGetItem']),
+    );
+    expect(logicalId).toMatch(/^ApiFn/);
+  });
+
   it('me function gets table + pool env', () => {
     t.hasResourceProperties('AWS::Lambda::Function', {
       Runtime: 'nodejs22.x',
