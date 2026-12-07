@@ -21,8 +21,11 @@
  *   GET    /api/vaults/{vaultId}/notes/{noteId}/backlinks      -> BacklinksRes
  *   GET    /api/vaults/{vaultId}/tags                          -> TagsRes
  *
- * Errors: { error: string } with 400 bad input, 403 role too low / not a member,
- * 404 unknown note, 409 conflict, 428 missing If-Match.
+ * Errors: { error: ErrorCode | string } with 400 bad input, 403 role too low / not a member,
+ * 404 unknown note, 409 conflict (version_conflict | path_taken | folder_not_empty),
+ * 413 too_large (body over MAX_NOTE_BYTES), 428 missing If-Match.
+ * GET history/{version}: body, version, updatedAt, updatedBy and tags are that version's;
+ * path and title are the note's current ones (past paths are not recorded).
  */
 import type { Role } from './roles';
 
@@ -56,7 +59,23 @@ export type HistoryEntry = { version: number; updatedAt: string; updatedBy: stri
 export type HistoryRes = { versions: HistoryEntry[] };
 export type BacklinksRes = { notes: NoteMeta[] };
 export type TagsRes = { tags: { tag: string; count: number }[] };
-export type ApiError = { error: string };
+export type ErrorCode =
+  | 'version_conflict'
+  | 'path_taken'
+  | 'folder_not_empty'
+  | 'too_large'
+  | 'forbidden'
+  | 'not_found'
+  | 'note_not_found'
+  | 'version_not_found'
+  | 'if_match_required'
+  | 'invalid_if_match'
+  | 'invalid_json'
+  | 'invalid_body'
+  | 'invalid_name'
+  | 'invalid_path'
+  | 'invalid_version';
+export type ApiError = { error: ErrorCode | (string & {}) };
 
 /** Max note body size accepted by PUT/POST (bytes, UTF-8). */
 export const MAX_NOTE_BYTES = 1_000_000;
