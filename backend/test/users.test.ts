@@ -10,6 +10,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 process.env.TABLE_NAME = 'T';
 const { bootstrapUser, refreshMe } = await import('../src/repo/users');
+const { txRetry } = await import('../src/db/tx');
+txRetry.sleep = async () => {};
 
 const ddb = mockClient(DynamoDBDocumentClient);
 const me = { sub: 'u1', email: 'Marco@Gmail.com', emailVerified: true, name: 'Marco' };
@@ -287,5 +289,134 @@ describe('refreshMe (returning user)', () => {
         String(c.args[0].input.ExpressionAttributeValues?.[':pk']).startsWith('INVITE#'),
       );
     expect(inviteQueries).toHaveLength(0);
+  });
+});
+
+describe('acceptInvites: races with the owner and with existing memberships', () => {
+  const profile = { id: 'u1', email: 'marco@gmail.com', name: 'Marco', emailVerified: true };
+  const invite = (vaultId: string, role: string) => ({
+    PK: 'INVITE#marco@gmail.com',
+    SK: `VAULT#${vaultId}`,
+    vaultId,
+    role,
+    vaultName: `Vault ${vaultId}`,
+  });
+  type Items = { Put?: { Item?: Record<string, unknown> }; Delete?: { Key?: unknown } }[];
+  const txCalls = () => ddb.commandCalls(TransactWriteCommand);
+  /** A cancellation whose reason is `code` at the items `which` picks, None elsewhere. */
+  const cancelAt = (
+    items: Items,
+    which: (i: Items[number]) => boolean,
+    code = 'ConditionalCheckFailed',
+  ) =>
+    Object.assign(new Error('cancelled'), {
+      name: 'TransactionCanceledException',
+      CancellationReasons: items.map((i) => ({ Code: which(i) ? code : 'None' })),
+    });
+  const isMemberPut = (i: Items[number]) => i.Put?.Item?.SK === 'MEMBER#u1';
+  const isInviteDelete = (i: Items[number]) =>
+    (i.Delete?.Key as { PK?: string } | undefined)?.PK === 'INVITE#marco@gmail.com';
+  const invitesAre = (...items: Record<string, unknown>[]) =>
+    ddb.on(QueryCommand, { KeyConditionExpression: 'PK = :pk' }).resolves({ Items: items });
+  const membershipsAre = (...items: Record<string, unknown>[]) =>
+    ddb.on(QueryCommand, { IndexName: 'GSI1' }).resolves({ Items: items });
+
+  it('reads invites consistently and conditions every write of the acceptance', async () => {
+    invitesAre(invite('v2', 'editor'));
+    membershipsAre();
+    ddb.on(TransactWriteCommand).resolves({});
+
+    await refreshMe(profile);
+
+    const q = ddb
+      .commandCalls(QueryCommand)
+      .find(
+        (c) => c.args[0].input.ExpressionAttributeValues?.[':pk'] === 'INVITE#marco@gmail.com',
+      )!;
+    expect(q.args[0].input.ConsistentRead).toBe(true);
+
+    const items = txCalls()[0]!.args[0].input.TransactItems!;
+    const put = items.find((i) => i.Put)!.Put!;
+    expect(put.ConditionExpression).toBe('attribute_not_exists(PK)');
+    const [inv, mirror] = items.filter((i) => i.Delete).map((i) => i.Delete!);
+    expect(inv!.Key).toEqual({ PK: 'INVITE#marco@gmail.com', SK: 'VAULT#v2' });
+    expect(inv!.ConditionExpression).toBe('attribute_exists(PK) AND #role = :role');
+    expect(inv!.ExpressionAttributeNames).toEqual({ '#role': 'role' });
+    expect(inv!.ExpressionAttributeValues).toEqual({ ':role': 'editor' });
+    expect(mirror!.Key).toEqual({ PK: 'VAULT#v2', SK: 'INVITE#marco@gmail.com' });
+    expect(mirror!.ConditionExpression).toBe('attribute_exists(PK)');
+  });
+
+  it('a member already in the vault keeps their role; the stale invite and mirror go away', async () => {
+    invitesAre(invite('v2', 'editor'));
+    // The owner downgraded the member to viewer after the invite raced their first login.
+    membershipsAre(memberItem('v2', 'Vault v2', 'viewer'));
+    ddb.on(TransactWriteCommand).callsFake((input: { TransactItems: Items }) => {
+      if (input.TransactItems.some(isMemberPut)) throw cancelAt(input.TransactItems, isMemberPut);
+      return {};
+    });
+
+    const res = await refreshMe(profile);
+
+    expect(txCalls()).toHaveLength(2);
+    const cleanup = txCalls()[1]!.args[0].input.TransactItems!;
+    // The member is not touched at all.
+    expect(cleanup.every((i) => i.Delete)).toBe(true);
+    expect(cleanup.map((i) => i.Delete!.Key)).toEqual([
+      { PK: 'INVITE#marco@gmail.com', SK: 'VAULT#v2' },
+      { PK: 'VAULT#v2', SK: 'INVITE#marco@gmail.com' },
+    ]);
+    expect(cleanup[0]!.Delete!.ConditionExpression).toBe('attribute_exists(PK) AND #role = :role');
+    expect(cleanup[0]!.Delete!.ExpressionAttributeValues).toEqual({ ':role': 'editor' });
+    expect(cleanup[1]!.Delete!.ConditionExpression).toBe('attribute_exists(PK)');
+    // The real role, from the membership, not the invite's.
+    expect(res.vaults).toEqual([{ id: 'v2', name: 'Vault v2', role: 'viewer' }]);
+  });
+
+  it('an invite changed or cancelled since it was read is skipped; the rest go through', async () => {
+    invitesAre(invite('v2', 'editor'), invite('v3', 'viewer'));
+    membershipsAre(memberItem('v1', 'My Notes', 'owner'));
+    ddb.on(TransactWriteCommand).callsFake((input: { TransactItems: Items }) => {
+      if (input.TransactItems.some((i) => i.Put?.Item?.vaultId === 'v2'))
+        throw cancelAt(input.TransactItems, isInviteDelete);
+      return {};
+    });
+
+    const res = await refreshMe(profile);
+
+    // Only the two acceptance attempts: no cleanup and no member write for v2.
+    expect(txCalls()).toHaveLength(2);
+    expect(res.vaults).toEqual([
+      { id: 'v1', name: 'My Notes', role: 'owner' },
+      { id: 'v3', name: 'Vault v3', role: 'viewer' },
+    ]);
+  });
+
+  it('an unexpected error on one invite is logged and does not fail /me', async () => {
+    invitesAre(invite('v2', 'editor'), invite('v3', 'viewer'));
+    membershipsAre(memberItem('v1', 'My Notes', 'owner'));
+    ddb.on(TransactWriteCommand).callsFake((input: { TransactItems: Items }) => {
+      if (input.TransactItems.some((i) => i.Put?.Item?.vaultId === 'v2')) throw new Error('boom');
+      return {};
+    });
+
+    const res = await refreshMe(profile);
+
+    expect(res.vaults.map((v) => v.id)).toEqual(['v1', 'v3']);
+  });
+
+  it('retries a TransactionConflict', async () => {
+    invitesAre(invite('v2', 'editor'));
+    membershipsAre();
+    let calls = 0;
+    ddb.on(TransactWriteCommand).callsFake((input: { TransactItems: Items }) => {
+      if (++calls === 1) throw cancelAt(input.TransactItems, () => true, 'TransactionConflict');
+      return {};
+    });
+
+    const res = await refreshMe(profile);
+
+    expect(txCalls()).toHaveLength(2);
+    expect(res.vaults).toEqual([{ id: 'v2', name: 'Vault v2', role: 'editor' }]);
   });
 });

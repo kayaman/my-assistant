@@ -2,6 +2,7 @@ import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dyn
 import { normalizeEmail, type Role } from '@notes/core';
 import { ddb, TABLE } from '../db/client';
 import { keys } from '../db/keys';
+import { canceledAt, type TxItem, transact } from '../db/tx';
 
 export type VaultSummary = { id: string; name: string; role: Role };
 export type Me = { user: { id: string; email: string; name: string }; vaults: VaultSummary[] };
@@ -45,8 +46,78 @@ export function memberPut(vaultId: string, vaultName: string, sub: string, role:
 }
 
 /**
+ * Deletes of an invite (only while it still holds the role that was read) and of its
+ * vault-side mirror (M7), which lets the vault list its pending invites.
+ */
+function inviteDeletes(email: string, vaultId: string, role: string): TxItem[] {
+  return [
+    {
+      Delete: {
+        TableName: TABLE,
+        Key: keys.invite(email, vaultId),
+        ConditionExpression: 'attribute_exists(PK) AND #role = :role',
+        ExpressionAttributeNames: { '#role': 'role' },
+        ExpressionAttributeValues: { ':role': role },
+      },
+    },
+    {
+      Delete: {
+        TableName: TABLE,
+        Key: keys.inviteMirror(vaultId, email),
+        ConditionExpression: 'attribute_exists(PK)',
+      },
+    },
+  ];
+}
+
+const INVITE_AT = 0;
+const MIRROR_AT = 1;
+const MEMBER_AT = 2;
+
+/**
+ * Accepts one invite: the membership and the invite's removal commit together, and only if
+ * the invite is unchanged since it was read and the user is not a member yet. Returns the
+ * vault when it was joined with the invite's role, null otherwise.
+ */
+async function acceptInvite(
+  sub: string,
+  email: string,
+  inv: Record<string, unknown>,
+): Promise<VaultSummary | null> {
+  const vaultId = String(inv.vaultId);
+  const role = inv.role as Role;
+  // The invite's vaultName is a snapshot; a rename since then only updated META.
+  const meta = await ddb.send(
+    new GetCommand({ TableName: TABLE, Key: keys.vault(vaultId), ConsistentRead: true }),
+  );
+  const vaultName = String(meta?.Item?.name ?? inv.vaultName);
+  const put = memberPut(vaultId, vaultName, sub, role);
+  const items = inviteDeletes(email, vaultId, role);
+  items.splice(MEMBER_AT, 0, {
+    Put: { ...put.Put, ConditionExpression: 'attribute_not_exists(PK)' },
+  });
+  try {
+    await transact(items);
+    return { id: vaultId, name: vaultName, role };
+  } catch (err) {
+    // Changed, downgraded or cancelled by the owner since it was read: the next /me sees that.
+    if (canceledAt(err, INVITE_AT)) return null;
+    if (!canceledAt(err, MEMBER_AT)) throw err;
+  }
+  // Already a member (the invite raced the first login): the membership's current role wins,
+  // so drop the stale invite without touching it. listVaults reports the real role.
+  try {
+    await transact(inviteDeletes(email, vaultId, role));
+  } catch (err) {
+    if (!canceledAt(err, INVITE_AT) && !canceledAt(err, MIRROR_AT)) throw err;
+  }
+  return null;
+}
+
+/**
  * Accept every pending invite for this email; each invite becomes a membership atomically.
  * Safe to re-run: an accepted invite is deleted in the same transaction that adds the member.
+ * One invite's failure is logged and never fails the caller (/api/me).
  */
 async function acceptInvites(sub: string, email: string): Promise<VaultSummary[]> {
   const { Items = [] } = await ddb.send(
@@ -54,26 +125,18 @@ async function acceptInvites(sub: string, email: string): Promise<VaultSummary[]
       TableName: TABLE,
       KeyConditionExpression: 'PK = :pk',
       ExpressionAttributeValues: { ':pk': `INVITE#${email}` },
+      // An invite the owner just cancelled or changed must not be granted from a stale read.
+      ConsistentRead: true,
     }),
   );
   const accepted: VaultSummary[] = [];
   for (const inv of Items) {
-    // The invite's vaultName is a snapshot; a rename since then only updated META.
-    const meta = await ddb.send(
-      new GetCommand({ TableName: TABLE, Key: keys.vault(inv.vaultId), ConsistentRead: true }),
-    );
-    const vaultName: string = meta?.Item?.name ?? inv.vaultName;
-    await ddb.send(
-      new TransactWriteCommand({
-        TransactItems: [
-          memberPut(inv.vaultId, vaultName, sub, inv.role),
-          { Delete: { TableName: TABLE, Key: keys.invite(email, inv.vaultId) } },
-          // The vault-side mirror (M7) that lets the vault list its pending invites.
-          { Delete: { TableName: TABLE, Key: keys.inviteMirror(inv.vaultId, email) } },
-        ],
-      }),
-    );
-    accepted.push({ id: inv.vaultId, name: vaultName, role: inv.role });
+    try {
+      const joined = await acceptInvite(sub, email, inv);
+      if (joined) accepted.push(joined);
+    } catch (err) {
+      console.error(`accepting invite to ${String(inv.vaultId)} for ${sub} failed`, err);
+    }
   }
   return accepted;
 }
