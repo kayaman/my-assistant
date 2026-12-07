@@ -1,0 +1,544 @@
+import type { Me, NoteMeta, Tree } from '@notes/core';
+import { roleAtLeast } from '@notes/core';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ApiError, api, PathTakenError } from '../api';
+import type { AutosaveStatus } from '../autosave';
+import type { LinkContext } from '../editor/livePreview';
+import { newNotePathFor, resolveWikilink } from '../links';
+import { outline } from '../outline';
+import { ConfirmDialog, PromptDialog } from '../ui/Modal';
+import { Header } from './Header';
+import { HistoryDrawer } from './HistoryDrawer';
+import { type NoteController, NotePane } from './NotePane';
+import { QuickSwitcher } from './QuickSwitcher';
+import { RightPanel } from './RightPanel';
+import { Sidebar } from './Sidebar';
+import { useRoute } from './useRoute';
+
+type Dialog =
+  | { kind: 'newVault' }
+  | { kind: 'renameVault' }
+  | { kind: 'newFolder'; parent: string }
+  | { kind: 'deleteFolder'; path: string }
+  | { kind: 'move' }
+  | { kind: 'delete' }
+  | { kind: 'history' }
+  | { kind: 'switcher' };
+
+const NARROW = '(max-width: 860px)';
+const isNarrow = () => matchMedia(NARROW).matches;
+const PANES_KEY = 'notes.panes';
+
+function usePanes() {
+  const [panes, setPanes] = useState(() => {
+    const saved = JSON.parse(localStorage.getItem(PANES_KEY) ?? '{}') as {
+      left?: boolean;
+      right?: boolean;
+    };
+    return isNarrow()
+      ? { left: false, right: false }
+      : { left: saved.left ?? true, right: saved.right ?? true };
+  });
+  const set = (next: { left: boolean; right: boolean }) => {
+    setPanes(next);
+    if (!isNarrow()) localStorage.setItem(PANES_KEY, JSON.stringify(next));
+  };
+  return [panes, set] as const;
+}
+
+const errText = (e: unknown) =>
+  e instanceof ApiError ? `The server said “${e.code}” (${e.status}).` : String(e);
+
+export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () => void }) {
+  const qc = useQueryClient();
+  const [route, navigate] = useRoute();
+  const meQ = useQuery({ queryKey: ['me'], queryFn: api.me, initialData: initialMe });
+  const me = meQ.data;
+  const vault = me.vaults.find((v) => v.id === route.vaultId);
+  const vaultId = vault?.id;
+  const canEdit = !!vault && roleAtLeast(vault.role, 'editor');
+
+  // No vault in the URL (or an unknown one): open the first.
+  useEffect(() => {
+    if (!vault && me.vaults[0]) navigate({ vaultId: me.vaults[0].id }, { replace: true });
+  }, [vault, me.vaults, navigate]);
+
+  const treeQ = useQuery({
+    queryKey: ['tree', vaultId],
+    queryFn: () => api.tree(vaultId ?? ''),
+    enabled: !!vaultId,
+  });
+  const tagsQ = useQuery({
+    queryKey: ['tags', vaultId],
+    queryFn: () => api.tags(vaultId ?? ''),
+    enabled: !!vaultId,
+  });
+  const notes = treeQ.data?.notes ?? [];
+  const noteId = route.noteId;
+  const currentMeta = notes.find((n) => n.id === noteId);
+
+  const backlinksQ = useQuery({
+    queryKey: ['backlinks', vaultId, noteId],
+    queryFn: () => api.backlinks(vaultId ?? '', noteId ?? ''),
+    enabled: !!vaultId && !!noteId,
+  });
+
+  const [panes, setPanes] = usePanes();
+  // The tag filter belongs to one vault; switching vaults clears it.
+  const [tagState, setTagState] = useState<{ vaultId?: string; tag?: string }>({});
+  const tagFilter = tagState.vaultId === vaultId ? tagState.tag : undefined;
+  const setTagFilter = (tag: string | undefined) => setTagState({ vaultId, tag });
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [status, setStatus] = useState<AutosaveStatus | 'loading'>();
+  const [text, setText] = useState('');
+  const [focusTitleFor, setFocusTitleFor] = useState<string>();
+  const ctl = useRef<NoteController | null>(null);
+
+  const openNote = useCallback(
+    (id: string) => {
+      if (!vaultId) return;
+      navigate({ vaultId, noteId: id });
+      if (isNarrow()) setPanes({ left: false, right: false });
+    },
+    [vaultId, navigate, setPanes],
+  );
+
+  /** Merge a note's new metadata into the tree cache and refresh what depends on it. */
+  const onMeta = useCallback(
+    (meta: NoteMeta) => {
+      qc.setQueryData<Tree>(['tree', vaultId], (t) =>
+        t
+          ? {
+              ...t,
+              notes: t.notes.some((n) => n.id === meta.id)
+                ? t.notes.map((n) => (n.id === meta.id ? { ...meta } : n))
+                : [...t.notes, meta],
+            }
+          : t,
+      );
+      void qc.invalidateQueries({ queryKey: ['tags', vaultId] });
+      void qc.invalidateQueries({ queryKey: ['backlinks', vaultId] });
+      void qc.invalidateQueries({ queryKey: ['tree', vaultId] });
+    },
+    [qc, vaultId],
+  );
+
+  async function createNoteAt(path: string, body = '', focusTitle = false) {
+    if (!vaultId) return;
+    let p = path;
+    for (let i = 2; ; i++) {
+      try {
+        const note = await api.createNote(vaultId, { path: p, body });
+        onMeta(note);
+        if (focusTitle) setFocusTitleFor(note.id);
+        openNote(note.id);
+        return;
+      } catch (e) {
+        if (!(e instanceof PathTakenError) || i > 50) throw e;
+        p = path.replace(/\.md$/, ` ${i}.md`);
+      }
+    }
+  }
+
+  const newNote = (folder: string) =>
+    void createNoteAt(folder ? `${folder}/Untitled.md` : 'Untitled.md', '', true).catch((e) =>
+      alertError(e),
+    );
+
+  const [toast, setToast] = useState<string>();
+  const alertError = (e: unknown) => setToast(`Something went wrong. ${errText(e)}`);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(undefined), 6000);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Wikilinks: resolve against the tree; clicking a missing one creates it. The editor keeps
+  // one LinkContext for its lifetime, so it reads the latest state through this ref.
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
+  const openTarget = (raw: string) => {
+    const hit = resolveWikilink(raw, notesRef.current);
+    if (hit) openNote(hit.id);
+    else if (canEdit) void createNoteAt(newNotePathFor(raw)).catch(alertError);
+    else setToast('That note doesn’t exist, and this vault is read-only for you.');
+  };
+  const showTag = (t: string) => {
+    setTagFilter(t);
+    setPanes({ ...panes, left: true });
+  };
+  const actions = useRef({ openTarget, showTag });
+  actions.current = { openTarget, showTag };
+  const links = useMemo<LinkContext>(
+    () => ({
+      notes: () => notesRef.current,
+      resolve: (raw) => resolveWikilink(raw, notesRef.current),
+      open: (raw) => actions.current.openTarget(raw),
+      tag: (t) => actions.current.showTag(t),
+    }),
+    [],
+  );
+  const linksKey = useMemo(() => notes.map((n) => n.path).join('\n'), [notes]);
+
+  // Global shortcuts: Ctrl/⌘-K switcher, Ctrl/⌘-S save now.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setDialog((d) => (d?.kind === 'switcher' ? null : { kind: 'switcher' }));
+      } else if (mod && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void ctl.current?.flush();
+      }
+    };
+    addEventListener('keydown', onKey, { capture: true });
+    return () => removeEventListener('keydown', onKey, { capture: true });
+  }, []);
+
+  // Close drawers when the viewport changes between phone and desktop widths.
+  useEffect(() => {
+    const mq = matchMedia(NARROW);
+    const onChange = () =>
+      setPanes(mq.matches ? { left: false, right: false } : { left: true, right: true });
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [setPanes]);
+
+  const headings = useMemo(() => (noteId ? outline(text) : []), [text, noteId]);
+  const path = currentMeta?.path;
+  const title = currentMeta?.title ?? '';
+  const close = () => setDialog(null);
+
+  const noteActions = noteId
+    ? [
+        ...(canEdit
+          ? [{ label: 'Move or rename…', onSelect: () => setDialog({ kind: 'move' }) }]
+          : []),
+        { label: 'Version history', onSelect: () => setDialog({ kind: 'history' }) },
+        ...(canEdit
+          ? [
+              { separator: true as const },
+              {
+                label: 'Delete note…',
+                danger: true,
+                onSelect: () => setDialog({ kind: 'delete' }),
+              },
+            ]
+          : []),
+      ]
+    : undefined;
+
+  const narrowDrawer = panes.left || panes.right;
+
+  return (
+    <div
+      className={`workspace${panes.left ? ' left-open' : ''}${panes.right ? ' right-open' : ''}`}
+    >
+      <a className="skip-link" href="#main">
+        Skip to note
+      </a>
+      <Header
+        user={me.user}
+        vaultName={vault?.name}
+        path={path}
+        status={noteId ? status : undefined}
+        leftOpen={panes.left}
+        rightOpen={panes.right}
+        noteActions={noteActions}
+        onToggleLeft={() =>
+          setPanes({ ...panes, left: !panes.left, ...(isNarrow() && { right: false }) })
+        }
+        onToggleRight={() =>
+          setPanes({ ...panes, right: !panes.right, ...(isNarrow() && { left: false }) })
+        }
+        onSearch={() => setDialog({ kind: 'switcher' })}
+        onRetrySave={() => void ctl.current?.flush()}
+        onFolder={() => setPanes({ ...panes, left: true })}
+        onSignOut={onSignOut}
+      />
+
+      {narrowDrawer && (
+        <button
+          type="button"
+          className="scrim only-narrow"
+          aria-label="Close panel"
+          onClick={() => setPanes({ left: false, right: false })}
+        />
+      )}
+
+      {panes.left && (
+        <Sidebar
+          vaults={me.vaults}
+          vault={vault}
+          tree={treeQ.data}
+          treeError={treeQ.error}
+          tags={tagsQ.data?.tags ?? []}
+          tagFilter={tagFilter}
+          currentNoteId={noteId}
+          currentPath={path}
+          canEdit={canEdit}
+          onSwitchVault={(id) => navigate({ vaultId: id })}
+          onNewVault={() => setDialog({ kind: 'newVault' })}
+          onRenameVault={() => setDialog({ kind: 'renameVault' })}
+          onNewNote={newNote}
+          onNewFolder={(parent) => setDialog({ kind: 'newFolder', parent })}
+          onDeleteFolder={(p) => setDialog({ kind: 'deleteFolder', path: p })}
+          onOpenNote={openNote}
+          onTag={setTagFilter}
+          onClose={() => setPanes({ ...panes, left: false })}
+        />
+      )}
+
+      <main id="main" className="center" tabIndex={-1}>
+        {me.vaults.length === 0 ? (
+          <EmptyState
+            title="Create your first vault"
+            text="A vault holds your notes and folders. You can share it with others later."
+            action="New vault"
+            onAction={() => setDialog({ kind: 'newVault' })}
+          />
+        ) : !vaultId ? null : noteId ? (
+          <NotePane
+            key={`${vaultId}/${noteId}`}
+            vaultId={vaultId}
+            noteId={noteId}
+            readOnly={!canEdit}
+            links={links}
+            linksKey={linksKey}
+            focusTitle={focusTitleFor === noteId}
+            controller={ctl}
+            onStatus={setStatus}
+            onText={setText}
+            onMeta={onMeta}
+            onOpenNote={openNote}
+            onMissing={() => {
+              setToast('That note no longer exists.');
+              navigate({ vaultId }, { replace: true });
+            }}
+          />
+        ) : treeQ.data && notes.length === 0 ? (
+          canEdit ? (
+            <EmptyState
+              title="Create your first note"
+              text="Write in Markdown. Link notes with [[double brackets]] and tag them with #tags."
+              action="New note"
+              onAction={() => newNote('')}
+            />
+          ) : (
+            <EmptyState title="Nothing here yet" text="This vault has no notes yet." />
+          )
+        ) : treeQ.data ? (
+          <EmptyState
+            title={vault?.name ?? ''}
+            text={`${notes.length} ${notes.length === 1 ? 'note' : 'notes'}. Pick one from the sidebar, or jump to any note by name.`}
+            action="Go to note"
+            onAction={() => setDialog({ kind: 'switcher' })}
+            secondary={canEdit ? { label: 'New note', onAction: () => newNote('') } : undefined}
+          />
+        ) : null}
+      </main>
+
+      {panes.right && (
+        <RightPanel
+          hasNote={!!noteId}
+          backlinks={backlinksQ.data?.notes}
+          backlinksError={backlinksQ.error}
+          headings={headings}
+          onOpenNote={openNote}
+          onHeading={(line) => {
+            ctl.current?.goToLine(line);
+            if (isNarrow()) setPanes({ left: false, right: false });
+          }}
+          onClose={() => setPanes({ ...panes, right: false })}
+        />
+      )}
+
+      {toast && (
+        <div className="toast" role="status">
+          {toast}
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Dismiss"
+            onClick={() => setToast(undefined)}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {dialog?.kind === 'switcher' && vaultId && (
+        <QuickSwitcher
+          notes={notes}
+          canCreate={canEdit}
+          onOpen={openNote}
+          onCreate={(q) => void createNoteAt(newNotePathFor(q)).catch(alertError)}
+          onClose={close}
+        />
+      )}
+      {dialog?.kind === 'newVault' && (
+        <PromptDialog
+          title="New vault"
+          label="Vault name"
+          submitLabel="Create vault"
+          onClose={close}
+          onSubmit={async (name) => {
+            const v = await api.createVault({ name });
+            qc.setQueryData<Me>(['me'], (m) => (m ? { ...m, vaults: [...m.vaults, v] } : m));
+            close();
+            navigate({ vaultId: v.id });
+            return undefined;
+          }}
+        />
+      )}
+      {dialog?.kind === 'renameVault' && vault && (
+        <PromptDialog
+          title="Rename vault"
+          label="Vault name"
+          initial={vault.name}
+          submitLabel="Rename"
+          onClose={close}
+          onSubmit={async (name) => {
+            const v = await api.renameVault(vault.id, { name });
+            qc.setQueryData<Me>(['me'], (m) =>
+              m ? { ...m, vaults: m.vaults.map((x) => (x.id === v.id ? v : x)) } : m,
+            );
+            close();
+            return undefined;
+          }}
+        />
+      )}
+      {dialog?.kind === 'newFolder' && vaultId && (
+        <PromptDialog
+          title="New folder"
+          label="Folder path"
+          initial={dialog.parent ? `${dialog.parent}/` : ''}
+          hint="Use “/” for nested folders, like Projects/2027."
+          submitLabel="Create folder"
+          onClose={close}
+          onSubmit={async (raw) => {
+            const p = raw.replace(/^\/+|\/+$/g, '');
+            if (!p) return 'Enter a folder name.';
+            if (treeQ.data?.folders.includes(p)) return `“${p}” already exists.`;
+            await api.createFolder(vaultId, { path: p });
+            await qc.invalidateQueries({ queryKey: ['tree', vaultId] });
+            close();
+            return undefined;
+          }}
+        />
+      )}
+      {dialog?.kind === 'deleteFolder' && vaultId && (
+        <ConfirmDialog
+          title="Delete folder?"
+          message={<p>The empty folder “{dialog.path}” will be removed.</p>}
+          confirmLabel="Delete folder"
+          danger
+          onClose={close}
+          onConfirm={async () => {
+            try {
+              await api.deleteFolder(vaultId, dialog.path);
+            } catch (e) {
+              if (e instanceof ApiError && e.status === 409) {
+                throw new Error(
+                  'This folder isn’t empty any more. Move or delete its notes first.',
+                );
+              }
+              throw e;
+            }
+            await qc.invalidateQueries({ queryKey: ['tree', vaultId] });
+            close();
+          }}
+        />
+      )}
+      {dialog?.kind === 'move' && path && (
+        <PromptDialog
+          title="Move or rename note"
+          label="Path in the vault"
+          initial={path.replace(/\.md$/, '')}
+          hint="Change the folder part to move it, like Archive/2026/Plan."
+          submitLabel="Move"
+          onClose={close}
+          onSubmit={async (raw) => {
+            const p = `${raw.replace(/^\/+|\/+$/g, '').replace(/\.md$/i, '')}.md`;
+            if (p === path) {
+              close();
+              return undefined;
+            }
+            const err = await ctl.current?.moveTo(p);
+            if (!err) close();
+            return err;
+          }}
+        />
+      )}
+      {dialog?.kind === 'delete' && vaultId && noteId && (
+        <ConfirmDialog
+          title="Delete note?"
+          message={
+            <p>
+              “{title}” will be deleted for everyone in this vault. Links to it will show as
+              missing.
+            </p>
+          }
+          confirmLabel="Delete note"
+          danger
+          onClose={close}
+          onConfirm={async () => {
+            ctl.current?.discard();
+            await api.deleteNote(vaultId, noteId);
+            qc.setQueryData<Tree>(['tree', vaultId], (t) =>
+              t ? { ...t, notes: t.notes.filter((n) => n.id !== noteId) } : t,
+            );
+            void qc.invalidateQueries({ queryKey: ['tags', vaultId] });
+            close();
+            navigate({ vaultId });
+          }}
+        />
+      )}
+      {dialog?.kind === 'history' && vaultId && noteId && (
+        <HistoryDrawer
+          vaultId={vaultId}
+          noteId={noteId}
+          title={title}
+          canRestore={canEdit}
+          onRestore={async (v) => (ctl.current ? ctl.current.restore(v) : 'The note is not open.')}
+          onClose={close}
+        />
+      )}
+    </div>
+  );
+}
+
+function EmptyState({
+  title,
+  text,
+  action,
+  onAction,
+  secondary,
+}: {
+  title: string;
+  text: string;
+  action?: string;
+  onAction?: () => void;
+  secondary?: { label: string; onAction: () => void };
+}) {
+  return (
+    <div className="empty">
+      <h1>{title}</h1>
+      <p>{text}</p>
+      <div className="empty-actions">
+        {action && onAction && (
+          <button type="button" className="btn btn-primary" onClick={onAction}>
+            {action}
+          </button>
+        )}
+        {secondary && (
+          <button type="button" className="btn" onClick={secondary.onAction}>
+            {secondary.label}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
