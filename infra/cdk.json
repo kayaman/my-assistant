@@ -1,0 +1,6 @@
+{
+  "app": "npx tsx bin/notes.ts",
+  "context": {
+    "@aws-cdk/core:checkSecretUsage": true
+  }
+}

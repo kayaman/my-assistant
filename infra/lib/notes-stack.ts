@@ -1,0 +1,220 @@
+import { fileURLToPath } from 'node:url';
+import {
+  CfnOutput,
+  Duration,
+  RemovalPolicy,
+  SecretValue,
+  Stack,
+  type StackProps,
+} from 'aws-cdk-lib';
+import * as apigw from 'aws-cdk-lib/aws-apigatewayv2';
+import { HttpJwtAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers';
+import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
+import * as acm from 'aws-cdk-lib/aws-certificatemanager';
+import * as cf from 'aws-cdk-lib/aws-cloudfront';
+import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
+import * as cognito from 'aws-cdk-lib/aws-cognito';
+import * as ddb from 'aws-cdk-lib/aws-dynamodb';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
+import { NodejsFunction, OutputFormat } from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as route53 from 'aws-cdk-lib/aws-route53';
+import * as targets from 'aws-cdk-lib/aws-route53-targets';
+import * as s3 from 'aws-cdk-lib/aws-s3';
+import type { Construct } from 'constructs';
+
+export type Stage = 'dev' | 'prod';
+
+export interface NotesStackProps extends StackProps {
+  stage: Stage;
+  domain: string;
+  authDomain: string;
+  zoneName: 'magj.dev';
+}
+
+const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
+
+export class NotesStack extends Stack {
+  constructor(scope: Construct, id: string, props: NotesStackProps) {
+    super(scope, id, props);
+    const { stage, domain, authDomain } = props;
+    const prod = stage === 'prod';
+    const removalPolicy = prod ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
+
+    const zone = route53.HostedZone.fromLookup(this, 'Zone', { domainName: props.zoneName });
+    // Stack is in us-east-1, so one certificate serves both CloudFront and the Cognito domain.
+    const cert = new acm.Certificate(this, 'Cert', {
+      domainName: domain,
+      subjectAlternativeNames: [authDomain],
+      validation: acm.CertificateValidation.fromDns(zone),
+    });
+
+    // ---- data ----
+    const table = new ddb.Table(this, 'Table', {
+      partitionKey: { name: 'PK', type: ddb.AttributeType.STRING },
+      sortKey: { name: 'SK', type: ddb.AttributeType.STRING },
+      billingMode: ddb.BillingMode.PAY_PER_REQUEST,
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      removalPolicy,
+    });
+    table.addGlobalSecondaryIndex({
+      indexName: 'GSI1',
+      partitionKey: { name: 'GSI1PK', type: ddb.AttributeType.STRING },
+      sortKey: { name: 'GSI1SK', type: ddb.AttributeType.STRING },
+    });
+
+    const dataBucket = new s3.Bucket(this, 'DataBucket', {
+      versioned: true,
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      removalPolicy,
+      autoDeleteObjects: !prod,
+    });
+
+    // ---- auth ----
+    const pool = new cognito.UserPool(this, 'Users', {
+      selfSignUpEnabled: false, // federated (Google) users are still created on first sign-in
+      signInAliases: { email: true },
+      standardAttributes: {
+        email: { required: true, mutable: true },
+        fullname: { required: false, mutable: true },
+      },
+      accountRecovery: cognito.AccountRecovery.NONE,
+      removalPolicy,
+    });
+
+    const secretId = `notes/${stage}/google-oauth`;
+    const google = new cognito.UserPoolIdentityProviderGoogle(this, 'Google', {
+      userPool: pool,
+      clientId: SecretValue.secretsManager(secretId, { jsonField: 'clientId' }).unsafeUnwrap(),
+      clientSecretValue: SecretValue.secretsManager(secretId, { jsonField: 'clientSecret' }),
+      scopes: ['openid', 'email', 'profile'],
+      attributeMapping: {
+        email: cognito.ProviderAttribute.GOOGLE_EMAIL,
+        emailVerified: cognito.ProviderAttribute.GOOGLE_EMAIL_VERIFIED,
+        fullname: cognito.ProviderAttribute.GOOGLE_NAME,
+      },
+    });
+
+    const client = pool.addClient('Web', {
+      generateSecret: false,
+      supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.GOOGLE],
+      oAuth: {
+        flows: { authorizationCodeGrant: true },
+        scopes: [cognito.OAuthScope.OPENID, cognito.OAuthScope.EMAIL, cognito.OAuthScope.PROFILE],
+        callbackUrls: [
+          `https://${domain}/callback`,
+          'http://localhost:5173/callback',
+          'notes://callback',
+          'http://127.0.0.1:8765/callback',
+        ],
+        logoutUrls: [`https://${domain}/`, 'http://localhost:5173/', 'notes://signout'],
+      },
+      accessTokenValidity: Duration.hours(1),
+      idTokenValidity: Duration.hours(1),
+      refreshTokenValidity: Duration.days(30),
+      preventUserExistenceErrors: true,
+    });
+    client.node.addDependency(google);
+
+    // ---- api ----
+    const meFn = new NodejsFunction(this, 'MeFn', {
+      entry: here('../../backend/src/handlers/me.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 256,
+      timeout: Duration.seconds(10),
+      projectRoot: here('../..'),
+      depsLockFilePath: here('../../pnpm-lock.yaml'),
+      bundling: { format: OutputFormat.ESM, minify: true, sourceMap: true },
+      environment: {
+        TABLE_NAME: table.tableName,
+        USER_POOL_ID: pool.userPoolId,
+        NODE_OPTIONS: '--enable-source-maps',
+      },
+    });
+    table.grantReadWriteData(meFn);
+    meFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['cognito-idp:AdminGetUser'],
+        resources: [pool.userPoolArn],
+      }),
+    );
+
+    const authorizer = new HttpJwtAuthorizer(
+      'Jwt',
+      `https://cognito-idp.${this.region}.amazonaws.com/${pool.userPoolId}`,
+      { jwtAudience: [client.userPoolClientId] },
+    );
+    const api = new apigw.HttpApi(this, 'Api', { createDefaultStage: true });
+    api.addRoutes({
+      path: '/api/me',
+      methods: [apigw.HttpMethod.GET],
+      integration: new HttpLambdaIntegration('MeInt', meFn),
+      authorizer,
+    });
+
+    // ---- web + cdn ----
+    const webBucket = new s3.Bucket(this, 'WebBucket', {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
+      removalPolicy: RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+    });
+
+    const spaRewrite = new cf.Function(this, 'SpaRewrite', {
+      code: cf.FunctionCode.fromFile({ filePath: here('./spa-rewrite.js') }),
+      runtime: cf.FunctionRuntime.JS_2_0,
+    });
+
+    const dist = new cf.Distribution(this, 'Cdn', {
+      domainNames: [domain],
+      certificate: cert,
+      defaultRootObject: 'index.html',
+      httpVersion: cf.HttpVersion.HTTP2_AND_3,
+      defaultBehavior: {
+        origin: origins.S3BucketOrigin.withOriginAccessControl(webBucket),
+        viewerProtocolPolicy: cf.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+        functionAssociations: [
+          { function: spaRewrite, eventType: cf.FunctionEventType.VIEWER_REQUEST },
+        ],
+      },
+      additionalBehaviors: {
+        '/api/*': {
+          origin: new origins.HttpOrigin(`${api.apiId}.execute-api.${this.region}.amazonaws.com`),
+          viewerProtocolPolicy: cf.ViewerProtocolPolicy.HTTPS_ONLY,
+          allowedMethods: cf.AllowedMethods.ALLOW_ALL,
+          // Never cache API responses: they are per-user.
+          cachePolicy: cf.CachePolicy.CACHING_DISABLED,
+          // Forwards Authorization (and everything but Host, which API Gateway needs to be its own).
+          originRequestPolicy: cf.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+        },
+      },
+    });
+
+    // ---- dns ----
+    const appTarget = route53.RecordTarget.fromAlias(new targets.CloudFrontTarget(dist));
+    const appA = new route53.ARecord(this, 'AppA', { zone, recordName: domain, target: appTarget });
+    new route53.AaaaRecord(this, 'AppAAAA', { zone, recordName: domain, target: appTarget });
+
+    // Cognito refuses a custom domain whose parent has no A record yet.
+    const authDomainRes = pool.addDomain('AuthDomain', {
+      customDomain: { domainName: authDomain, certificate: cert },
+    });
+    authDomainRes.node.addDependency(appA);
+    new route53.ARecord(this, 'AuthA', {
+      zone,
+      recordName: authDomain,
+      target: route53.RecordTarget.fromAlias(new targets.UserPoolDomainTarget(authDomainRes)),
+    });
+
+    new CfnOutput(this, 'UserPoolId', { value: pool.userPoolId });
+    new CfnOutput(this, 'UserPoolClientId', { value: client.userPoolClientId });
+    new CfnOutput(this, 'WebBucketName', { value: webBucket.bucketName });
+    new CfnOutput(this, 'DataBucketName', { value: dataBucket.bucketName });
+    new CfnOutput(this, 'DistributionId', { value: dist.distributionId });
+    new CfnOutput(this, 'AuthDomainName', { value: authDomain });
+  }
+}

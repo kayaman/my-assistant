@@ -1,0 +1,8 @@
+// CloudFront Function (viewer-request) on the SPA behaviour only.
+// Paths without a file extension are client-side routes: serve index.html.
+function handler(event) {
+  var req = event.request;
+  var last = req.uri.split('/').pop();
+  if (last.indexOf('.') === -1) req.uri = '/index.html';
+  return req;
+}
