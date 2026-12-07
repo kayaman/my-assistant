@@ -82,3 +82,75 @@ export type ApiError = { error: ErrorCode | (string & {}) };
 
 /** Max note body size accepted by PUT/POST (bytes, UTF-8). */
 export const MAX_NOTE_BYTES = 1_000_000;
+
+/* ───────────────────────────── M5: attachments ─────────────────────────────
+ *   POST   /api/vaults/{vaultId}/files            CreateFileReq -> 201 CreateFileRes   (editor)
+ *          Returns a presigned S3 POST (policy enforces content-length-range 1..MAX_FILE_BYTES
+ *          and the exact key). The browser POSTs the file straight to S3, then calls /complete.
+ *          409 { error: 'path_taken' } if a file with that name (case-insensitive) exists.
+ *   POST   /api/vaults/{vaultId}/files/{fileId}/complete         -> 200 FileMeta       (editor)
+ *          HeadObject verifies the upload; status pending -> ready. 409 'upload_missing' if absent.
+ *   GET    /api/vaults/{vaultId}/files                           -> FilesRes          (viewer)
+ *   GET    /api/vaults/{vaultId}/files/{fileId}/url              -> FileUrlRes        (viewer)
+ *          Short-lived (5 min) presigned GET; <img src> cannot carry the Bearer token.
+ *          Query ?download=1 sets Content-Disposition: attachment.
+ *   DELETE /api/vaults/{vaultId}/files/{fileId}                  -> 204               (editor)
+ * Embeds: ![[name.png]] resolves to the file whose name matches case-insensitively.
+ */
+export const MAX_FILE_BYTES = 100 * 1024 * 1024;
+export type FileMeta = {
+  id: string;
+  /** Unique per vault (case-insensitive), no '/'; e.g. 'diagram.png'. */
+  name: string;
+  size: number;
+  contentType: string;
+  status: 'pending' | 'ready';
+  createdAt: string;
+  createdBy: string;
+};
+export type CreateFileReq = { name: string; size: number; contentType: string };
+export type CreateFileRes = {
+  file: FileMeta;
+  upload: { url: string; fields: Record<string, string> };
+};
+export type FilesRes = { files: FileMeta[] };
+export type FileUrlRes = { url: string; expiresAt: string };
+
+/* ─────────────────────────────── M6: search ───────────────────────────────
+ *   GET    /api/vaults/{vaultId}/search?q=<query>&limit=<1..50, default 20> -> SearchRes (viewer)
+ * Full text over title, path, tags and body. Eventually consistent: note writes enqueue an
+ * SQS FIFO message (group = vaultId) and an indexer rebuilds that vault's index in S3.
+ * Empty or whitespace q -> 400 'invalid_query'.
+ */
+export type SearchHit = {
+  note: NoteMeta;
+  /** Plain text around the best match; never HTML. */
+  snippet: string;
+  /** [start, end) character offsets of matched terms within snippet. */
+  highlights: [number, number][];
+  score: number;
+};
+export type SearchRes = { hits: SearchHit[] };
+
+/* ─────────────────────────────── M7: sharing ──────────────────────────────
+ *   GET    /api/vaults/{vaultId}/members                         -> MembersRes        (viewer)
+ *   POST   /api/vaults/{vaultId}/members      InviteReq          -> 201 Member        (owner)
+ *          email normalized with normalizeEmail. A user who already exists with that verified
+ *          email becomes a Member immediately (status 'active'); otherwise an Invite is stored
+ *          (status 'invited') and accepted on their first sign-in. 409 'already_member'.
+ *   PATCH  /api/vaults/{vaultId}/members/{memberKey} ChangeRoleReq -> 200 Member      (owner)
+ *   DELETE /api/vaults/{vaultId}/members/{memberKey}             -> 204               (owner, or self to leave)
+ *          memberKey = userId for active members, 'invite:<email>' for pending invites.
+ *          The owner cannot be demoted or removed: 409 'owner_immutable'.
+ */
+export type Member = {
+  memberKey: string;
+  userId?: string;
+  email: string;
+  name?: string;
+  role: Role;
+  status: 'active' | 'invited';
+};
+export type MembersRes = { members: Member[] };
+export type InviteReq = { email: string; role: Exclude<Role, 'owner'> };
+export type ChangeRoleReq = { role: Exclude<Role, 'owner'> };
