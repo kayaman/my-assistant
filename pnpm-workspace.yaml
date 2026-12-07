@@ -1,0 +1,7 @@
+packages:
+  - packages/*
+  - backend
+  - infra
+  - web
+allowBuilds:
+  esbuild: true
