@@ -158,6 +158,7 @@ describe('NotesStack', () => {
       'POST /api/vaults/{vaultId}/files/{fileId}/complete',
       'GET /api/vaults/{vaultId}/files/{fileId}/url',
       'DELETE /api/vaults/{vaultId}/files/{fileId}',
+      'GET /api/vaults/{vaultId}/search',
     ];
     for (const RouteKey of routeKeys) {
       t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey, AuthorizationType: 'JWT' });

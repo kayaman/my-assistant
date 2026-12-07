@@ -28,6 +28,7 @@ import {
   tagCounts,
 } from '../repo/notes';
 import { createVault, renameVault } from '../repo/vaults';
+import { parseSearchParams, searchVault } from '../search/query';
 import { fileRoutes } from './files';
 
 type Event = APIGatewayProxyEventV2WithJWTAuthorizer;
@@ -157,6 +158,12 @@ export const routes: Record<string, Route> = {
   },
   // M5 attachments (handlers/files.ts).
   ...fileRoutes,
+  // M6: full-text search (search/query.ts).
+  'GET /api/vaults/{vaultId}/search': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const { q, limit } = parseSearchParams(c.event.queryStringParameters);
+    return json(200, await searchVault(vault(c), q, limit));
+  },
 };
 
 export async function handler(event: Event): Promise<APIGatewayProxyResultV2> {

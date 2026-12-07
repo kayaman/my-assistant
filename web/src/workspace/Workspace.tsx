@@ -9,6 +9,7 @@ import { FilesSection } from '../files/FilesSection';
 import { useAttachments } from '../files/useAttachments';
 import { newNotePathFor, resolveWikilink } from '../links';
 import { outline } from '../outline';
+import type { PaletteMode } from '../search/fullText';
 import { nextVaultAfterLeaving } from '../sharing/model';
 import { ShareDialog } from '../sharing/ShareDialog';
 import { ConfirmDialog, PromptDialog } from '../ui/Modal';
@@ -29,7 +30,7 @@ type Dialog =
   /** `changed`: the delete hit a 409 because someone saved the note since it was opened. */
   | { kind: 'delete'; changed?: Note }
   | { kind: 'history' }
-  | { kind: 'switcher' }
+  | { kind: 'switcher'; mode?: PaletteMode }
   | { kind: 'share' };
 
 const NARROW = '(max-width: 860px)';
@@ -100,6 +101,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const [text, setText] = useState('');
   const [focusTitleFor, setFocusTitleFor] = useState<string>();
   const ctl = useRef<NoteController | null>(null);
+  // M6: when this tab last wrote a note; the search index can lag behind it by a few seconds.
+  const lastWriteAt = useRef(0);
 
   const openNote = useCallback(
     (id: string) => {
@@ -113,6 +116,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   /** Merge a note's new metadata into the tree cache and refresh what depends on it. */
   const onMeta = useCallback(
     (meta: NoteMeta) => {
+      lastWriteAt.current = Date.now();
       qc.setQueryData<Tree>(['tree', vaultId], (t) =>
         t
           ? {
@@ -196,7 +200,11 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === 'k') {
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
+        // M6: Ctrl/⌘-Shift-F opens the palette in full-text mode.
+        e.preventDefault();
+        setDialog({ kind: 'switcher', mode: 'fulltext' });
+      } else if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setDialog((d) => (d?.kind === 'switcher' ? null : { kind: 'switcher' }));
       } else if (mod && e.key.toLowerCase() === 's') {
@@ -393,6 +401,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
 
       {dialog?.kind === 'switcher' && vaultId && (
         <QuickSwitcher
+          key={dialog.mode ?? 'title'}
+          vaultId={vaultId}
+          mode={dialog.mode}
+          mayLag={Date.now() - lastWriteAt.current < 30_000}
           notes={notes}
           canCreate={canEdit}
           onOpen={openNote}

@@ -16,6 +16,7 @@ import type {
 import type { Fetcher } from '../api';
 import { setUploadTransport } from '../files/upload';
 import { parseWikilink, resolveWikilink } from '../links';
+import { mockSearch } from '../search/mockSearch';
 import { createMockSharing } from '../sharing/mock';
 import { handleFiles, mockUploadTransport } from './files';
 import { seed } from './seed';
@@ -180,6 +181,12 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   }
   // M5 attachments (mock/files.ts).
   if (res === 'files') return handleFiles(v.id, need, seg.slice(3), method, body, url);
+  if (res === 'search' && method === 'GET') {
+    const q = (url.searchParams.get('q') ?? '').trim();
+    if (!q) return err(400, 'invalid_query');
+    const docs = [...v.notes.values()].map((n) => ({ meta: metaOf(n), body: latest(n).body }));
+    return json(200, mockSearch(docs, q, Number(url.searchParams.get('limit') ?? 20)));
+  }
   if (res !== 'notes') return err(404, 'not_found');
 
   if (seg.length === 3 && method === 'POST') {

@@ -15,6 +15,7 @@ import {
   pathKey,
   titleFromPath,
 } from '../lib/parse';
+import { enqueueIndex } from '../search/queue';
 
 export type NoteItem = NoteMeta & { pathKey: string; linkTargets: string[]; s3VersionId: string };
 
@@ -308,6 +309,7 @@ export async function createNote(
     }
     throw err;
   }
+  await enqueueIndex(v, id, 'upsert', 1);
   return { ...toMeta(item), body };
 }
 
@@ -414,6 +416,7 @@ export async function saveNote(
     if (isTxConflict(err)) throw await conflict(v, id);
     throw err;
   }
+  await enqueueIndex(v, id, 'upsert', version);
   return {
     id,
     path,
@@ -460,6 +463,7 @@ export async function deleteNote(v: string, id: string, expected?: number): Prom
     if (isTxConflict(err)) throw busy();
     throw err;
   }
+  await enqueueIndex(v, id, 'delete');
   // The note is gone; its index and history items are now unreachable. Clean them up.
   const history = await queryAll({
     KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',

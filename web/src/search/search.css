@@ -1,0 +1,62 @@
+/* M6: "In notes" section of the Ctrl/⌘-K palette. */
+.palette-section {
+  margin: 0.4rem 0 0.1rem;
+  padding: 0.5rem 0.75rem 0.25rem;
+  border-top: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.palette-section-busy {
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.palette-list [role="option"].palette-hit {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.2rem;
+}
+.palette-hit-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  min-width: 0;
+}
+.search-snippet {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-family: var(--font-text);
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+/* Undo the palette's one-line ellipsis for the snippet; it clamps to two lines instead. */
+.palette-list [role="option"] .search-snippet {
+  overflow: hidden;
+  white-space: normal;
+}
+.palette-list [role="option"] .search-snippet span {
+  overflow: visible;
+  white-space: normal;
+}
+.search-snippet mark {
+  padding: 0 0.1em;
+  border-radius: 3px;
+  background: var(--selection);
+  color: var(--ink);
+  font-weight: 600;
+}
+.palette-lag {
+  margin: 0.25rem 0 0;
+  padding: 0.25rem 0.75rem 0.35rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-style: italic;
+}
