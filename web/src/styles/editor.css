@@ -91,6 +91,12 @@
   text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
   cursor: pointer;
 }
+/* A link whose URL scheme isn't allowed (javascript:, data:, ...): styled text, not clickable. */
+.editor-host .cm-lp-link-blocked {
+  color: var(--muted);
+  text-decoration: underline dotted;
+  text-underline-offset: 0.18em;
+}
 
 /* [[Wikilinks]]: an ink-tinted tab, distinct from external links. */
 .editor-host .cm-wikilink {

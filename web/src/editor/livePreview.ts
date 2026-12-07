@@ -17,6 +17,7 @@ import {
 import type { SyntaxNode } from '@lezer/common';
 import type { NoteMeta } from '@notes/core';
 import { parseWikilink } from '../links';
+import { safeHref } from '../safeHref';
 
 export type LinkContext = {
   notes: () => readonly NoteMeta[];
@@ -223,12 +224,15 @@ function build(view: EditorView, ctx: LinkContextRef): DecorationSet {
     const open = marks[0];
     const close = marks[1];
     if (!open || !close || !url || close.from <= open.to) return;
-    const href = state.doc.sliceString(url.from, url.to);
+    const raw = state.doc.sliceString(url.from, url.to);
+    const href = safeHref(raw);
     out.push(
-      Decoration.mark({
-        class: 'cm-lp-link',
-        attributes: { 'data-href': href, title: href },
-      }).range(open.to, close.from),
+      // An unsafe scheme (javascript:, data:, ...) renders as plain styled text, not a link.
+      Decoration.mark(
+        href
+          ? { class: 'cm-lp-link', attributes: { 'data-href': href, title: href } }
+          : { class: 'cm-lp-link-blocked', attributes: { title: `Link not opened: ${raw}` } },
+      ).range(open.to, close.from),
     );
     if (!isActive(node.from)) {
       out.push(hidden.range(open.from, open.to));
@@ -308,12 +312,14 @@ export function livePreview(ctx: LinkContextRef) {
             return true;
           }
           const link = el.closest<HTMLElement>('.cm-lp-link');
+          const linkHref = link?.dataset.href && safeHref(link.dataset.href);
           if (
-            link?.dataset.href &&
+            link &&
+            linkHref &&
             (e.metaKey || e.ctrlKey || !activeLines(view).has(lineOf(view, link)))
           ) {
             e.preventDefault();
-            window.open(link.dataset.href, '_blank', 'noopener,noreferrer');
+            window.open(linkHref, '_blank', 'noopener,noreferrer');
             return true;
           }
           return false;
@@ -339,7 +345,8 @@ export function followLinkKeymap(ctx: LinkContextRef): KeyBinding[] {
           }
           const url = n?.getChild('URL');
           if (url) {
-            window.open(view.state.doc.sliceString(url.from, url.to), '_blank', 'noopener');
+            const href = safeHref(view.state.doc.sliceString(url.from, url.to));
+            if (href) window.open(href, '_blank', 'noopener,noreferrer');
             return true;
           }
         }
