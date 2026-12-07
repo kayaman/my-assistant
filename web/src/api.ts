@@ -46,6 +46,8 @@ export type WriteResult =
   | { kind: 'saved'; meta: NoteMeta }
   | { kind: 'conflict'; conflict: ConflictRes };
 
+export type DeleteResult = { kind: 'deleted' } | { kind: 'conflict'; conflict: ConflictRes };
+
 async function errorFor(res: Response): Promise<ApiError> {
   let code = res.statusText || 'error';
   try {
@@ -83,6 +85,18 @@ export function createApi(fetcher: Fetcher) {
   const write = async <T>(method: string, path: string, body: unknown): Promise<T> =>
     (await send(path, { method, body: JSON.stringify(body) })).json() as Promise<T>;
 
+  /** The ConflictRes of a stale-version 409, or undefined for any other response. */
+  async function versionConflict(res: Response): Promise<ConflictRes | undefined> {
+    if (res.status !== 409) return undefined;
+    const parsed = (await res
+      .clone()
+      .json()
+      .catch(() => null)) as Partial<ConflictRes> | null;
+    return parsed?.error === 'version_conflict' && parsed.current
+      ? (parsed as ConflictRes)
+      : undefined;
+  }
+
   /** PUT/POST with If-Match; a version_conflict 409 is a result, not an exception. */
   async function versioned(
     method: string,
@@ -96,15 +110,8 @@ export function createApi(fetcher: Fetcher) {
       body: JSON.stringify(body),
     });
     if (res.ok) return { kind: 'saved', meta: (await res.json()) as NoteMeta };
-    if (res.status === 409) {
-      const parsed = (await res
-        .clone()
-        .json()
-        .catch(() => null)) as Partial<ConflictRes> | null;
-      if (parsed?.error === 'version_conflict' && parsed.current) {
-        return { kind: 'conflict', conflict: parsed as ConflictRes };
-      }
-    }
+    const conflict = await versionConflict(res);
+    if (conflict) return { kind: 'conflict', conflict };
     throw await errorFor(res);
   }
 
@@ -133,8 +140,23 @@ export function createApi(fetcher: Fetcher) {
     },
     saveNote: (vaultId: string, noteId: string, version: number, req: SaveNoteReq) =>
       versioned('PUT', noteUrl(vaultId, noteId), version, req),
-    deleteNote: async (vaultId: string, noteId: string) => {
-      await send(noteUrl(vaultId, noteId), { method: 'DELETE' });
+    /**
+     * With `version`, If-Match guards the delete and a stale version comes back as a
+     * conflict (the note changed since it was opened). Without it, the delete is unconditional.
+     */
+    deleteNote: async (
+      vaultId: string,
+      noteId: string,
+      version?: number,
+    ): Promise<DeleteResult> => {
+      const res = await fetcher(noteUrl(vaultId, noteId), {
+        method: 'DELETE',
+        headers: version === undefined ? {} : { 'If-Match': ifMatch(version) },
+      });
+      if (res.ok) return { kind: 'deleted' };
+      const conflict = await versionConflict(res);
+      if (conflict) return { kind: 'conflict', conflict };
+      throw await errorFor(res);
     },
     history: (vaultId: string, noteId: string) =>
       get<HistoryRes>(`${noteUrl(vaultId, noteId)}/history`),

@@ -191,6 +191,11 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     }
     if (method === 'DELETE') {
       if (!need('editor')) return err(403, 'role_too_low');
+      // If-Match is optional on DELETE; when sent, a stale version is a conflict.
+      const expected = parseIfMatch(headers);
+      if (expected !== undefined && expected !== latest(n).version) {
+        return json(409, { error: 'version_conflict', current: noteOf(n) } satisfies ConflictRes);
+      }
       v.notes.delete(n.id);
       return new Response(null, { status: 204 });
     }

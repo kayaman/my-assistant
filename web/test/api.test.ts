@@ -129,3 +129,38 @@ describe('reads', () => {
     expect((err as ApiError).status).toBe(500);
   });
 });
+
+describe('deleteNote', () => {
+  it('sends If-Match with the version the UI has and reports deleted on 204', async () => {
+    const { calls, fetcher } = fakeFetch(() => new Response(null, { status: 204 }));
+    const res = await createApi(fetcher).deleteNote('v1', 'n1', 4);
+    expect(res).toEqual({ kind: 'deleted' });
+    expect(calls[0]!.path).toBe('/api/vaults/v1/notes/n1');
+    expect(calls[0]!.init.method).toBe('DELETE');
+    expect(new Headers(calls[0]!.init.headers).get('If-Match')).toBe('"4"');
+  });
+
+  it('returns a stale-version 409 as a conflict carrying the server note', async () => {
+    const { fetcher } = fakeFetch(() =>
+      json(409, { error: 'version_conflict', current: { ...note, version: 7 } }),
+    );
+    const res = await createApi(fetcher).deleteNote('v1', 'n1', 4);
+    expect(res).toEqual({
+      kind: 'conflict',
+      conflict: { error: 'version_conflict', current: { ...note, version: 7 } },
+    });
+  });
+
+  it('omits If-Match when no version is given (delete anyway)', async () => {
+    const { calls, fetcher } = fakeFetch(() => new Response(null, { status: 204 }));
+    await createApi(fetcher).deleteNote('v1', 'n1');
+    expect(new Headers(calls[0]!.init.headers).has('If-Match')).toBe(false);
+  });
+
+  it('still throws other errors', async () => {
+    const { fetcher } = fakeFetch(() => json(403, { error: 'role_too_low' }));
+    await expect(createApi(fetcher).deleteNote('v1', 'n1', 4)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+  });
+});
