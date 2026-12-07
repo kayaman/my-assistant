@@ -197,6 +197,14 @@ export class NotesStack extends Stack {
     for (const [path, methods] of notesRoutes) {
       api.addRoutes({ path, methods, integration: apiInt, authorizer });
     }
+    // M7 sharing: same router Lambda (backend/src/repo/members.ts).
+    api.addRoutes({ path: `${v}/members`, methods: [GET, POST], integration: apiInt, authorizer });
+    api.addRoutes({
+      path: `${v}/members/{memberKey}`,
+      methods: [PATCH, DELETE],
+      integration: apiInt,
+      authorizer,
+    });
 
     // ---- web + cdn ----
     const webBucket = new s3.Bucket(this, 'WebBucket', {

@@ -129,6 +129,13 @@ describe('NotesStack', () => {
     expect(domain.DependsOn).toContain(appA);
   });
 
+  const SHARING_ROUTES = [
+    'GET /api/vaults/{vaultId}/members',
+    'POST /api/vaults/{vaultId}/members',
+    'PATCH /api/vaults/{vaultId}/members/{memberKey}',
+    'DELETE /api/vaults/{vaultId}/members/{memberKey}',
+  ];
+
   it('every notes API contract route exists behind the JWT authorizer', () => {
     const routeKeys = [
       'POST /api/vaults',
@@ -150,7 +157,18 @@ describe('NotesStack', () => {
       t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey, AuthorizationType: 'JWT' });
     }
     const all = Object.values(t.findResources('AWS::ApiGatewayV2::Route'));
-    expect(all).toHaveLength(routeKeys.length + 1); // + GET /api/me
+    expect(all).toHaveLength(routeKeys.length + SHARING_ROUTES.length + 1); // + GET /api/me
+  });
+
+  it('every M7 sharing route exists behind the JWT authorizer, on the notes API Lambda', () => {
+    const routes = Object.values(t.findResources('AWS::ApiGatewayV2::Route'));
+    const target = (key: string) =>
+      JSON.stringify(routes.find((r) => r.Properties.RouteKey === key)?.Properties.Target);
+    const notesTarget = target('POST /api/vaults/{vaultId}/notes');
+    for (const RouteKey of SHARING_ROUTES) {
+      t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey, AuthorizationType: 'JWT' });
+      expect(target(RouteKey)).toBe(notesTarget);
+    }
   });
 
   it('api function gets TABLE_NAME + DATA_BUCKET and read/write on the data bucket', () => {
