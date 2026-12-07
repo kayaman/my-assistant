@@ -145,6 +145,7 @@ describe('NotesStack', () => {
       'POST /api/vaults/{vaultId}/notes/{noteId}/restore',
       'GET /api/vaults/{vaultId}/notes/{noteId}/backlinks',
       'GET /api/vaults/{vaultId}/tags',
+      'GET /api/vaults/{vaultId}/search',
     ];
     for (const RouteKey of routeKeys) {
       t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey, AuthorizationType: 'JWT' });

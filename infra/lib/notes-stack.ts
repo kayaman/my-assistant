@@ -17,10 +17,12 @@ import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as ddb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
+import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import { NodejsFunction, OutputFormat } from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as targets from 'aws-cdk-lib/aws-route53-targets';
 import * as s3 from 'aws-cdk-lib/aws-s3';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
 import type { Construct } from 'constructs';
 
 export type Stage = 'dev' | 'prod';
@@ -197,6 +199,60 @@ export class NotesStack extends Stack {
     for (const [path, methods] of notesRoutes) {
       api.addRoutes({ path, methods, integration: apiInt, authorizer });
     }
+
+    // ---- search (M6) ----
+    // Note writes enqueue {vaultId, noteId, op} with MessageGroupId = vaultId, so each vault's
+    // index (vaults/{v}/search/index.json) has a single writer at a time.
+    const indexerTimeout = Duration.seconds(60);
+    const indexDlq = new sqs.Queue(this, 'IndexDlq', {
+      fifo: true,
+      retentionPeriod: Duration.days(14),
+      enforceSSL: true,
+    });
+    const indexQueue = new sqs.Queue(this, 'IndexQueue', {
+      fifo: true,
+      contentBasedDeduplication: false, // the API sets MessageDeduplicationId
+      visibilityTimeout: Duration.seconds(indexerTimeout.toSeconds() * 6),
+      deadLetterQueue: { queue: indexDlq, maxReceiveCount: 5 },
+      enforceSSL: true,
+    });
+    const indexerFn = new NodejsFunction(this, 'IndexerFn', {
+      entry: here('../../backend/src/handlers/indexer.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 1024,
+      timeout: indexerTimeout,
+      projectRoot: here('../..'),
+      depsLockFilePath: here('../../pnpm-lock.yaml'),
+      bundling: { format: OutputFormat.ESM, minify: true, sourceMap: true },
+      environment: {
+        TABLE_NAME: table.tableName,
+        DATA_BUCKET: dataBucket.bucketName,
+        NODE_OPTIONS: '--enable-source-maps',
+      },
+    });
+    indexerFn.addEventSource(
+      new SqsEventSource(indexQueue, { batchSize: 10, reportBatchItemFailures: true }),
+    );
+    table.grantReadData(indexerFn);
+    dataBucket.grantRead(indexerFn);
+    dataBucket.grantPut(indexerFn, 'vaults/*/search/*');
+    indexQueue.grantSendMessages(apiFn);
+    apiFn.addEnvironment('INDEX_QUEUE_URL', indexQueue.queueUrl);
+    // Every index save is a new object version; keep only a day of old ones (tagged by the
+    // indexer). Note bodies are untagged, so their history is unaffected.
+    dataBucket.addLifecycleRule({
+      id: 'ExpireOldSearchIndexVersions',
+      tagFilters: { kind: 'search-index' },
+      noncurrentVersionExpiration: Duration.days(1),
+    });
+    api.addRoutes({
+      path: `${v}/search`,
+      methods: [GET],
+      integration: apiInt,
+      authorizer,
+    });
 
     // ---- web + cdn ----
     const webBucket = new s3.Bucket(this, 'WebBucket', {
