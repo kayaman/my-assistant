@@ -4,6 +4,7 @@ import { type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { api, NotFoundError, PathTakenError } from '../api';
 import { Autosaver, type AutosaveState, type AutosaveStatus } from '../autosave';
 import { resolveConflict } from '../conflict';
+import { clearDraft, type Draft, draftOnOpen, stashDraft, takeDraft } from '../drafts';
 import { Editor, type EditorHandle } from '../editor/Editor';
 import type { LinkContext } from '../editor/livePreview';
 import { dirname } from '../tree';
@@ -14,7 +15,7 @@ export type NoteController = {
   /** Rename or move; resolves with an error message to show inline, or undefined. */
   moveTo: (path: string) => Promise<string | undefined>;
   restore: (version: number) => Promise<string | undefined>;
-  /** Stop autosaving (the note is about to be deleted). */
+  /** Stop autosaving and drop any unsaved draft (the note has been deleted). */
   discard: () => void;
   goToLine: (line: number) => void;
   current: () => { path: string; version: number; text: string } | undefined;
@@ -35,7 +36,8 @@ type Props = {
   onMissing: () => void;
 };
 
-type Session = { note: Note; key: number; forceSave?: boolean };
+/** `recovered`: unsaved text from an earlier visit, offered against `note` as a conflict. */
+type Session = { note: Note; key: number; forceSave?: boolean; recovered?: Draft };
 
 export function NotePane(props: Props) {
   const { vaultId, noteId, readOnly } = props;
@@ -60,11 +62,16 @@ export function NotePane(props: Props) {
 
   useEffect(() => {
     if (q.data && !session) {
-      setSession({ note: q.data, key: 1 });
+      // Text left unsaved last time (409, offline, tab closed) is offered back, never dropped.
+      const stored = latest.current.readOnly ? undefined : takeDraft(vaultId, noteId);
+      const open = draftOnOpen(stored, q.data);
+      if (open.kind === 'drop') clearDraft(vaultId, noteId);
+      const recovered = open.kind === 'offer' ? open.draft : undefined;
+      setSession({ note: q.data, key: 1, recovered });
       setPath(q.data.path);
-      latest.current.onText(q.data.body);
+      latest.current.onText(recovered?.body ?? q.data.body);
     }
-  }, [q.data, session]);
+  }, [q.data, session, vaultId, noteId]);
 
   // One Autosaver per loaded text. Replacing the session (take theirs, restore) remounts both.
   useEffect(() => {
@@ -79,12 +86,20 @@ export function NotePane(props: Props) {
         return { kind: 'saved', version: r.meta.version };
       },
       onChange: setSave,
+      // Every unacknowledged change is kept in localStorage until the server has that text.
+      draft: {
+        stash: (body, baseVersion) =>
+          stashDraft(vaultId, noteId, { body, baseVersion, savedAt: new Date().toISOString() }),
+        clear: () => clearDraft(vaultId, noteId),
+      },
     });
     saverRef.current = saver;
     setSave(saver.state);
-    if (session.forceSave) void saver.keepMine(session.note.version);
+    if (session.recovered) saver.recover(session.recovered.body, session.note);
+    else if (session.forceSave) void saver.keepMine(session.note.version);
     return () => {
-      // Leaving the note: save what's pending, then stop.
+      // Leaving the note: save what's pending, then stop. Whatever a conflict or a failed
+      // save leaves unsaved is already in the draft store and is offered on the next open.
       void saver.flush().finally(() => saver.dispose());
       if (saverRef.current === saver) saverRef.current = null;
     };
@@ -118,7 +133,10 @@ export function NotePane(props: Props) {
     }
   }, [save]);
 
+  /** Load `note` as the new baseline. The old local text is settled, so its draft goes. */
   function replaceWith(note: Note, forceSave = false) {
+    saverRef.current?.dispose();
+    clearDraft(vaultId, noteId);
     setConflict(null);
     setConflictOpen(false);
     setPath(note.path);
@@ -180,7 +198,10 @@ export function NotePane(props: Props) {
     flush: () => saverRef.current?.flush() ?? Promise.resolve(),
     moveTo,
     restore,
-    discard: () => saverRef.current?.dispose(),
+    discard: () => {
+      saverRef.current?.dispose();
+      clearDraft(vaultId, noteId);
+    },
     goToLine: (line) => editorRef.current?.goToLine(line),
     current: () =>
       saverRef.current
@@ -207,6 +228,10 @@ export function NotePane(props: Props) {
     replaceWith(conflict);
     latest.current.onOpenNote(created.id);
   }
+
+  // The open conflict is the recovered draft (not a 409) while it is still the loaded note.
+  const recoveredAt =
+    session?.recovered && conflict === session.note ? session.recovered.savedAt : undefined;
 
   if (q.isError && !(q.error instanceof NotFoundError)) {
     return (
@@ -238,7 +263,11 @@ export function NotePane(props: Props) {
       />
       {conflict && !conflictOpen && (
         <div className="conflict-banner" role="status">
-          <span>This note has a save conflict. Your changes aren't saved yet.</span>
+          <span>
+            {recoveredAt
+              ? `Recovered unsaved changes from ${new Date(recoveredAt).toLocaleString()}. They aren't saved yet.`
+              : "This note has a save conflict. Your changes aren't saved yet."}
+          </span>
           <button type="button" className="btn btn-small" onClick={() => setConflictOpen(true)}>
             Resolve
           </button>
@@ -246,7 +275,7 @@ export function NotePane(props: Props) {
       )}
       <Editor
         key={session.key}
-        initialDoc={session.note.body}
+        initialDoc={session.recovered?.body ?? session.note.body}
         readOnly={readOnly}
         links={props.links}
         linksKey={props.linksKey}
@@ -260,6 +289,7 @@ export function NotePane(props: Props) {
         <ConflictDialog
           local={saverRef.current?.text ?? ''}
           server={conflict}
+          recoveredAt={recoveredAt}
           onClose={() => setConflictOpen(false)}
           onKeepMine={() => {
             setConflict(null);
@@ -363,6 +393,7 @@ function TitleField({
 function ConflictDialog({
   local,
   server,
+  recoveredAt,
   onClose,
   onKeepMine,
   onTakeTheirs,
@@ -370,6 +401,8 @@ function ConflictDialog({
 }: {
   local: string;
   server: Note;
+  /** Set when "yours" is a draft recovered from an earlier visit rather than a fresh 409. */
+  recoveredAt?: string | undefined;
   onClose: () => void;
   onKeepMine: () => void;
   onTakeTheirs: () => void;
@@ -377,14 +410,25 @@ function ConflictDialog({
 }) {
   const when = new Date(server.updatedAt).toLocaleString();
   return (
-    <Modal title="This note changed somewhere else" onClose={onClose} wide>
-      <p className="modal-text">
-        Someone saved a newer version (v{server.version}, {when}) while you were editing. Choose
-        which text to keep.
-      </p>
+    <Modal
+      title={recoveredAt ? 'Recovered unsaved changes' : 'This note changed somewhere else'}
+      onClose={onClose}
+      wide
+    >
+      {recoveredAt ? (
+        <p className="modal-text">
+          Changes you made on {new Date(recoveredAt).toLocaleString()} never reached the server. The
+          saved note is version {server.version} ({when}). Choose which text to keep.
+        </p>
+      ) : (
+        <p className="modal-text">
+          Someone saved a newer version (v{server.version}, {when}) while you were editing. Choose
+          which text to keep.
+        </p>
+      )}
       <div className="conflict-cols">
         <section aria-label="Your version">
-          <h3>Yours, not saved</h3>
+          <h3>{recoveredAt ? 'Yours, recovered' : 'Yours, not saved'}</h3>
           <pre>{local}</pre>
         </section>
         <section aria-label="Saved version">
@@ -397,7 +441,7 @@ function ConflictDialog({
           Copy mine to a new note
         </button>
         <button type="button" className="btn" onClick={onTakeTheirs}>
-          Take theirs
+          {recoveredAt ? 'Discard mine' : 'Take theirs'}
         </button>
         <button type="button" className="btn btn-primary" onClick={onKeepMine}>
           Keep mine

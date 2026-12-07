@@ -6,6 +6,9 @@
  * - Only one save is in flight. Edits made meanwhile are saved right after it.
  * - A version conflict pauses saving until the caller resolves it (`keepMine` or by
  *   replacing this Autosaver with one built from the server's note).
+ * - Text the server hasn't acknowledged is handed to `draft.stash` on every change, and
+ *   `draft.clear` runs once the server holds exactly the local text. So leaving a note in a
+ *   conflict or offline keeps the text in the draft store instead of dropping it.
  */
 import type { Note } from '@notes/core';
 
@@ -27,6 +30,13 @@ export type AutosaverOptions = {
   save: SaveFn;
   delayMs?: number;
   onChange?: (state: AutosaveState) => void;
+  /** Where unacknowledged text is kept (see drafts.ts). Not called after `dispose`. */
+  draft?: DraftSink;
+};
+
+export type DraftSink = {
+  stash: (body: string, baseVersion: number) => void;
+  clear: () => void;
 };
 
 export class Autosaver {
@@ -65,6 +75,7 @@ export class Autosaver {
   edit(body: string): void {
     if (this.disposed) return;
     this.body = body;
+    this.syncDraft();
     if (this.status === 'conflict') return;
     this.clearTimer();
     if (this.inFlight) return; // the running save picks this up when it finishes
@@ -95,6 +106,7 @@ export class Autosaver {
     this.version = serverVersion;
     this.conflict = undefined;
     this.force = true;
+    this.syncDraft();
     this.set('dirty');
     await this.flush();
   }
@@ -103,7 +115,25 @@ export class Autosaver {
   setVersion(version: number, body = this.body): void {
     this.version = version;
     this.savedBody = body;
+    this.syncDraft();
     if (this.body === body && this.status !== 'conflict') this.set('saved');
+  }
+
+  /**
+   * Offer `body` (a recovered draft) against the server's note as a conflict: the local text
+   * becomes `body`, saving pauses, and the caller resolves it like any 409 (`keepMine`,
+   * `adoptServer`, or replacing this Autosaver).
+   */
+  recover(body: string, server: Note): void {
+    if (this.disposed) return;
+    this.clearTimer();
+    this.body = body;
+    this.version = server.version;
+    this.savedBody = server.body;
+    this.conflict = server;
+    this.force = false;
+    this.syncDraft();
+    this.set('conflict');
   }
 
   /**
@@ -122,6 +152,13 @@ export class Autosaver {
   dispose(): void {
     this.disposed = true;
     this.clearTimer();
+  }
+
+  /** Stash the local text while the server lacks it; clear once it has exactly this text. */
+  private syncDraft() {
+    if (this.disposed || !this.opts.draft) return;
+    if (this.needsSave()) this.opts.draft.stash(this.body, this.version);
+    else this.opts.draft.clear();
   }
 
   private needsSave(): boolean {
@@ -153,6 +190,7 @@ export class Autosaver {
             this.savedBody = body;
             this.force = false;
             this.error = undefined;
+            this.syncDraft();
             this.set(this.body === body ? 'saved' : 'dirty');
           } else {
             this.conflict = out.current;
