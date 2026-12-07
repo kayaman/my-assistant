@@ -6,7 +6,7 @@ import { keys } from '../db/keys';
 import { isTxConflict, transact } from '../db/tx';
 import { HttpError } from '../http';
 import { ancestorFolders, isNotePath, normalizePath } from '../lib/parse';
-import { busy, folderUpserts, listNoteItems, MAX_TX_ITEMS, toMeta } from './notes';
+import { busy, canonicalPath, folderUpserts, listNoteItems, MAX_TX_ITEMS, toMeta } from './notes';
 
 export function validFolderPath(input: unknown): string {
   if (typeof input !== 'string') throw new HttpError(400, 'invalid_path');
@@ -22,9 +22,13 @@ export function validFolderPath(input: unknown): string {
 
 /** Creates the folder and its ancestors; idempotent. */
 export async function createFolder(v: string, input: unknown): Promise<string> {
-  const path = validFolderPath(input);
+  const requested = validFolderPath(input);
+  if (ancestorFolders(requested).length + 1 > MAX_TX_ITEMS) {
+    throw new HttpError(400, 'invalid_path');
+  }
+  // Adopt the stored casing of any existing ancestor (or of the folder itself).
+  const path = await canonicalPath(v, requested, requested.split('/').length);
   const folders = [...ancestorFolders(path), path];
-  if (folders.length > MAX_TX_ITEMS) throw new HttpError(400, 'invalid_path');
   try {
     await transact(folderUpserts(v, folders));
   } catch (err) {

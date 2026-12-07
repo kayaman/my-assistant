@@ -93,9 +93,22 @@ const cancelled = (codes: string[]) =>
 
 const txItems = (i = 0) => ddb.commandCalls(TransactWriteCommand)[i]!.args[0].input.TransactItems!;
 
+/** Existing Folder items (display paths) returned by BatchGet, keyed like the table. */
+const withFolders = (...paths: string[]) =>
+  ddb.on(BatchGetCommand).callsFake((input) => {
+    const want = new Set(
+      (input.RequestItems.T.Keys as { SK: string }[]).map((k) => k.SK as string),
+    );
+    const items = paths
+      .map((p) => ({ PK: 'VAULT#v1', SK: `FOLDER#${p.toLowerCase()}`, type: 'Folder', path: p }))
+      .filter((i) => want.has(i.SK));
+    return { Responses: { T: items } };
+  });
+
 beforeEach(() => {
   ddb.reset();
   s3.reset();
+  withFolders(); // no folders exist unless a test says so
 });
 
 describe('router', () => {
@@ -267,6 +280,28 @@ describe('POST notes', () => {
     const res = await call('POST /api/vaults/{vaultId}/notes', { body: { path: 'x.md' } });
     expect(res.status).toBe(409);
     expect(res.json).toEqual({ error: 'path_taken' });
+  });
+
+  it('adopts the stored casing of existing ancestor folders, keeps its own basename', async () => {
+    role('editor');
+    withFolders('Projects');
+    s3.on(PutObjectCommand).resolves({ VersionId: 'sv1' });
+    ddb.on(TransactWriteCommand).resolves({});
+
+    const res = await call('POST /api/vaults/{vaultId}/notes', {
+      body: { path: 'projects/new/My X.md' },
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.json).toMatchObject({ path: 'Projects/new/My X.md', title: 'My X' });
+    const note = txItems().find((i) => i.Put?.Item?.type === 'Note')!.Put!.Item!;
+    expect(note).toMatchObject({ path: 'Projects/new/My X.md', pathKey: 'projects/new/my x.md' });
+    const folders = txItems()
+      .filter((i) => i.Update)
+      .map((i) => i.Update!.ExpressionAttributeValues![':path']);
+    expect(folders).toEqual(['Projects', 'Projects/new']);
+    const keys = ddb.commandCalls(BatchGetCommand)[0]!.args[0].input.RequestItems!.T!.Keys!;
+    expect(keys.map((k) => k.SK).sort()).toEqual(['FOLDER#projects', 'FOLDER#projects/new']);
   });
 
   it('400 on invalid path and invalid JSON', async () => {
@@ -492,6 +527,26 @@ describe('PUT note', () => {
     expect(res.json).toMatchObject({ error: 'version_conflict', current: { version: 3 } });
     expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(3);
     expect(s3.commandCalls(PutObjectCommand)).toHaveLength(1);
+  });
+
+  it('rename into a differently-cased existing folder adopts its casing', async () => {
+    role('editor');
+    withNote(noteItem());
+    withFolders('Archive', 'Archive/Old Stuff');
+    s3.on(PutObjectCommand).resolves({ VersionId: 'sv4' });
+    ddb.on(TransactWriteCommand).resolves({});
+
+    const res = await put(
+      { 'if-match': '"3"' },
+      { body: 'x #old [[bar]]', path: 'archive/OLD STUFF/foo.md' },
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ path: 'Archive/Old Stuff/foo.md', title: 'foo' });
+    expect(txItems()[0]!.Update!.ExpressionAttributeValues).toMatchObject({
+      ':path': 'Archive/Old Stuff/foo.md',
+      ':pathKey': 'archive/old stuff/foo.md',
+    });
   });
 
   it('413 when the body is over MAX_NOTE_BYTES', async () => {
@@ -774,6 +829,21 @@ describe('folders', () => {
     expect(res.status).toBe(201);
     expect(res.json).toEqual({ path: 'A/B' });
     expect(txItems().map((i) => i.Update!.Key!.SK)).toEqual(['FOLDER#a', 'FOLDER#a/b']);
+  });
+
+  it('create under a differently-cased existing folder adopts its casing', async () => {
+    role('editor');
+    withFolders('Projects');
+    ddb.on(TransactWriteCommand).resolves({});
+    const res = await call('POST /api/vaults/{vaultId}/folders', {
+      body: { path: 'projects/Sub' },
+    });
+    expect(res.status).toBe(201);
+    expect(res.json).toEqual({ path: 'Projects/Sub' });
+    expect(txItems().map((i) => i.Update!.ExpressionAttributeValues![':path'])).toEqual([
+      'Projects',
+      'Projects/Sub',
+    ]);
   });
 
   it('create retries a TransactionConflict: 201', async () => {

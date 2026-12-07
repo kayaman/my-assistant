@@ -157,6 +157,27 @@ export function folderUpserts(v: string, folders: string[]): TxItem[] {
   }));
 }
 
+/**
+ * Rewrites the folder segments of `path` to the display casing of the Folder items that already
+ * exist (Folder SKs are lowercased, so 'projects/x.md' would otherwise split the tree next to an
+ * existing 'Projects'). `folders` is how many leading segments are folders: all but the basename
+ * for a note, all of them for a folder. Segments with no Folder item keep the caller's casing.
+ */
+export async function canonicalPath(v: string, path: string, folders: number): Promise<string> {
+  const segs = path.split('/');
+  const prefixes = segs.slice(0, folders).map((_, i) => segs.slice(0, i + 1).join('/'));
+  if (!prefixes.length) return path;
+  const found = await batchGet(prefixes.map((p) => keys.folder(v, p)));
+  const display = new Map(found.map((f) => [f.SK as string, f.path as string]));
+  let out: string[] = [];
+  segs.slice(0, folders).forEach((seg, i) => {
+    const stored = display.get(keys.folder(v, prefixes[i] ?? '').SK)?.split('/');
+    // An existing item fixes the casing of its whole prefix; otherwise keep the caller's segment.
+    out = stored?.length === i + 1 ? stored : [...out, seg];
+  });
+  return [...out, ...segs.slice(folders)].join('/');
+}
+
 /** Thrown when a transaction keeps losing TransactionConflict races after every retry. */
 export const busy = () => new HttpError(503, 'busy');
 
@@ -210,12 +231,13 @@ export async function createNote(
   sub: string,
   input: { path: unknown; body: unknown },
 ): Promise<Note> {
-  const path = validNotePath(input.path);
+  const requested = validNotePath(input.path);
   if (input.body !== undefined && typeof input.body !== 'string') {
     throw new HttpError(400, 'invalid_body');
   }
   const body = input.body ?? '';
   checkSize(body);
+  const path = await canonicalPath(v, requested, ancestorFolders(requested).length);
 
   const id = crypto.randomUUID();
   const objectKey = noteObjectKey(v, id);
@@ -300,7 +322,10 @@ export async function saveNote(
   const cur = await getNoteItem(v, id);
   if (cur.version !== expected) throw await conflict(v, id, cur);
 
-  const path = newPath ?? cur.path;
+  const path =
+    newPath === undefined
+      ? cur.path
+      : await canonicalPath(v, newPath, ancestorFolders(newPath).length);
   const pk = pathKey(path);
   const renamed = pk !== cur.pathKey;
 
