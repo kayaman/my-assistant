@@ -25,6 +25,7 @@ import {
   tagCounts,
 } from '../repo/notes';
 import { createVault, renameVault } from '../repo/vaults';
+import { fileRoutes } from './files';
 
 type Event = APIGatewayProxyEventV2WithJWTAuthorizer;
 type Ctx = { event: Event; sub: string; params: Record<string, string> };
@@ -126,6 +127,9 @@ export const routes: Record<string, Route> = {
     const res: TagsRes = { tags: await tagCounts(vault(c)) };
     return json(200, res);
   },
+
+  // M5 attachments (handlers/files.ts).
+  ...fileRoutes,
 };
 
 export async function handler(event: Event): Promise<APIGatewayProxyResultV2> {
