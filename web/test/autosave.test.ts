@@ -121,6 +121,18 @@ describe('Autosaver', () => {
     expect(saver.state.conflict).toBeUndefined();
   });
 
+  it('adoptServer closes a conflict when both sides hold the same text', async () => {
+    const { saver, save, calls } = harness();
+    saver.edit('same');
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[0]!.resolve({ kind: 'conflict', current: server('same', 4) });
+    await vi.advanceTimersByTimeAsync(0);
+    saver.adoptServer(4, 'same');
+    expect(saver.state).toMatchObject({ status: 'saved', version: 4 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it('reports errors and retries on the next edit', async () => {
     const { saver, calls } = harness();
     saver.edit('x');

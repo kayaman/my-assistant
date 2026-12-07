@@ -106,6 +106,19 @@ export class Autosaver {
     if (this.body === body && this.status !== 'conflict') this.set('saved');
   }
 
+  /**
+   * Close a conflict by adopting the server's version and text as the saved baseline (used
+   * when both sides already hold the same text). Local differences, if any, get saved next.
+   */
+  adoptServer(version: number, serverBody: string): void {
+    this.conflict = undefined;
+    this.version = version;
+    this.savedBody = serverBody;
+    this.force = false;
+    this.status = 'saved';
+    this.edit(this.body);
+  }
+
   dispose(): void {
     this.disposed = true;
     this.clearTimer();
