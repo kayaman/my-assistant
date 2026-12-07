@@ -35,3 +35,6 @@ app/build/
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# agent worktrees
+.claude/worktrees/
