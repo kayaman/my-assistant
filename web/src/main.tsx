@@ -18,8 +18,9 @@ async function boot() {
   const root = document.getElementById('root');
   if (!root) throw new Error('#root missing');
   let mock = false;
-  // Dev-only: replaced by a constant at build time, so production drops the import.
-  if (import.meta.env.VITE_MOCK_API === '1') {
+  // Dev-only: DEV is false in production builds, so the import is dropped even when
+  // VITE_MOCK_API=1 leaks into a build environment.
+  if (import.meta.env.DEV && import.meta.env.VITE_MOCK_API === '1') {
     const m = await import('./mock/server');
     setApiFetcher(m.mockFetch);
     m.installMockPanel();

@@ -1,4 +1,4 @@
-import type { Me, NoteMeta, Tree } from '@notes/core';
+import type { Me, Note, NoteMeta, Tree } from '@notes/core';
 import { roleAtLeast } from '@notes/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -22,7 +22,8 @@ type Dialog =
   | { kind: 'newFolder'; parent: string }
   | { kind: 'deleteFolder'; path: string }
   | { kind: 'move' }
-  | { kind: 'delete' }
+  /** `changed`: the delete hit a 409 because someone saved the note since it was opened. */
+  | { kind: 'delete'; changed?: Note }
   | { kind: 'history' }
   | { kind: 'switcher' };
 
@@ -476,19 +477,39 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       )}
       {dialog?.kind === 'delete' && vaultId && noteId && (
         <ConfirmDialog
-          title="Delete note?"
+          key={dialog.changed ? 'changed' : 'first'}
+          title={dialog.changed ? 'This note changed since you opened it' : 'Delete note?'}
           message={
-            <p>
-              “{title}” will be deleted for everyone in this vault. Links to it will show as
-              missing.
-            </p>
+            dialog.changed ? (
+              <p>
+                A newer version (v{dialog.changed.version}, saved{' '}
+                {new Date(dialog.changed.updatedAt).toLocaleString()}) exists. Delete “{title}”
+                anyway? The newer text will be deleted too, for everyone in this vault.
+              </p>
+            ) : (
+              <p>
+                “{title}” will be deleted for everyone in this vault. Links to it will show as
+                missing.
+              </p>
+            )
           }
-          confirmLabel="Delete note"
+          confirmLabel={dialog.changed ? 'Delete anyway' : 'Delete note'}
           danger
           onClose={close}
           onConfirm={async () => {
+            let version: number | undefined;
+            if (!dialog.changed) {
+              // Save pending edits first so our own autosave can't look like someone else's.
+              await ctl.current?.flush();
+              version = ctl.current?.current()?.version;
+            }
+            // Only an explicit "Delete anyway" sends no If-Match.
+            const r = await api.deleteNote(vaultId, noteId, version);
+            if (r.kind === 'conflict') {
+              setDialog({ kind: 'delete', changed: r.conflict.current });
+              return;
+            }
             ctl.current?.discard();
-            await api.deleteNote(vaultId, noteId);
             qc.setQueryData<Tree>(['tree', vaultId], (t) =>
               t ? { ...t, notes: t.notes.filter((n) => n.id !== noteId) } : t,
             );

@@ -161,11 +161,13 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     }
     if (method === 'DELETE') {
       const p = url.searchParams.get('path') ?? '';
+      // Case-insensitive, like the tree: 'Projects' is busy if 'projects/x.md' exists.
+      const prefix = `${p.toLowerCase()}/`;
       const busy =
-        [...v.notes.values()].some((n) => n.path.startsWith(`${p}/`)) ||
-        [...v.folders].some((f) => f.startsWith(`${p}/`));
+        [...v.notes.values()].some((n) => n.path.toLowerCase().startsWith(prefix)) ||
+        [...v.folders].some((f) => f.toLowerCase().startsWith(prefix));
       if (busy) return err(409, 'folder_not_empty');
-      v.folders.delete(p);
+      for (const f of [...v.folders]) if (f.toLowerCase() === p.toLowerCase()) v.folders.delete(f);
       return new Response(null, { status: 204 });
     }
   }
@@ -189,6 +191,11 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     }
     if (method === 'DELETE') {
       if (!need('editor')) return err(403, 'role_too_low');
+      // If-Match is optional on DELETE; when sent, a stale version is a conflict.
+      const expected = parseIfMatch(headers);
+      if (expected !== undefined && expected !== latest(n).version) {
+        return json(409, { error: 'version_conflict', current: noteOf(n) } satisfies ConflictRes);
+      }
       v.notes.delete(n.id);
       return new Response(null, { status: 204 });
     }

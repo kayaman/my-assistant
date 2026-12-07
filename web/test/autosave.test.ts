@@ -9,7 +9,10 @@ type Pending = {
   reject: (e: unknown) => void;
 };
 
+type DraftCall = ['stash', string, number] | ['clear'];
+
 function harness(start = { body: 'a', version: 1 }) {
+  const drafts: DraftCall[] = [];
   const calls: Pending[] = [];
   const save = vi.fn(
     (body: string, version: number) =>
@@ -21,8 +24,17 @@ function harness(start = { body: 'a', version: 1 }) {
     save,
     delayMs: 1000,
     onChange: (s) => states.push(s.status),
+    draft: {
+      stash: (body, baseVersion) => drafts.push(['stash', body, baseVersion]),
+      clear: () => drafts.push(['clear']),
+    },
   });
-  return { saver, save, calls, states };
+  /** Whether storage would hold a draft now, and which, after replaying the calls. */
+  const stashed = () => {
+    const last = drafts.at(-1);
+    return last?.[0] === 'stash' ? { body: last[1], baseVersion: last[2] } : undefined;
+  };
+  return { saver, save, calls, states, drafts, stashed };
 }
 
 const server = (body: string, version: number): Note => ({
@@ -151,5 +163,102 @@ describe('Autosaver', () => {
     saver.dispose();
     await vi.advanceTimersByTimeAsync(5000);
     expect(save).not.toHaveBeenCalled();
+  });
+});
+
+describe('Autosaver drafts (never lose unsaved text)', () => {
+  it('stashes every unacknowledged edit with the version it is based on', () => {
+    const { saver, stashed } = harness();
+    saver.edit('ab');
+    expect(stashed()).toEqual({ body: 'ab', baseVersion: 1 });
+    saver.edit('abc');
+    expect(stashed()).toEqual({ body: 'abc', baseVersion: 1 });
+  });
+
+  it('clears the draft once a save succeeds with that exact text', async () => {
+    const { saver, calls, stashed, drafts } = harness();
+    saver.edit('ab');
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[0]!.resolve({ kind: 'saved', version: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stashed()).toBeUndefined();
+    expect(drafts.at(-1)).toEqual(['clear']);
+  });
+
+  it('keeps the newer text stashed when typing continued during the save', async () => {
+    const { saver, calls, stashed } = harness();
+    saver.edit('ab');
+    await vi.advanceTimersByTimeAsync(1000);
+    saver.edit('abc');
+    calls[0]!.resolve({ kind: 'saved', version: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stashed()).toEqual({ body: 'abc', baseVersion: 2 });
+  });
+
+  it('clears when the text goes back to what the server has', () => {
+    const { saver, stashed } = harness();
+    saver.edit('ab');
+    saver.edit('a');
+    expect(stashed()).toBeUndefined();
+  });
+
+  it('keeps edits made during a conflict stashed through flush and dispose (leaving the note)', async () => {
+    const { saver, calls, stashed } = harness();
+    saver.edit('mine');
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[0]!.resolve({ kind: 'conflict', current: server('theirs', 7) });
+    await vi.advanceTimersByTimeAsync(0);
+    saver.edit('mine, typed after the 409');
+    await saver.flush();
+    saver.dispose();
+    expect(stashed()).toEqual({ body: 'mine, typed after the 409', baseVersion: 1 });
+  });
+
+  it('keeps the text stashed when saving fails (offline) and the note is left', async () => {
+    const { saver, calls, stashed } = harness();
+    saver.edit('offline text');
+    const done = saver.flush();
+    calls[0]!.reject(new Error('offline'));
+    await done;
+    saver.dispose();
+    expect(saver.state.status).toBe('error');
+    expect(stashed()).toEqual({ body: 'offline text', baseVersion: 1 });
+  });
+
+  it('touches storage no more after dispose', async () => {
+    const { saver, calls, drafts } = harness();
+    saver.edit('x');
+    await vi.advanceTimersByTimeAsync(1000);
+    saver.dispose();
+    const n = drafts.length;
+    calls[0]!.resolve({ kind: 'saved', version: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    saver.edit('y');
+    expect(drafts).toHaveLength(n);
+  });
+
+  it('recover() opens a conflict with the draft as yours; keepMine saves it and clears', async () => {
+    const { saver, calls, stashed } = harness({ body: 'server text', version: 5 });
+    saver.recover('draft text', server('server text', 5));
+    expect(saver.text).toBe('draft text');
+    expect(saver.state).toMatchObject({ status: 'conflict', version: 5 });
+    expect(saver.state.conflict?.body).toBe('server text');
+    expect(stashed()).toEqual({ body: 'draft text', baseVersion: 5 });
+
+    const kept = saver.keepMine(5);
+    expect(calls[0]).toMatchObject({ body: 'draft text', version: 5 });
+    calls[0]!.resolve({ kind: 'saved', version: 6 });
+    await kept;
+    expect(stashed()).toBeUndefined();
+  });
+
+  it('adoptServer with different local text re-stashes it against the adopted version', async () => {
+    const { saver, calls, stashed } = harness();
+    saver.edit('mine');
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[0]!.resolve({ kind: 'conflict', current: server('theirs', 4) });
+    await vi.advanceTimersByTimeAsync(0);
+    saver.adoptServer(4, 'theirs');
+    expect(stashed()).toEqual({ body: 'mine', baseVersion: 4 });
   });
 });
