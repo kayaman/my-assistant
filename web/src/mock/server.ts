@@ -15,6 +15,7 @@ import type {
 } from '@notes/core';
 import type { Fetcher } from '../api';
 import { parseWikilink, resolveWikilink } from '../links';
+import { mockSearch } from '../search/mockSearch';
 import { seed } from './seed';
 
 export const MOCK_BANNER = 'notes-mock-in-memory-api';
@@ -170,6 +171,12 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
       for (const f of [...v.folders]) if (f.toLowerCase() === p.toLowerCase()) v.folders.delete(f);
       return new Response(null, { status: 204 });
     }
+  }
+  if (res === 'search' && method === 'GET') {
+    const q = (url.searchParams.get('q') ?? '').trim();
+    if (!q) return err(400, 'invalid_query');
+    const docs = [...v.notes.values()].map((n) => ({ meta: metaOf(n), body: latest(n).body }));
+    return json(200, mockSearch(docs, q, Number(url.searchParams.get('limit') ?? 20)));
   }
   if (res !== 'notes') return err(404, 'not_found');
 

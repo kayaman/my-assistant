@@ -16,6 +16,7 @@ import type {
   RenameVaultReq,
   RestoreReq,
   SaveNoteReq,
+  SearchRes,
   TagsRes,
   Tree,
   VaultSummary,
@@ -167,6 +168,19 @@ export function createApi(fetcher: Fetcher) {
     backlinks: (vaultId: string, noteId: string) =>
       get<BacklinksRes>(`${noteUrl(vaultId, noteId)}/backlinks`),
     tags: (vaultId: string) => get<TagsRes>(`${vault(vaultId)}/tags`),
+    /** M6 full-text search. Eventually consistent: hits can lag recent saves by a few seconds. */
+    search: async (
+      vaultId: string,
+      q: string,
+      opts: { limit?: number; signal?: AbortSignal } = {},
+    ): Promise<SearchRes> => {
+      // encodeURIComponent, not URLSearchParams: a '+' for space is not decoded upstream.
+      const limit = opts.limit === undefined ? '' : `&limit=${opts.limit}`;
+      const res = await send(`${vault(vaultId)}/search?q=${enc(q)}${limit}`, {
+        signal: opts.signal,
+      });
+      return (await res.json()) as SearchRes;
+    },
   };
 }
 
