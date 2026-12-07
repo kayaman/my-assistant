@@ -6,13 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": [
-      "**",
-      "!**/cdk.out",
-      "!**/dist",
-      "!app",
-      "!docs"
-    ]
+    "includes": ["**", "!**/cdk.out", "!**/dist", "!app", "!docs"]
   },
   "formatter": {
     "enabled": true,
@@ -41,9 +35,7 @@
   },
   "overrides": [
     {
-      "includes": [
-        "**/test/**"
-      ],
+      "includes": ["**/test/**"],
       "linter": {
         "rules": {
           "style": {
