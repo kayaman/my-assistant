@@ -1,0 +1,93 @@
+import {
+  AdminGetUserCommand,
+  CognitoIdentityProviderClient,
+} from '@aws-sdk/client-cognito-identity-provider';
+import type { APIGatewayProxyEventV2WithJWTAuthorizer } from 'aws-lambda';
+import { mockClient } from 'aws-sdk-client-mock';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+process.env.TABLE_NAME = 'T';
+process.env.USER_POOL_ID = 'us-east-1_pool';
+
+vi.mock('../src/repo/users', () => ({
+  getProfile: vi.fn(),
+  listVaults: vi.fn(),
+  bootstrapUser: vi.fn(),
+}));
+const users = await import('../src/repo/users');
+const { handler } = await import('../src/handlers/me');
+
+const cognito = mockClient(CognitoIdentityProviderClient);
+
+const event = {
+  requestContext: {
+    authorizer: { jwt: { claims: { sub: 'u1', username: 'google_123' }, scopes: [] } },
+  },
+} as unknown as APIGatewayProxyEventV2WithJWTAuthorizer;
+
+const me = {
+  user: { id: 'u1', email: 'marco@gmail.com', name: 'Marco' },
+  vaults: [{ id: 'v1', name: 'My Notes', role: 'owner' as const }],
+};
+
+beforeEach(() => {
+  cognito.reset();
+  vi.mocked(users.getProfile).mockReset();
+  vi.mocked(users.listVaults).mockReset();
+  vi.mocked(users.bootstrapUser).mockReset();
+});
+
+describe('GET /api/me', () => {
+  it('returns profile and vaults', async () => {
+    vi.mocked(users.getProfile).mockResolvedValue(null);
+    vi.mocked(users.bootstrapUser).mockResolvedValue(me);
+    cognito.on(AdminGetUserCommand).resolves({
+      Username: 'google_123',
+      UserAttributes: [
+        { Name: 'email', Value: 'marco@gmail.com' },
+        { Name: 'email_verified', Value: 'true' },
+        { Name: 'name', Value: 'Marco' },
+      ],
+    });
+
+    const res = await handler(event);
+
+    expect(res).toMatchObject({ statusCode: 200 });
+    expect(JSON.parse((res as { body: string }).body)).toEqual(me);
+    expect(cognito.commandCalls(AdminGetUserCommand)[0]!.args[0].input).toEqual({
+      UserPoolId: 'us-east-1_pool',
+      Username: 'google_123',
+    });
+    expect(users.bootstrapUser).toHaveBeenCalledWith({
+      sub: 'u1',
+      email: 'marco@gmail.com',
+      emailVerified: true,
+      name: 'Marco',
+    });
+  });
+
+  it('passes emailVerified=false when attribute missing', async () => {
+    vi.mocked(users.getProfile).mockResolvedValue(null);
+    vi.mocked(users.bootstrapUser).mockResolvedValue(me);
+    cognito.on(AdminGetUserCommand).resolves({
+      UserAttributes: [{ Name: 'email', Value: 'marco@gmail.com' }],
+    });
+
+    await handler(event);
+
+    expect(vi.mocked(users.bootstrapUser).mock.calls[0]![0]).toMatchObject({
+      emailVerified: false,
+    });
+  });
+
+  it('skips AdminGetUser when profile exists', async () => {
+    vi.mocked(users.getProfile).mockResolvedValue(me.user);
+    vi.mocked(users.listVaults).mockResolvedValue(me.vaults);
+
+    const res = await handler(event);
+
+    expect(cognito.commandCalls(AdminGetUserCommand)).toHaveLength(0);
+    expect(users.bootstrapUser).not.toHaveBeenCalled();
+    expect(JSON.parse((res as { body: string }).body)).toEqual(me);
+  });
+});
