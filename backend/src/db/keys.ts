@@ -1,4 +1,40 @@
+/**
+ * Single-table key schema (table: TABLE_NAME, index GSI1 on GSI1PK/GSI1SK).
+ *
+ *   Item     PK                 SK                          GSI1PK / GSI1SK
+ *   -------  -----------------  --------------------------  ---------------------------------
+ *   User     USER#sub           PROFILE                     EMAIL#email / USER (verified only)
+ *   Vault    VAULT#v            META                        -
+ *            { id, name, ownerId, createdAt }
+ *   Member   VAULT#v            MEMBER#sub                  USER#sub / VAULT#v
+ *            { vaultId, vaultName (denormalized), role, userId }
+ *   Invite   INVITE#email       VAULT#v                     -
+ *   Note     VAULT#v            NOTE#id                     -
+ *            { id, path, pathKey, title, tags[], linkTargets[], version, updatedAt,
+ *              updatedBy, s3VersionId }. The body lives in DATA_BUCKET at
+ *              vaults/{v}/notes/{id}.md; s3VersionId pins the S3 object version that
+ *              holds the body of `version` (reads never use "latest").
+ *   NoteVer  VAULT#v            NOTEVER#id#<version %08d>   -
+ *            { noteId, version, s3VersionId, updatedAt, updatedBy }  (one per saved version)
+ *   PathLock VAULT#v            PATH#<pathKey>              -
+ *            { noteId }. Unique-path guard (Put with attribute_not_exists(PK)).
+ *            pathKey = lowercased path, so paths are unique case-insensitively.
+ *   Folder   VAULT#v            FOLDER#<lowercased path>    -
+ *            { path } (display case). Ancestors are upserted with if_not_exists on every
+ *            note create/rename and folder create.
+ *   Tag      VAULT#v            TAG#<tag>#<noteId>          -
+ *            { noteId, tag }   (tag lowercase, no '#')
+ *   Link     VAULT#v            LINK#<srcId>#<target>       VAULT#v#LINK#<target> / NOTE#<srcId>
+ *            { noteId, target }. target = lowercased wikilink target without '.md' and
+ *            without heading/alias; it is either a title ('foo') or a path ('a/foo').
+ *            Backlinks of a note query GSI1 for its title key and its path key (sans .md).
+ *
+ * Note.tags / Note.linkTargets mirror exactly the Tag / Link items that exist, so a save can
+ * diff old vs new and only write the changes (capped so a transaction stays <= 100 items).
+ */
 export type Key = { PK: string; SK: string };
+
+const pad = (n: number) => String(n).padStart(8, '0');
 
 export const keys = {
   user: (sub: string): Key => ({ PK: `USER#${sub}`, SK: 'PROFILE' }),
@@ -13,4 +49,28 @@ export const keys = {
     PK: `INVITE#${email}`,
     SK: `VAULT#${vaultId}`,
   }),
+  note: (v: string, id: string): Key => ({ PK: `VAULT#${v}`, SK: `NOTE#${id}` }),
+  noteVer: (v: string, id: string, version: number): Key => ({
+    PK: `VAULT#${v}`,
+    SK: `NOTEVER#${id}#${pad(version)}`,
+  }),
+  noteVerPrefix: (id: string) => `NOTEVER#${id}#`,
+  pathLock: (v: string, pathKey: string): Key => ({ PK: `VAULT#${v}`, SK: `PATH#${pathKey}` }),
+  folder: (v: string, path: string): Key => ({
+    PK: `VAULT#${v}`,
+    SK: `FOLDER#${path.toLowerCase()}`,
+  }),
+  tag: (v: string, tag: string, noteId: string): Key => ({
+    PK: `VAULT#${v}`,
+    SK: `TAG#${tag}#${noteId}`,
+  }),
+  link: (v: string, srcId: string, target: string) => ({
+    PK: `VAULT#${v}`,
+    SK: `LINK#${srcId}#${target}`,
+    GSI1PK: `VAULT#${v}#LINK#${target}`,
+    GSI1SK: `NOTE#${srcId}`,
+  }),
+  backlinkPK: (v: string, target: string) => `VAULT#${v}#LINK#${target}`,
 };
+
+export const noteObjectKey = (v: string, id: string) => `vaults/${v}/notes/${id}.md`;

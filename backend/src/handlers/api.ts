@@ -1,0 +1,143 @@
+import type {
+  BacklinksRes,
+  HistoryRes,
+  Note,
+  NoteMeta,
+  TagsRes,
+  Tree,
+  VaultSummary,
+} from '@notes/core';
+import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
+import { requireRole } from '../auth';
+import { claims, empty, HttpError, ifMatch, json, readJson } from '../http';
+import { createFolder, deleteFolder, getTree } from '../repo/folders';
+import {
+  backlinks,
+  createNote,
+  deleteNote,
+  getNoteItem,
+  getVersion,
+  listHistory,
+  parseVersion,
+  readNote,
+  restoreNote,
+  saveNote,
+  tagCounts,
+} from '../repo/notes';
+import { createVault, renameVault } from '../repo/vaults';
+
+type Event = APIGatewayProxyEventV2WithJWTAuthorizer;
+type Ctx = { event: Event; sub: string; params: Record<string, string> };
+type Route = (c: Ctx) => Promise<APIGatewayProxyResultV2>;
+
+const vault = (c: Ctx) => c.params.vaultId ?? '';
+const note = (c: Ctx) => c.params.noteId ?? '';
+
+/** Every contract route (packages/core/src/api.ts) except GET /api/me, which has its own Lambda. */
+export const routes: Record<string, Route> = {
+  'POST /api/vaults': async (c) => {
+    const res: VaultSummary = await createVault(c.sub, readJson(c.event).name);
+    return json(201, res);
+  },
+
+  'PATCH /api/vaults/{vaultId}': async (c) => {
+    const role = await requireRole(vault(c), c.sub, 'owner');
+    const name = await renameVault(vault(c), readJson(c.event).name);
+    const res: VaultSummary = { id: vault(c), name, role };
+    return json(200, res);
+  },
+
+  'GET /api/vaults/{vaultId}/tree': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const res: Tree = await getTree(vault(c));
+    return json(200, res);
+  },
+
+  'POST /api/vaults/{vaultId}/folders': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    const path = await createFolder(vault(c), readJson(c.event).path);
+    return json(201, { path });
+  },
+
+  'DELETE /api/vaults/{vaultId}/folders': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    await deleteFolder(vault(c), c.event.queryStringParameters?.path);
+    return empty(204);
+  },
+
+  'POST /api/vaults/{vaultId}/notes': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    const req = readJson(c.event);
+    const res: Note = await createNote(vault(c), c.sub, { path: req.path, body: req.body });
+    return json(201, res);
+  },
+
+  'GET /api/vaults/{vaultId}/notes/{noteId}': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const res: Note = await readNote(vault(c), await getNoteItem(vault(c), note(c)));
+    return json(200, res, { etag: `"${res.version}"` });
+  },
+
+  'PUT /api/vaults/{vaultId}/notes/{noteId}': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    const expected = ifMatch(c.event);
+    const req = readJson(c.event);
+    const res: NoteMeta = await saveNote(vault(c), c.sub, note(c), expected, {
+      body: req.body,
+      path: req.path,
+    });
+    return json(200, res, { etag: `"${res.version}"` });
+  },
+
+  'DELETE /api/vaults/{vaultId}/notes/{noteId}': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    await deleteNote(vault(c), note(c));
+    return empty(204);
+  },
+
+  'GET /api/vaults/{vaultId}/notes/{noteId}/history': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const res: HistoryRes = { versions: await listHistory(vault(c), note(c)) };
+    return json(200, res);
+  },
+
+  'GET /api/vaults/{vaultId}/notes/{noteId}/history/{version}': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const res: Note = await getVersion(vault(c), note(c), parseVersion(c.params.version));
+    return json(200, res);
+  },
+
+  'POST /api/vaults/{vaultId}/notes/{noteId}/restore': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    const expected = ifMatch(c.event);
+    const version = parseVersion(readJson(c.event).version);
+    const res: NoteMeta = await restoreNote(vault(c), c.sub, note(c), expected, version);
+    return json(200, res, { etag: `"${res.version}"` });
+  },
+
+  'GET /api/vaults/{vaultId}/notes/{noteId}/backlinks': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const res: BacklinksRes = { notes: await backlinks(vault(c), note(c)) };
+    return json(200, res);
+  },
+
+  'GET /api/vaults/{vaultId}/tags': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const res: TagsRes = { tags: await tagCounts(vault(c)) };
+    return json(200, res);
+  },
+};
+
+export async function handler(event: Event): Promise<APIGatewayProxyResultV2> {
+  const route = routes[event.routeKey];
+  if (!route) return json(404, { error: 'not_found' });
+  try {
+    // Path parameters are ids and version numbers only (never note paths), so no decoding.
+    const params = (event.pathParameters ?? {}) as Record<string, string>;
+    return await route({ event, sub: claims(event).sub, params });
+  } catch (err) {
+    if (err instanceof HttpError) return json(err.status, { error: err.error, ...err.extra });
+    console.error(err);
+    return json(500, { error: 'internal' });
+  }
+}

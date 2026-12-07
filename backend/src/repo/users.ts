@@ -35,7 +35,7 @@ export async function listVaults(sub: string): Promise<VaultSummary[]> {
   return Items.map((i) => ({ id: i.vaultId, name: i.vaultName, role: i.role as Role }));
 }
 
-function memberPut(vaultId: string, vaultName: string, sub: string, role: Role) {
+export function memberPut(vaultId: string, vaultName: string, sub: string, role: Role) {
   return {
     Put: {
       TableName: TABLE,

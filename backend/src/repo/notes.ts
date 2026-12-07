@@ -1,0 +1,535 @@
+import { DeleteObjectCommand } from '@aws-sdk/client-s3';
+import {
+  GetCommand,
+  TransactWriteCommand,
+  type TransactWriteCommandInput,
+} from '@aws-sdk/lib-dynamodb';
+import { type HistoryEntry, MAX_NOTE_BYTES, type Note, type NoteMeta } from '@notes/core';
+import { batchDelete, batchGet, queryAll } from '../db/batch';
+import { ddb, TABLE } from '../db/client';
+import { type Key, keys, noteObjectKey } from '../db/keys';
+import { BUCKET, getBody, putBody, s3 } from '../db/s3';
+import { HttpError } from '../http';
+import {
+  ancestorFolders,
+  isNotePath,
+  normalizePath,
+  parseNote,
+  pathKey,
+  titleFromPath,
+} from '../lib/parse';
+
+type TxItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
+
+export type NoteItem = NoteMeta & { pathKey: string; linkTargets: string[]; s3VersionId: string };
+
+/** DynamoDB caps a transaction at 100 items. */
+export const MAX_TX_ITEMS = 100;
+
+export function toMeta(i: Record<string, unknown>): NoteMeta {
+  return {
+    id: i.id as string,
+    path: i.path as string,
+    title: i.title as string,
+    tags: (i.tags as string[] | undefined) ?? [],
+    version: i.version as number,
+    updatedAt: i.updatedAt as string,
+    updatedBy: i.updatedBy as string,
+  };
+}
+
+// ---- validation ----
+
+export function validNotePath(input: unknown): string {
+  if (typeof input !== 'string') throw new HttpError(400, 'invalid_path');
+  let p: string;
+  try {
+    p = normalizePath(input);
+  } catch {
+    throw new HttpError(400, 'invalid_path');
+  }
+  if (!isNotePath(p)) throw new HttpError(400, 'invalid_path');
+  return p;
+}
+
+function checkSize(body: string) {
+  if (Buffer.byteLength(body, 'utf8') > MAX_NOTE_BYTES) throw new HttpError(413, 'too_large');
+}
+
+// ---- index (tags + links) ----
+
+/** Lowercased wikilink target without leading '/' or '.md': a title ('foo') or a path ('a/foo'). */
+export function linkTargetKey(target: string): string {
+  return target.trim().replace(/^\/+/, '').replace(/\.md$/i, '').toLowerCase();
+}
+
+function indexOf(body: string): { tags: string[]; links: string[] } {
+  const parsed = parseNote(body);
+  const links = parsed.links.map((l) => linkTargetKey(l.target)).filter(Boolean);
+  return { tags: [...new Set(parsed.tags)], links: [...new Set(links)] };
+}
+
+/**
+ * Tag/Link item writes that turn `old` into `next`, limited to `budget` transaction items
+ * (deletes first). Returns the tags/links that will actually be indexed afterwards, so the
+ * Note item keeps mirroring the Tag/Link items even when capped.
+ */
+function indexDiff(
+  v: string,
+  id: string,
+  old: { tags: string[]; links: string[] },
+  next: { tags: string[]; links: string[] },
+  budget: number,
+): { ops: TxItem[]; tags: string[]; links: string[] } {
+  const del = (k: Key): TxItem => ({ Delete: { TableName: TABLE, Key: k } });
+  type Op = { op: TxItem; kind: 'tag' | 'link'; value: string; add: boolean };
+  const oldT = new Set(old.tags);
+  const oldL = new Set(old.links);
+  const newT = new Set(next.tags);
+  const newL = new Set(next.links);
+  const all: Op[] = [
+    ...old.tags
+      .filter((t) => !newT.has(t))
+      .map((t) => ({ op: del(keys.tag(v, t, id)), kind: 'tag' as const, value: t, add: false })),
+    ...old.links
+      .filter((l) => !newL.has(l))
+      .map((l) => {
+        const { PK, SK } = keys.link(v, id, l);
+        return { op: del({ PK, SK }), kind: 'link' as const, value: l, add: false };
+      }),
+    ...next.tags
+      .filter((t) => !oldT.has(t))
+      .map((t) => ({
+        op: {
+          Put: {
+            TableName: TABLE,
+            Item: { ...keys.tag(v, t, id), type: 'Tag', noteId: id, tag: t },
+          },
+        },
+        kind: 'tag' as const,
+        value: t,
+        add: true,
+      })),
+    ...next.links
+      .filter((l) => !oldL.has(l))
+      .map((l) => ({
+        op: {
+          Put: {
+            TableName: TABLE,
+            Item: { ...keys.link(v, id, l), type: 'Link', noteId: id, target: l },
+          },
+        },
+        kind: 'link' as const,
+        value: l,
+        add: true,
+      })),
+  ];
+  const applied = all.slice(0, Math.max(0, budget));
+  if (applied.length < all.length) {
+    console.warn(
+      `note ${v}/${id}: index capped, ${all.length - applied.length} of ${all.length} tag/link writes dropped`,
+    );
+  }
+  const tags = new Set(old.tags);
+  const links = new Set(old.links);
+  for (const a of applied) {
+    const set = a.kind === 'tag' ? tags : links;
+    if (a.add) set.add(a.value);
+    else set.delete(a.value);
+  }
+  // Keep the body's order, then any old entries whose delete was dropped.
+  const order = (want: string[], have: Set<string>, prev: string[]) => [
+    ...want.filter((x) => have.has(x)),
+    ...prev.filter((x) => have.has(x) && !want.includes(x)),
+  ];
+  return {
+    ops: applied.map((a) => a.op),
+    tags: order(next.tags, tags, old.tags),
+    links: order(next.links, links, old.links),
+  };
+}
+
+/** Upsert Folder items for every ancestor of a note path (or the folder itself, via `extra`). */
+export function folderUpserts(v: string, folders: string[]): TxItem[] {
+  return folders.map((f) => ({
+    Update: {
+      TableName: TABLE,
+      Key: keys.folder(v, f),
+      UpdateExpression: 'SET #path = if_not_exists(#path, :path), #type = :type',
+      ExpressionAttributeNames: { '#path': 'path', '#type': 'type' },
+      ExpressionAttributeValues: { ':path': f, ':type': 'Folder' },
+    },
+  }));
+}
+
+function canceledAt(err: unknown, index: number): boolean {
+  const e = err as { name?: string; CancellationReasons?: { Code?: string }[] };
+  return (
+    e?.name === 'TransactionCanceledException' &&
+    e.CancellationReasons?.[index]?.Code === 'ConditionalCheckFailed'
+  );
+}
+
+function historyPut(
+  v: string,
+  id: string,
+  version: number,
+  s3VersionId: string,
+  at: string,
+  by: string,
+): TxItem {
+  return {
+    Put: {
+      TableName: TABLE,
+      Item: {
+        ...keys.noteVer(v, id, version),
+        type: 'NoteVersion',
+        noteId: id,
+        version,
+        s3VersionId,
+        updatedAt: at,
+        updatedBy: by,
+      },
+    },
+  };
+}
+
+// ---- reads ----
+
+export async function getNoteItem(v: string, id: string): Promise<NoteItem> {
+  const { Item } = await ddb.send(
+    new GetCommand({ TableName: TABLE, Key: keys.note(v, id), ConsistentRead: true }),
+  );
+  if (!Item) throw new HttpError(404, 'note_not_found');
+  return Item as NoteItem;
+}
+
+export async function readNote(v: string, item: NoteItem): Promise<Note> {
+  return { ...toMeta(item), body: await getBody(noteObjectKey(v, item.id), item.s3VersionId) };
+}
+
+async function conflict(v: string, id: string, item?: NoteItem): Promise<HttpError> {
+  const current = await readNote(v, item ?? (await getNoteItem(v, id)));
+  return new HttpError(409, 'version_conflict', { current });
+}
+
+// ---- writes ----
+
+export async function createNote(
+  v: string,
+  sub: string,
+  input: { path: unknown; body: unknown },
+): Promise<Note> {
+  const path = validNotePath(input.path);
+  if (input.body !== undefined && typeof input.body !== 'string') {
+    throw new HttpError(400, 'invalid_body');
+  }
+  const body = input.body ?? '';
+  checkSize(body);
+
+  const id = crypto.randomUUID();
+  const objectKey = noteObjectKey(v, id);
+  const s3VersionId = await putBody(objectKey, body);
+  const now = new Date().toISOString();
+  const pk = pathKey(path);
+
+  const base: TxItem[] = [
+    {
+      Put: {
+        TableName: TABLE,
+        Item: { ...keys.pathLock(v, pk), type: 'PathLock', noteId: id },
+        ConditionExpression: 'attribute_not_exists(PK)',
+      },
+    },
+    historyPut(v, id, 1, s3VersionId, now, sub),
+    ...folderUpserts(v, ancestorFolders(path)),
+  ];
+  const idx = indexDiff(
+    v,
+    id,
+    { tags: [], links: [] },
+    indexOf(body),
+    MAX_TX_ITEMS - base.length - 1,
+  );
+  const item: NoteItem = {
+    id,
+    path,
+    pathKey: pk,
+    title: titleFromPath(path),
+    tags: idx.tags,
+    linkTargets: idx.links,
+    version: 1,
+    updatedAt: now,
+    updatedBy: sub,
+    s3VersionId,
+  };
+  const noteput: TxItem = {
+    Put: {
+      TableName: TABLE,
+      Item: { ...keys.note(v, id), type: 'Note', ...item },
+      ConditionExpression: 'attribute_not_exists(PK)',
+    },
+  };
+  const [lock, ...rest] = base;
+  try {
+    await ddb.send(
+      new TransactWriteCommand({ TransactItems: [lock as TxItem, noteput, ...rest, ...idx.ops] }),
+    );
+  } catch (err) {
+    if (canceledAt(err, 0)) {
+      // The object version is unreferenced; drop it (best effort).
+      try {
+        await s3.send(
+          new DeleteObjectCommand({ Bucket: BUCKET, Key: objectKey, VersionId: s3VersionId }),
+        );
+      } catch (e) {
+        console.warn(`could not drop orphan ${objectKey}@${s3VersionId}`, e);
+      }
+      throw new HttpError(409, 'path_taken');
+    }
+    throw err;
+  }
+  return { ...toMeta(item), body };
+}
+
+/**
+ * Save flow: PutObject (new S3 version) -> one transaction that bumps the version only if it
+ * still equals `expected`, records history, swaps the path lock on rename and diffs the index.
+ */
+export async function saveNote(
+  v: string,
+  sub: string,
+  id: string,
+  expected: number,
+  input: { body: unknown; path?: unknown },
+): Promise<NoteMeta> {
+  if (typeof input.body !== 'string') throw new HttpError(400, 'invalid_body');
+  const body = input.body;
+  checkSize(body);
+  const newPath = input.path === undefined ? undefined : validNotePath(input.path);
+
+  const cur = await getNoteItem(v, id);
+  if (cur.version !== expected) throw await conflict(v, id, cur);
+
+  const path = newPath ?? cur.path;
+  const pk = pathKey(path);
+  const renamed = pk !== cur.pathKey;
+
+  const s3VersionId = await putBody(noteObjectKey(v, id), body);
+  const now = new Date().toISOString();
+  const version = expected + 1;
+
+  const items: TxItem[] = [
+    { Update: { TableName: TABLE, Key: keys.note(v, id), UpdateExpression: '' } }, // filled below
+    historyPut(v, id, version, s3VersionId, now, sub),
+  ];
+  const LOCK_INDEX = 3;
+  if (renamed) {
+    items.push(
+      { Delete: { TableName: TABLE, Key: keys.pathLock(v, cur.pathKey) } },
+      {
+        Put: {
+          TableName: TABLE,
+          Item: { ...keys.pathLock(v, pk), type: 'PathLock', noteId: id },
+          ConditionExpression: 'attribute_not_exists(PK)',
+        },
+      },
+      ...folderUpserts(v, ancestorFolders(path)),
+    );
+  }
+  const idx = indexDiff(
+    v,
+    id,
+    { tags: cur.tags ?? [], links: cur.linkTargets ?? [] },
+    indexOf(body),
+    MAX_TX_ITEMS - items.length,
+  );
+  items[0] = {
+    Update: {
+      TableName: TABLE,
+      Key: keys.note(v, id),
+      UpdateExpression:
+        'SET #version = :next, #s3v = :s3v, #updatedAt = :now, #updatedBy = :sub, #path = :path, ' +
+        '#pathKey = :pathKey, #title = :title, #tags = :tags, #linkTargets = :links',
+      ConditionExpression: '#version = :expected',
+      ExpressionAttributeNames: {
+        '#version': 'version',
+        '#s3v': 's3VersionId',
+        '#updatedAt': 'updatedAt',
+        '#updatedBy': 'updatedBy',
+        '#path': 'path',
+        '#pathKey': 'pathKey',
+        '#title': 'title',
+        '#tags': 'tags',
+        '#linkTargets': 'linkTargets',
+      },
+      ExpressionAttributeValues: {
+        ':expected': expected,
+        ':next': version,
+        ':s3v': s3VersionId,
+        ':now': now,
+        ':sub': sub,
+        ':path': path,
+        ':pathKey': pk,
+        ':title': titleFromPath(path),
+        ':tags': idx.tags,
+        ':links': idx.links,
+      },
+    },
+  };
+
+  try {
+    await ddb.send(new TransactWriteCommand({ TransactItems: [...items, ...idx.ops] }));
+  } catch (err) {
+    // The S3 version we wrote stays as an unreferenced "latest"; reads never use latest.
+    if (canceledAt(err, 0)) throw await conflict(v, id);
+    if (renamed && canceledAt(err, LOCK_INDEX)) throw new HttpError(409, 'path_taken');
+    throw err;
+  }
+  return {
+    id,
+    path,
+    title: titleFromPath(path),
+    tags: idx.tags,
+    version,
+    updatedAt: now,
+    updatedBy: sub,
+  };
+}
+
+export async function deleteNote(v: string, id: string): Promise<void> {
+  const cur = await getNoteItem(v, id);
+  await ddb.send(
+    new TransactWriteCommand({
+      TransactItems: [
+        {
+          Delete: {
+            TableName: TABLE,
+            Key: keys.note(v, id),
+            ConditionExpression: 'attribute_exists(PK)',
+          },
+        },
+        { Delete: { TableName: TABLE, Key: keys.pathLock(v, cur.pathKey) } },
+      ],
+    }),
+  );
+  // The note is gone; its index and history items are now unreachable. Clean them up.
+  const history = await queryAll({
+    KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+    ExpressionAttributeValues: { ':pk': `VAULT#${v}`, ':sk': keys.noteVerPrefix(id) },
+    ProjectionExpression: 'PK, SK',
+  });
+  await batchDelete([
+    ...(cur.tags ?? []).map((t) => keys.tag(v, t, id)),
+    ...(cur.linkTargets ?? []).map((l) => {
+      const { PK, SK } = keys.link(v, id, l);
+      return { PK, SK };
+    }),
+    ...history.map((h) => ({ PK: h.PK as string, SK: h.SK as string })),
+  ]);
+  // Versioned bucket: this only adds a delete marker; earlier versions remain recoverable.
+  await s3.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: noteObjectKey(v, id) }));
+}
+
+// ---- history ----
+
+export async function listHistory(v: string, id: string): Promise<HistoryEntry[]> {
+  await getNoteItem(v, id);
+  const items = await queryAll({
+    KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+    ExpressionAttributeValues: { ':pk': `VAULT#${v}`, ':sk': keys.noteVerPrefix(id) },
+    ScanIndexForward: false,
+  });
+  return items.map((i) => ({
+    version: i.version as number,
+    updatedAt: i.updatedAt as string,
+    updatedBy: i.updatedBy as string,
+  }));
+}
+
+export function parseVersion(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN;
+  if (!Number.isInteger(n) || n < 1) throw new HttpError(400, 'invalid_version');
+  return n;
+}
+
+async function getVersionItem(v: string, id: string, version: number) {
+  const { Item } = await ddb.send(
+    new GetCommand({ TableName: TABLE, Key: keys.noteVer(v, id, version), ConsistentRead: true }),
+  );
+  if (!Item) throw new HttpError(404, 'version_not_found');
+  return Item as { version: number; updatedAt: string; updatedBy: string; s3VersionId: string };
+}
+
+/** That version's body; path/title are the note's current ones, tags are parsed from the body. */
+export async function getVersion(v: string, id: string, version: number): Promise<Note> {
+  const note = await getNoteItem(v, id);
+  const ver = await getVersionItem(v, id, version);
+  const body = await getBody(noteObjectKey(v, id), ver.s3VersionId);
+  return {
+    ...toMeta(note),
+    version: ver.version,
+    updatedAt: ver.updatedAt,
+    updatedBy: ver.updatedBy,
+    tags: indexOf(body).tags,
+    body,
+  };
+}
+
+/** Restore = a normal If-Match save of the old version's body. */
+export async function restoreNote(
+  v: string,
+  sub: string,
+  id: string,
+  expected: number,
+  version: number,
+): Promise<NoteMeta> {
+  const ver = await getVersionItem(v, id, version);
+  const body = await getBody(noteObjectKey(v, id), ver.s3VersionId);
+  return saveNote(v, sub, id, expected, { body });
+}
+
+// ---- backlinks, tree, tags ----
+
+export async function backlinks(v: string, id: string): Promise<NoteMeta[]> {
+  const note = await getNoteItem(v, id);
+  const targets = [
+    ...new Set([linkTargetKey(note.title), linkTargetKey(note.pathKey ?? pathKey(note.path))]),
+  ];
+  const results = await Promise.all(
+    targets.map((t) =>
+      queryAll({
+        IndexName: 'GSI1',
+        KeyConditionExpression: 'GSI1PK = :pk',
+        ExpressionAttributeValues: { ':pk': keys.backlinkPK(v, t) },
+      }),
+    ),
+  );
+  const ids = [...new Set(results.flat().map((i) => String(i.GSI1SK).replace(/^NOTE#/, '')))];
+  if (!ids.length) return [];
+  const items = await batchGet(ids.map((src) => keys.note(v, src)));
+  return items.map(toMeta).sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export async function listNoteItems(v: string, projection?: string[]) {
+  return queryAll({
+    KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+    ExpressionAttributeValues: { ':pk': `VAULT#${v}`, ':sk': 'NOTE#' },
+    ...(projection
+      ? {
+          ProjectionExpression: projection.map((_, i) => `#p${i}`).join(', '),
+          ExpressionAttributeNames: Object.fromEntries(projection.map((p, i) => [`#p${i}`, p])),
+        }
+      : {}),
+  });
+}
+
+export async function tagCounts(v: string): Promise<{ tag: string; count: number }[]> {
+  const counts = new Map<string, number>();
+  for (const i of await listNoteItems(v, ['tags'])) {
+    for (const t of (i.tags as string[] | undefined) ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);
+  }
+  return [...counts]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+}
