@@ -77,7 +77,11 @@ export type ErrorCode =
   | 'invalid_name'
   | 'invalid_path'
   | 'invalid_version'
-  | 'busy';
+  | 'busy'
+  | 'invalid_query'
+  | 'upload_missing'
+  | 'already_member'
+  | 'owner_immutable';
 export type ApiError = { error: ErrorCode | (string & {}) };
 
 /** Max note body size accepted by PUT/POST (bytes, UTF-8). */
