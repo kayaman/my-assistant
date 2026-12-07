@@ -9,7 +9,7 @@ import type {
 } from '@notes/core';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { requireRole } from '../auth';
-import { claims, empty, HttpError, ifMatch, json, readJson } from '../http';
+import { claims, empty, HttpError, ifMatch, json, optionalIfMatch, readJson } from '../http';
 import { createFolder, deleteFolder, getTree } from '../repo/folders';
 import {
   backlinks,
@@ -91,7 +91,7 @@ export const routes: Record<string, Route> = {
 
   'DELETE /api/vaults/{vaultId}/notes/{noteId}': async (c) => {
     await requireRole(vault(c), c.sub, 'editor');
-    await deleteNote(vault(c), note(c));
+    await deleteNote(vault(c), note(c), optionalIfMatch(c.event));
     return empty(204);
   },
 

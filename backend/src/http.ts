@@ -56,9 +56,18 @@ export function readJson(event: APIGatewayProxyEventV2WithJWTAuthorizer): Record
 
 /** If-Match as a version number. Accepts `"3"`, `3` and `W/"3"`; 428 when absent, 400 when garbage. */
 export function ifMatch(event: APIGatewayProxyEventV2WithJWTAuthorizer): number {
+  const v = optionalIfMatch(event);
+  if (v === undefined) throw new HttpError(428, 'if_match_required');
+  return v;
+}
+
+/** Same parser as `ifMatch`, but an absent (or blank) header yields `undefined` instead of 428. */
+export function optionalIfMatch(
+  event: APIGatewayProxyEventV2WithJWTAuthorizer,
+): number | undefined {
   const h = event.headers ?? {};
   const raw = h['if-match'] ?? Object.entries(h).find(([k]) => k.toLowerCase() === 'if-match')?.[1];
-  if (raw === undefined || raw.trim() === '') throw new HttpError(428, 'if_match_required');
+  if (raw === undefined || raw.trim() === '') return undefined;
   const m = /^(?:W\/)?"?(\d{1,15})"?$/.exec(raw.trim());
   if (!m) throw new HttpError(400, 'invalid_if_match');
   return Number(m[1]);

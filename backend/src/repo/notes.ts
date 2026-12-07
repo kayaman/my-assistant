@@ -397,22 +397,44 @@ export async function saveNote(
   };
 }
 
-export async function deleteNote(v: string, id: string): Promise<void> {
+/**
+ * Deletes the note and its path lock in one transaction. The note delete is conditioned on the
+ * version and pathKey we read, and the lock delete on the lock still belonging to this note, so a
+ * racing save/rename cancels the delete instead of orphaning (or stealing) a path lock.
+ * `expected` (optional If-Match) adds an up-front version check.
+ */
+export async function deleteNote(v: string, id: string, expected?: number): Promise<void> {
   const cur = await getNoteItem(v, id);
-  await ddb.send(
-    new TransactWriteCommand({
-      TransactItems: [
-        {
-          Delete: {
-            TableName: TABLE,
-            Key: keys.note(v, id),
-            ConditionExpression: 'attribute_exists(PK)',
+  if (expected !== undefined && cur.version !== expected) throw await conflict(v, id, cur);
+  try {
+    await ddb.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          {
+            Delete: {
+              TableName: TABLE,
+              Key: keys.note(v, id),
+              ConditionExpression: '#version = :v AND #pathKey = :pk',
+              ExpressionAttributeNames: { '#version': 'version', '#pathKey': 'pathKey' },
+              ExpressionAttributeValues: { ':v': cur.version, ':pk': cur.pathKey },
+            },
           },
-        },
-        { Delete: { TableName: TABLE, Key: keys.pathLock(v, cur.pathKey) } },
-      ],
-    }),
-  );
+          {
+            Delete: {
+              TableName: TABLE,
+              Key: keys.pathLock(v, cur.pathKey),
+              ConditionExpression: 'noteId = :id',
+              ExpressionAttributeValues: { ':id': id },
+            },
+          },
+        ],
+      }),
+    );
+  } catch (err) {
+    // Changed under us: re-read. Gone -> 404 (getNoteItem throws), else 409 with the fresh note.
+    if (canceledAt(err, 0) || canceledAt(err, 1)) throw await conflict(v, id);
+    throw err;
+  }
   // The note is gone; its index and history items are now unreachable. Clean them up.
   const history = await queryAll({
     KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',

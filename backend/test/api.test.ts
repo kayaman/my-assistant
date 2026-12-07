@@ -442,6 +442,87 @@ describe('DELETE note', () => {
       'TAG#old#n1',
     ]);
   });
+
+  const del = (headers: Record<string, string> = {}) =>
+    call('DELETE /api/vaults/{vaultId}/notes/{noteId}', { params: { noteId: 'n1' }, headers });
+
+  it('conditions the note delete on version + pathKey and the lock delete on its owner', async () => {
+    role('editor');
+    withNote(noteItem());
+    ddb.on(TransactWriteCommand).resolves({});
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    ddb.on(BatchWriteCommand).resolves({});
+    const res = await del();
+    expect(res.status).toBe(204);
+    const [noteDel, lockDel] = txItems().map((i) => i.Delete!);
+    expect(noteDel!.ConditionExpression).toBe('#version = :v AND #pathKey = :pk');
+    expect(noteDel!.ExpressionAttributeNames).toEqual({
+      '#version': 'version',
+      '#pathKey': 'pathKey',
+    });
+    expect(noteDel!.ExpressionAttributeValues).toEqual({ ':v': 3, ':pk': 'a/foo.md' });
+    expect(lockDel!.ConditionExpression).toBe('noteId = :id');
+    expect(lockDel!.ExpressionAttributeValues).toEqual({ ':id': 'n1' });
+  });
+
+  it('stale optional If-Match: 409 version_conflict with current, nothing written', async () => {
+    role('editor');
+    withNote(noteItem());
+    s3.on(GetObjectCommand).resolves(body('server copy'));
+    const res = await del({ 'if-match': '"2"' });
+    expect(res.status).toBe(409);
+    expect(res.json).toMatchObject({
+      error: 'version_conflict',
+      current: { id: 'n1', version: 3, body: 'server copy' },
+    });
+    expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(0);
+  });
+
+  it('matching If-Match deletes: 204', async () => {
+    role('editor');
+    withNote(noteItem());
+    ddb.on(TransactWriteCommand).resolves({});
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    ddb.on(BatchWriteCommand).resolves({});
+    expect((await del({ 'if-match': '"3"' })).status).toBe(204);
+  });
+
+  it('garbage If-Match: 400', async () => {
+    role('editor');
+    withNote(noteItem());
+    expect((await del({ 'if-match': 'nope' })).status).toBe(400);
+    expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(0);
+  });
+
+  it('a rename racing the delete: 409 with the fresh note, no index cleanup', async () => {
+    role('editor');
+    ddb
+      .on(GetCommand, { Key: { PK: 'VAULT#v1', SK: 'NOTE#n1' } })
+      .resolvesOnce({ Item: noteItem() })
+      .resolves({ Item: noteItem({ version: 4, path: 'b/New.md', s3VersionId: 'sv4' }) });
+    s3.on(GetObjectCommand).resolves(body('renamed'));
+    ddb.on(TransactWriteCommand).rejects(cancelled(['ConditionalCheckFailed', 'None']));
+    const res = await del();
+    expect(res.status).toBe(409);
+    expect(res.json).toMatchObject({
+      error: 'version_conflict',
+      current: { version: 4, path: 'b/New.md', body: 'renamed' },
+    });
+    expect(ddb.commandCalls(BatchWriteCommand)).toHaveLength(0);
+    expect(s3.commandCalls(GetObjectCommand)[0]!.args[0].input.VersionId).toBe('sv4');
+  });
+
+  it('a concurrent delete won: 404', async () => {
+    role('editor');
+    ddb
+      .on(GetCommand, { Key: { PK: 'VAULT#v1', SK: 'NOTE#n1' } })
+      .resolvesOnce({ Item: noteItem() })
+      .resolves({});
+    ddb.on(TransactWriteCommand).rejects(cancelled(['ConditionalCheckFailed', 'None']));
+    const res = await del();
+    expect(res.status).toBe(404);
+    expect(res.json).toEqual({ error: 'note_not_found' });
+  });
 });
 
 describe('history', () => {

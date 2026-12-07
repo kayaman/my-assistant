@@ -15,6 +15,7 @@
  *          header If-Match: "<version>" required (428 without). Stale -> 409 ConflictRes.
  *          Path change = rename/move; 409 { error: 'path_taken' } if the new path exists.
  *   DELETE /api/vaults/{vaultId}/notes/{noteId}                -> 204                (editor)
+ *          header If-Match: "<version>" optional; stale -> 409 ConflictRes.
  *   GET    /api/vaults/{vaultId}/notes/{noteId}/history        -> HistoryRes
  *   GET    /api/vaults/{vaultId}/notes/{noteId}/history/{version} -> Note (that version's body)
  *   POST   /api/vaults/{vaultId}/notes/{noteId}/restore RestoreReq -> 200 NoteMeta  (editor, If-Match)
