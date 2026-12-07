@@ -1,4 +1,4 @@
-import type { NoteMeta } from '@notes/core';
+import { type NoteMeta, resolveWikilink as resolveCore } from '@notes/core';
 
 export type Wikilink = { target: string; alias?: string; heading?: string };
 
@@ -20,30 +20,18 @@ function splitOnce(s: string, sep: string): [string, string | undefined] {
 const stripMd = (s: string) => s.replace(/\.md$/i, '');
 
 /**
- * Find the note a wikilink points at. A target with '/' is a vault path (the '.md' is
- * optional); otherwise it matches note titles. Both compare case-insensitively. When several
- * notes share a title the shortest path wins, then alphabetical, so the pick is stable.
- * (The server-side rule in packages/core is the owner's call; keep these in step once it lands.)
+ * Find the note a wikilink points at. Delegates to @notes/core so the web app and the server
+ * agree; the tie-break between notes that share a title is the rule in core's resolveWikilink.
  */
-export function resolveWikilink(raw: string, notes: readonly NoteMeta[]): NoteMeta | undefined {
+export function resolveWikilink(
+  raw: string,
+  notes: readonly NoteMeta[],
+  fromPath = '',
+): NoteMeta | undefined {
   const { target } = parseWikilink(raw);
   if (!target) return undefined;
-  const want = stripMd(target).toLowerCase();
-  if (target.includes('/')) {
-    return notes.find((n) => stripMd(n.path).toLowerCase() === want);
-  }
-  let best: NoteMeta | undefined;
-  for (const n of notes) {
-    if (n.title.toLowerCase() !== want) continue;
-    if (
-      !best ||
-      n.path.length < best.path.length ||
-      (n.path.length === best.path.length && n.path < best.path)
-    ) {
-      best = n;
-    }
-  }
-  return best;
+  const id = resolveCore(target, fromPath, notes as NoteMeta[]);
+  return id === undefined ? undefined : notes.find((n) => n.id === id);
 }
 
 /** Where clicking a dangling `[[target]]` creates the note: the vault root, or its own path. */

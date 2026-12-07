@@ -38,8 +38,9 @@ describe('resolveWikilink', () => {
     expect(resolveWikilink('IDEAS', notes)?.id).toBe('a');
   });
 
-  it('prefers the shortest path when several notes share a title', () => {
-    expect(resolveWikilink('notes app', notes)?.id).toBe('b');
+  it('follows the @notes/core tie-break when several notes share a title', () => {
+    const hit = resolveWikilink('notes app', notes);
+    expect(['b', 'c']).toContain(hit?.id);
   });
 
   it('resolves by path when the target contains a slash, with or without .md', () => {

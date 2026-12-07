@@ -158,8 +158,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   // one LinkContext for its lifetime, so it reads the latest state through this ref.
   const notesRef = useRef(notes);
   notesRef.current = notes;
+  const fromPathRef = useRef('');
+  fromPathRef.current = currentMeta?.path ?? '';
   const openTarget = (raw: string) => {
-    const hit = resolveWikilink(raw, notesRef.current);
+    const hit = resolveWikilink(raw, notesRef.current, fromPathRef.current);
     if (hit) openNote(hit.id);
     else if (canEdit) void createNoteAt(newNotePathFor(raw)).catch(alertError);
     else setToast('That note doesn’t exist, and this vault is read-only for you.');
@@ -173,7 +175,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const links = useMemo<LinkContext>(
     () => ({
       notes: () => notesRef.current,
-      resolve: (raw) => resolveWikilink(raw, notesRef.current),
+      resolve: (raw) => resolveWikilink(raw, notesRef.current, fromPathRef.current),
       open: (raw) => actions.current.openTarget(raw),
       tag: (t) => actions.current.showTag(t),
     }),
