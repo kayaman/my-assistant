@@ -156,6 +156,48 @@ export class NotesStack extends Stack {
       authorizer,
     });
 
+    // Notes API: one router Lambda for every contract route in packages/core/src/api.ts.
+    const apiFn = new NodejsFunction(this, 'ApiFn', {
+      entry: here('../../backend/src/handlers/api.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 256,
+      timeout: Duration.seconds(10),
+      projectRoot: here('../..'),
+      depsLockFilePath: here('../../pnpm-lock.yaml'),
+      bundling: { format: OutputFormat.ESM, minify: true, sourceMap: true },
+      environment: {
+        TABLE_NAME: table.tableName,
+        DATA_BUCKET: dataBucket.bucketName,
+        NODE_OPTIONS: '--enable-source-maps',
+      },
+    });
+    table.grantReadWriteData(apiFn);
+    // Covers s3:GetObject* (incl. GetObjectVersion), PutObject and DeleteObject*.
+    dataBucket.grantReadWrite(apiFn);
+
+    const apiInt = new HttpLambdaIntegration('ApiInt', apiFn);
+    const { GET, POST, PUT, PATCH, DELETE } = apigw.HttpMethod;
+    const v = '/api/vaults/{vaultId}';
+    const n = `${v}/notes/{noteId}`;
+    const notesRoutes: [string, apigw.HttpMethod[]][] = [
+      ['/api/vaults', [POST]],
+      [v, [PATCH]],
+      [`${v}/tree`, [GET]],
+      [`${v}/folders`, [POST, DELETE]],
+      [`${v}/notes`, [POST]],
+      [n, [GET, PUT, DELETE]],
+      [`${n}/history`, [GET]],
+      [`${n}/history/{version}`, [GET]],
+      [`${n}/restore`, [POST]],
+      [`${n}/backlinks`, [GET]],
+      [`${v}/tags`, [GET]],
+    ];
+    for (const [path, methods] of notesRoutes) {
+      api.addRoutes({ path, methods, integration: apiInt, authorizer });
+    }
+
     // ---- web + cdn ----
     const webBucket = new s3.Bucket(this, 'WebBucket', {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
