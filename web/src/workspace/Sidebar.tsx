@@ -1,5 +1,6 @@
 import type { Tree, VaultSummary } from '@notes/core';
 import { useMemo, useState } from 'react';
+import { SharedBadge } from '../sharing/SharedBadge';
 import { buildTree, type TreeNode } from '../tree';
 import { Icon } from '../ui/Icon';
 import { Menu, type MenuItem } from '../ui/Menu';
@@ -17,6 +18,8 @@ type Props = {
   onSwitchVault: (id: string) => void;
   onNewVault: () => void;
   onRenameVault: () => void;
+  /** M7: opens the Share dialog for the current vault. */
+  onShare?: () => void;
   onNewNote: (folder: string) => void;
   onNewFolder: (parent: string) => void;
   onDeleteFolder: (path: string) => void;
@@ -70,6 +73,7 @@ export function Sidebar(props: Props) {
       onSelect: () => props.onSwitchVault(v.id),
     })),
     { separator: true },
+    ...(vault && props.onShare ? [{ label: 'Share…', onSelect: props.onShare }] : []),
     { label: 'New vault…', onSelect: props.onNewVault },
     ...(vault?.role === 'owner'
       ? [{ label: `Rename “${vault.name}”…`, onSelect: props.onRenameVault }]
@@ -85,7 +89,7 @@ export function Sidebar(props: Props) {
           button={
             <>
               <span className="vault-name">{vault?.name ?? 'No vault'}</span>
-              {vault && vault.role !== 'owner' && <span className="role-pill">{vault.role}</span>}
+              {vault && <SharedBadge vault={vault} />}
               <Icon name="chevron" size={14} />
             </>
           }

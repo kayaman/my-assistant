@@ -1,0 +1,162 @@
+/* ---------- Sharing (M7) ---------- */
+.share-dialog {
+  width: min(34rem, calc(100vw - 2rem));
+}
+.invite-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+.invite-email {
+  flex: 1;
+  min-width: 0;
+}
+.invite-role {
+  flex: none;
+}
+.role-select {
+  height: 2.4rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.9rem;
+}
+.member-row .role-select {
+  height: 2rem;
+  font-size: 0.85rem;
+}
+.role-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.invite-submit {
+  height: 2.4rem;
+}
+.invite-done {
+  color: var(--ok);
+}
+.share-note {
+  margin: 0 0 0.5rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+.share-subhead {
+  margin: 1.25rem 0 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.member-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(22rem, 50dvh);
+  overflow-y: auto;
+}
+.member-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+.member-row:last-child {
+  border-bottom: 0;
+}
+.avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.avatar-invited {
+  background: transparent;
+  border: 1px dashed var(--muted);
+  color: var(--muted);
+}
+.member-who {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.member-name,
+.member-email {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.member-name {
+  font-size: 0.92rem;
+}
+.member-you {
+  color: var(--muted);
+}
+.member-email {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.status-pill,
+.role-badge {
+  flex: none;
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+.status-pill {
+  border: 1px dashed var(--busy);
+  color: var(--busy);
+}
+.role-badge {
+  background: var(--panel);
+  color: var(--ink);
+}
+.role-badge.role-owner {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.member-error {
+  flex-basis: 100%;
+  margin: 0 0 0 2.6rem;
+}
+.share-leave {
+  justify-content: flex-start;
+}
+.shared-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.7rem;
+  font-weight: 500;
+}
+.vault-switch .shared-badge .icon {
+  margin-left: 0;
+  transform: none;
+  color: currentColor;
+}
+@media (max-width: 480px) {
+  .invite-row {
+    flex-wrap: wrap;
+  }
+  .invite-email {
+    flex-basis: 100%;
+  }
+}

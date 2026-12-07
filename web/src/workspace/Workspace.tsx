@@ -7,6 +7,8 @@ import type { AutosaveStatus } from '../autosave';
 import type { LinkContext } from '../editor/livePreview';
 import { newNotePathFor, resolveWikilink } from '../links';
 import { outline } from '../outline';
+import { nextVaultAfterLeaving } from '../sharing/model';
+import { ShareDialog } from '../sharing/ShareDialog';
 import { ConfirmDialog, PromptDialog } from '../ui/Modal';
 import { Header } from './Header';
 import { HistoryDrawer } from './HistoryDrawer';
@@ -25,7 +27,8 @@ type Dialog =
   /** `changed`: the delete hit a 409 because someone saved the note since it was opened. */
   | { kind: 'delete'; changed?: Note }
   | { kind: 'history' }
-  | { kind: 'switcher' };
+  | { kind: 'switcher' }
+  | { kind: 'share' };
 
 const NARROW = '(max-width: 860px)';
 const isNarrow = () => matchMedia(NARROW).matches;
@@ -285,6 +288,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           onSwitchVault={(id) => navigate({ vaultId: id })}
           onNewVault={() => setDialog({ kind: 'newVault' })}
           onRenameVault={() => setDialog({ kind: 'renameVault' })}
+          onShare={() => setDialog({ kind: 'share' })}
           onNewNote={newNote}
           onNewFolder={(parent) => setDialog({ kind: 'newFolder', parent })}
           onDeleteFolder={(p) => setDialog({ kind: 'deleteFolder', path: p })}
@@ -516,6 +520,22 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             void qc.invalidateQueries({ queryKey: ['tags', vaultId] });
             close();
             navigate({ vaultId });
+          }}
+        />
+      )}
+      {dialog?.kind === 'share' && vault && (
+        <ShareDialog
+          vault={vault}
+          me={me.user}
+          onClose={close}
+          onLeft={async () => {
+            close();
+            // Refresh /api/me, but drop the vault we left: its GSI1 entry may lag behind.
+            const fresh = await qc.fetchQuery({ queryKey: ['me'], queryFn: api.me });
+            const { vaults, next } = nextVaultAfterLeaving(fresh.vaults, vault.id);
+            qc.setQueryData<Me>(['me'], { ...fresh, vaults });
+            navigate(next ? { vaultId: next } : {}, { replace: true });
+            setToast(`You left “${vault.name}”.`);
           }}
         />
       )}
