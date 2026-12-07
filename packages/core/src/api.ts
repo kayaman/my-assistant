@@ -24,7 +24,8 @@
  *
  * Errors: { error: ErrorCode | string } with 400 bad input, 403 role too low / not a member,
  * 404 unknown note, 409 conflict (version_conflict | path_taken | folder_not_empty),
- * 413 too_large (body over MAX_NOTE_BYTES), 428 missing If-Match.
+ * 413 too_large (body over MAX_NOTE_BYTES), 428 missing If-Match, 503 busy (concurrent writes
+ * kept colliding; retry later). A save that keeps colliding answers 409 version_conflict instead.
  * GET history/{version}: body, version, updatedAt, updatedBy and tags are that version's;
  * path and title are the note's current ones (past paths are not recorded).
  */
@@ -75,7 +76,8 @@ export type ErrorCode =
   | 'invalid_body'
   | 'invalid_name'
   | 'invalid_path'
-  | 'invalid_version';
+  | 'invalid_version'
+  | 'busy';
 export type ApiError = { error: ErrorCode | (string & {}) };
 
 /** Max note body size accepted by PUT/POST (bytes, UTF-8). */

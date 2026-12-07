@@ -1,14 +1,11 @@
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
-import {
-  GetCommand,
-  TransactWriteCommand,
-  type TransactWriteCommandInput,
-} from '@aws-sdk/lib-dynamodb';
+import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { type HistoryEntry, MAX_NOTE_BYTES, type Note, type NoteMeta } from '@notes/core';
 import { batchDelete, batchGet, queryAll } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
 import { type Key, keys, noteObjectKey } from '../db/keys';
 import { BUCKET, getBody, putBody, s3 } from '../db/s3';
+import { canceledAt, isTxConflict, type TxItem, transact } from '../db/tx';
 import { HttpError } from '../http';
 import {
   ancestorFolders,
@@ -18,8 +15,6 @@ import {
   pathKey,
   titleFromPath,
 } from '../lib/parse';
-
-type TxItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
 export type NoteItem = NoteMeta & { pathKey: string; linkTargets: string[]; s3VersionId: string };
 
@@ -162,13 +157,8 @@ export function folderUpserts(v: string, folders: string[]): TxItem[] {
   }));
 }
 
-function canceledAt(err: unknown, index: number): boolean {
-  const e = err as { name?: string; CancellationReasons?: { Code?: string }[] };
-  return (
-    e?.name === 'TransactionCanceledException' &&
-    e.CancellationReasons?.[index]?.Code === 'ConditionalCheckFailed'
-  );
-}
+/** Thrown when a transaction keeps losing TransactionConflict races after every retry. */
+export const busy = () => new HttpError(503, 'busy');
 
 function historyPut(
   v: string,
@@ -272,11 +262,10 @@ export async function createNote(
   };
   const [lock, ...rest] = base;
   try {
-    await ddb.send(
-      new TransactWriteCommand({ TransactItems: [lock as TxItem, noteput, ...rest, ...idx.ops] }),
-    );
+    await transact([lock as TxItem, noteput, ...rest, ...idx.ops]);
   } catch (err) {
-    if (canceledAt(err, 0)) {
+    const taken = canceledAt(err, 0);
+    if (taken || isTxConflict(err)) {
       // The object version is unreferenced; drop it (best effort).
       try {
         await s3.send(
@@ -285,7 +274,7 @@ export async function createNote(
       } catch (e) {
         console.warn(`could not drop orphan ${objectKey}@${s3VersionId}`, e);
       }
-      throw new HttpError(409, 'path_taken');
+      throw taken ? new HttpError(409, 'path_taken') : busy();
     }
     throw err;
   }
@@ -379,11 +368,17 @@ export async function saveNote(
   };
 
   try {
-    await ddb.send(new TransactWriteCommand({ TransactItems: [...items, ...idx.ops] }));
+    // On TransactionConflict, retry the same items (same s3VersionId, no new S3 write) unless
+    // the note has moved past `expected` meanwhile.
+    await transact([...items, ...idx.ops], async () => {
+      const fresh = await getNoteItem(v, id);
+      if (fresh.version !== expected) throw await conflict(v, id, fresh);
+    });
   } catch (err) {
     // The S3 version we wrote stays as an unreferenced "latest"; reads never use latest.
     if (canceledAt(err, 0)) throw await conflict(v, id);
     if (renamed && canceledAt(err, LOCK_INDEX)) throw new HttpError(409, 'path_taken');
+    if (isTxConflict(err)) throw await conflict(v, id);
     throw err;
   }
   return {
@@ -407,32 +402,29 @@ export async function deleteNote(v: string, id: string, expected?: number): Prom
   const cur = await getNoteItem(v, id);
   if (expected !== undefined && cur.version !== expected) throw await conflict(v, id, cur);
   try {
-    await ddb.send(
-      new TransactWriteCommand({
-        TransactItems: [
-          {
-            Delete: {
-              TableName: TABLE,
-              Key: keys.note(v, id),
-              ConditionExpression: '#version = :v AND #pathKey = :pk',
-              ExpressionAttributeNames: { '#version': 'version', '#pathKey': 'pathKey' },
-              ExpressionAttributeValues: { ':v': cur.version, ':pk': cur.pathKey },
-            },
-          },
-          {
-            Delete: {
-              TableName: TABLE,
-              Key: keys.pathLock(v, cur.pathKey),
-              ConditionExpression: 'noteId = :id',
-              ExpressionAttributeValues: { ':id': id },
-            },
-          },
-        ],
-      }),
-    );
+    await transact([
+      {
+        Delete: {
+          TableName: TABLE,
+          Key: keys.note(v, id),
+          ConditionExpression: '#version = :v AND #pathKey = :pk',
+          ExpressionAttributeNames: { '#version': 'version', '#pathKey': 'pathKey' },
+          ExpressionAttributeValues: { ':v': cur.version, ':pk': cur.pathKey },
+        },
+      },
+      {
+        Delete: {
+          TableName: TABLE,
+          Key: keys.pathLock(v, cur.pathKey),
+          ConditionExpression: 'noteId = :id',
+          ExpressionAttributeValues: { ':id': id },
+        },
+      },
+    ]);
   } catch (err) {
     // Changed under us: re-read. Gone -> 404 (getNoteItem throws), else 409 with the fresh note.
     if (canceledAt(err, 0) || canceledAt(err, 1)) throw await conflict(v, id);
+    if (isTxConflict(err)) throw busy();
     throw err;
   }
   // The note is gone; its index and history items are now unreachable. Clean them up.

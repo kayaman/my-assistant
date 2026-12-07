@@ -16,6 +16,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 process.env.TABLE_NAME = 'T';
 process.env.DATA_BUCKET = 'B';
 const { handler } = await import('../src/handlers/api');
+const { txRetry } = await import('../src/db/tx');
+txRetry.sleep = async () => {};
 
 const ddb = mockClient(DynamoDBDocumentClient);
 const s3 = mockClient(S3Client);
@@ -231,6 +233,42 @@ describe('POST notes', () => {
     expect(res.json).toEqual({ error: 'path_taken' });
   });
 
+  it('TransactionConflict then success: 201', async () => {
+    role('editor');
+    s3.on(PutObjectCommand).resolves({ VersionId: 'sv1' });
+    ddb
+      .on(TransactWriteCommand)
+      .rejectsOnce(cancelled(['None', 'None', 'TransactionConflict']))
+      .resolves({});
+    const res = await call('POST /api/vaults/{vaultId}/notes', { body: { path: 'a/x.md' } });
+    expect(res.status).toBe(201);
+    expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(2);
+    expect(txItems(1)).toEqual(txItems(0));
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(1);
+  });
+
+  it('TransactionConflict on every attempt: 503 busy', async () => {
+    role('editor');
+    s3.on(PutObjectCommand).resolves({ VersionId: 'sv1' });
+    ddb.on(TransactWriteCommand).rejects(cancelled(['None', 'None', 'TransactionConflict']));
+    const res = await call('POST /api/vaults/{vaultId}/notes', { body: { path: 'a/x.md' } });
+    expect(res.status).toBe(503);
+    expect(res.json).toEqual({ error: 'busy' });
+    expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(3);
+  });
+
+  it('TransactionConflict, then the path lock exists: 409 path_taken', async () => {
+    role('editor');
+    s3.on(PutObjectCommand).resolves({ VersionId: 'sv1' });
+    ddb
+      .on(TransactWriteCommand)
+      .rejectsOnce(cancelled(['TransactionConflict', 'None']))
+      .rejects(cancelled(['ConditionalCheckFailed', 'None']));
+    const res = await call('POST /api/vaults/{vaultId}/notes', { body: { path: 'x.md' } });
+    expect(res.status).toBe(409);
+    expect(res.json).toEqual({ error: 'path_taken' });
+  });
+
   it('400 on invalid path and invalid JSON', async () => {
     role('editor');
     expect(
@@ -399,6 +437,61 @@ describe('PUT note', () => {
     expect(res.status).toBe(200);
     expect(res.json).toMatchObject({ path: 'Top.md', title: 'Top', version: 4 });
     expect(txItems()).toHaveLength(4); // note, ver, lock delete, lock put; no tag/link diff
+  });
+
+  it('TransactionConflict then success: 200, same transaction retried, S3 written once', async () => {
+    role('editor');
+    withNote(noteItem());
+    s3.on(PutObjectCommand).resolves({ VersionId: 'sv4' });
+    ddb
+      .on(TransactWriteCommand)
+      .rejectsOnce(cancelled(['TransactionConflict', 'None', 'None']))
+      .resolves({});
+
+    const res = await put({ 'if-match': '"3"' }, { body: 'x #old [[bar]]' });
+
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ version: 4 });
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(1);
+    expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(2);
+    expect(txItems(1)).toEqual(txItems(0));
+    expect(txItems(1)[0]!.Update!.ExpressionAttributeValues).toMatchObject({ ':s3v': 'sv4' });
+  });
+
+  it('TransactionConflict and the re-read shows a newer version: 409 with current', async () => {
+    role('editor');
+    ddb
+      .on(GetCommand, { Key: { PK: 'VAULT#v1', SK: 'NOTE#n1' } })
+      .resolvesOnce({ Item: noteItem() })
+      .resolves({ Item: noteItem({ version: 4, s3VersionId: 'sv4b' }) });
+    s3.on(PutObjectCommand).resolves({ VersionId: 'sv4' });
+    s3.on(GetObjectCommand).resolves(body('winner'));
+    ddb.on(TransactWriteCommand).rejects(cancelled(['TransactionConflict', 'None']));
+
+    const res = await put({ 'if-match': '"3"' }, { body: 'mine' });
+
+    expect(res.status).toBe(409);
+    expect(res.json).toMatchObject({
+      error: 'version_conflict',
+      current: { version: 4, body: 'winner' },
+    });
+    expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(1);
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(1);
+  });
+
+  it('TransactionConflict on every attempt: 409 version_conflict after 3 tries', async () => {
+    role('editor');
+    withNote(noteItem());
+    s3.on(PutObjectCommand).resolves({ VersionId: 'sv4' });
+    s3.on(GetObjectCommand).resolves(body('server copy'));
+    ddb.on(TransactWriteCommand).rejects(cancelled(['TransactionConflict', 'None']));
+
+    const res = await put({ 'if-match': '"3"' }, { body: 'mine' });
+
+    expect(res.status).toBe(409);
+    expect(res.json).toMatchObject({ error: 'version_conflict', current: { version: 3 } });
+    expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(3);
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(1);
   });
 
   it('413 when the body is over MAX_NOTE_BYTES', async () => {
@@ -681,6 +774,25 @@ describe('folders', () => {
     expect(res.status).toBe(201);
     expect(res.json).toEqual({ path: 'A/B' });
     expect(txItems().map((i) => i.Update!.Key!.SK)).toEqual(['FOLDER#a', 'FOLDER#a/b']);
+  });
+
+  it('create retries a TransactionConflict: 201', async () => {
+    role('editor');
+    ddb
+      .on(TransactWriteCommand)
+      .rejectsOnce(cancelled(['TransactionConflict', 'None']))
+      .resolves({});
+    const res = await call('POST /api/vaults/{vaultId}/folders', { body: { path: 'A/B' } });
+    expect(res.status).toBe(201);
+    expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(2);
+  });
+
+  it('create: TransactionConflict on every attempt: 503 busy', async () => {
+    role('editor');
+    ddb.on(TransactWriteCommand).rejects(cancelled(['TransactionConflict', 'None']));
+    const res = await call('POST /api/vaults/{vaultId}/folders', { body: { path: 'A/B' } });
+    expect(res.status).toBe(503);
+    expect(res.json).toEqual({ error: 'busy' });
   });
 
   it('delete non-empty: 409', async () => {

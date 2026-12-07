@@ -1,11 +1,12 @@
-import { DeleteCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import type { Tree } from '@notes/core';
 import { queryAll } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
 import { keys } from '../db/keys';
+import { isTxConflict, transact } from '../db/tx';
 import { HttpError } from '../http';
 import { ancestorFolders, isNotePath, normalizePath } from '../lib/parse';
-import { folderUpserts, listNoteItems, MAX_TX_ITEMS, toMeta } from './notes';
+import { busy, folderUpserts, listNoteItems, MAX_TX_ITEMS, toMeta } from './notes';
 
 export function validFolderPath(input: unknown): string {
   if (typeof input !== 'string') throw new HttpError(400, 'invalid_path');
@@ -24,7 +25,12 @@ export async function createFolder(v: string, input: unknown): Promise<string> {
   const path = validFolderPath(input);
   const folders = [...ancestorFolders(path), path];
   if (folders.length > MAX_TX_ITEMS) throw new HttpError(400, 'invalid_path');
-  await ddb.send(new TransactWriteCommand({ TransactItems: folderUpserts(v, folders) }));
+  try {
+    await transact(folderUpserts(v, folders));
+  } catch (err) {
+    if (isTxConflict(err)) throw busy();
+    throw err;
+  }
   return path;
 }
 
