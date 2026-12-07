@@ -159,6 +159,54 @@ describe('indexer', () => {
     expect(ms.documentCount).toBe(3);
   });
 
+  it('rebuild reads the Note items consistently (it covers the batch’s upserts)', async () => {
+    noIndex('v1');
+    ddb.on(QueryCommand).resolves({ Items: [noteItem('v1', 'n1')] });
+    withBody('v1', 'n1', 'sv-n1', 'x');
+    await run(record({ vaultId: 'v1', noteId: 'n1', op: 'upsert' }));
+    const q = ddb.commandCalls(QueryCommand)[0]!.args[0].input;
+    expect(q.ExpressionAttributeValues).toEqual({ ':pk': 'VAULT#v1', ':sk': 'NOTE#' });
+    expect(q.ConsistentRead).toBe(true);
+  });
+
+  it('rebuild: an unreadable body indexes that note by title, path and tags only', async () => {
+    noIndex('v1');
+    ddb.on(QueryCommand).resolves({
+      Items: [
+        noteItem('v1', 'n1'),
+        noteItem('v1', 'n2', { title: 'Broken Platypus', tags: ['damaged'] }),
+        noteItem('v1', 'n3'),
+      ],
+    });
+    withBody('v1', 'n1', 'sv-n1', 'apples');
+    s3.on(GetObjectCommand, { Key: 'vaults/v1/notes/n2.md' }).rejects(new Error('AccessDenied'));
+    withBody('v1', 'n3', 'sv-n3', 'pears');
+
+    const res = await run(record({ vaultId: 'v1', op: 'rebuild' }));
+
+    expect(res.batchItemFailures).toEqual([]);
+    const ms = savedIndex('v1');
+    expect(ms.documentCount).toBe(3);
+    expect(ids(ms, 'apples')).toEqual(['n1']);
+    expect(ids(ms, 'pears')).toEqual(['n3']);
+    expect(ids(ms, 'platypus')).toEqual(['n2']);
+    expect(ids(ms, 'damaged')).toEqual(['n2']);
+  });
+
+  it('upsert: an unreadable body indexes title and path and does not fail the batch', async () => {
+    existingIndex('v1', [['n1', 'old words here']]);
+    withNote('v1', 'n1', noteItem('v1', 'n1', { title: 'Renamed', path: 'Zoo/Renamed.md' }));
+    s3.on(GetObjectCommand, { Key: 'vaults/v1/notes/n1.md' }).rejects(new Error('timeout'));
+
+    const res = await run(record({ vaultId: 'v1', noteId: 'n1', op: 'upsert' }));
+
+    expect(res.batchItemFailures).toEqual([]);
+    const ms = savedIndex('v1');
+    expect(ids(ms, 'renamed')).toEqual(['n1']);
+    expect(ids(ms, 'zoo')).toEqual(['n1']);
+    expect(ids(ms, 'old')).toEqual([]);
+  });
+
   it('rebuilds when the stored index is unreadable', async () => {
     s3.on(GetObjectCommand, { Key: 'vaults/v1/search/index.json' }).resolves(body('{not json'));
     ddb.on(QueryCommand).resolves({ Items: [noteItem('v1', 'n1')] });

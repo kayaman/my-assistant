@@ -40,12 +40,31 @@ type NoteRow = Record<string, unknown> & {
   s3VersionId: string;
 };
 
-const docOf = async (v: string, item: NoteRow) =>
-  toDoc(item, await getBody(noteObjectKey(v, item.id), item.s3VersionId));
+/**
+ * The note's index document, its body read at the pinned S3 version. A body that cannot be
+ * read is logged and indexed as empty (title, path and tags still are): one bad object must
+ * not fail the vault's whole batch, again on every retry, until the messages hit the DLQ.
+ */
+async function docOf(v: string, item: NoteRow) {
+  let body = '';
+  try {
+    body = await getBody(noteObjectKey(v, item.id), item.s3VersionId);
+  } catch (error) {
+    console.error('search: note body unreadable; indexing it without', {
+      vaultId: v,
+      noteId: item.id,
+      error,
+    });
+  }
+  return toDoc(item, body);
+}
 
-/** A fresh index of every note in the vault, each body read at its pinned S3 version. */
+/**
+ * A fresh index of every note in the vault, each body read at its pinned S3 version. The Note
+ * items are read consistently, so the rebuild already reflects every upsert in its batch.
+ */
 export async function rebuildIndex(v: string): Promise<SearchIndex> {
-  const items = (await listNoteItems(v)) as NoteRow[];
+  const items = (await listNoteItems(v, undefined, true)) as NoteRow[];
   const ms = newIndex();
   ms.addAll(await mapLimit(items, 16, (i) => docOf(v, i)));
   return ms;

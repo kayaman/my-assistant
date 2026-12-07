@@ -562,10 +562,11 @@ export async function backlinks(v: string, id: string): Promise<NoteMeta[]> {
   return items.map(toMeta).sort((a, b) => a.path.localeCompare(b.path));
 }
 
-export async function listNoteItems(v: string, projection?: string[]) {
+export async function listNoteItems(v: string, projection?: string[], consistent = false) {
   return queryAll({
     KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
     ExpressionAttributeValues: { ':pk': `VAULT#${v}`, ':sk': 'NOTE#' },
+    ...(consistent ? { ConsistentRead: true } : {}),
     ...(projection
       ? {
           ProjectionExpression: projection.map((_, i) => `#p${i}`).join(', '),
