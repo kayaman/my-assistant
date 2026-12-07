@@ -72,6 +72,24 @@ describe('buildTree', () => {
     const t = buildTree([], [n('x/y/z.md')]);
     expect(t[0]).toMatchObject({ kind: 'folder', path: 'x' });
   });
+  it('merges folder casings into one node, preferring the folder list casing', () => {
+    const t = buildTree(['Projects'], [n('projects/x.md')]);
+    expect(t).toHaveLength(1);
+    expect(t[0]).toMatchObject({ kind: 'folder', name: 'Projects', path: 'Projects' });
+    if (t[0]?.kind === 'folder') expect(t[0].children.map((c) => c.name)).toEqual(['x']);
+  });
+  it('merges nested casings, using the first-seen name when no folder lists it', () => {
+    const t = buildTree([], [n('A/b/one.md'), n('a/B/two.md')]);
+    expect(t).toHaveLength(1);
+    const a = t[0]!;
+    expect(a).toMatchObject({ name: 'A', path: 'A' });
+    if (a.kind !== 'folder') throw new Error('folder expected');
+    expect(a.children).toHaveLength(1);
+    expect(a.children[0]).toMatchObject({ name: 'b', path: 'A/b' });
+    if (a.children[0]?.kind === 'folder') {
+      expect(a.children[0].children.map((c) => c.name)).toEqual(['one', 'two']);
+    }
+  });
   it('filters by tag, keeping only folders that contain matches', () => {
     const t = buildTree(['A', 'B'], [n('A/one.md', ['work']), n('B/two.md')], 'work');
     expect(t.map((x) => x.name)).toEqual(['A']);

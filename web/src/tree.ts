@@ -16,16 +16,24 @@ export function buildTree(
   tag?: string,
 ): TreeNode[] {
   const root: Folder = { kind: 'folder', name: '', path: '', children: [] };
+  // Keyed case-insensitively: 'Projects' and 'projects/x.md' share one node. The first
+  // casing seen wins, and the folder list is read before note paths, so its casing is preferred.
   const byPath = new Map<string, Folder>([['', root]]);
 
   const ensure = (path: string): Folder => {
-    const hit = byPath.get(path);
+    const hit = byPath.get(path.toLowerCase());
     if (hit) return hit;
     const cut = path.lastIndexOf('/');
     const parent = ensure(cut < 0 ? '' : path.slice(0, cut));
-    const f: Folder = { kind: 'folder', name: path.slice(cut + 1), path, children: [] };
+    const name = path.slice(cut + 1);
+    const f: Folder = {
+      kind: 'folder',
+      name,
+      path: parent.path ? `${parent.path}/${name}` : name,
+      children: [],
+    };
     parent.children.push(f);
-    byPath.set(path, f);
+    byPath.set(path.toLowerCase(), f);
     return f;
   };
 
