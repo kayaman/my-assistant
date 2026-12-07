@@ -5,12 +5,16 @@
  */
 import type {
   BacklinksRes,
+  ChangeRoleReq,
   ConflictRes,
   CreateFolderReq,
   CreateNoteReq,
   CreateVaultReq,
   HistoryRes,
+  InviteReq,
   Me,
+  Member,
+  MembersRes,
   Note,
   NoteMeta,
   RenameVaultReq,
@@ -167,6 +171,15 @@ export function createApi(fetcher: Fetcher) {
     backlinks: (vaultId: string, noteId: string) =>
       get<BacklinksRes>(`${noteUrl(vaultId, noteId)}/backlinks`),
     tags: (vaultId: string) => get<TagsRes>(`${vault(vaultId)}/tags`),
+    // M7: sharing. memberKey is a userId or 'invite:<email>'.
+    members: (vaultId: string) => get<MembersRes>(`${vault(vaultId)}/members`),
+    invite: (vaultId: string, req: InviteReq) =>
+      write<Member>('POST', `${vault(vaultId)}/members`, req),
+    changeRole: (vaultId: string, memberKey: string, req: ChangeRoleReq) =>
+      write<Member>('PATCH', `${vault(vaultId)}/members/${enc(memberKey)}`, req),
+    removeMember: async (vaultId: string, memberKey: string) => {
+      await send(`${vault(vaultId)}/members/${enc(memberKey)}`, { method: 'DELETE' });
+    },
   };
 }
 

@@ -15,6 +15,7 @@ import type {
 } from '@notes/core';
 import type { Fetcher } from '../api';
 import { parseWikilink, resolveWikilink } from '../links';
+import { createMockSharing } from '../sharing/mock';
 import { seed } from './seed';
 
 export const MOCK_BANNER = 'notes-mock-in-memory-api';
@@ -31,6 +32,7 @@ type Vault = {
 
 const me = { id: 'u-dev', email: 'dev@example.test', name: 'Dev User' };
 const vaults = new Map<string, Vault>();
+const sharing = createMockSharing(me);
 let counter = 0;
 const newId = (p: string) => `${p}${(++counter).toString(36)}${Date.now().toString(36).slice(-3)}`;
 const now = () => new Date().toISOString();
@@ -140,6 +142,9 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     return json(200, { id: v.id, name, role: v.role } satisfies VaultSummary);
   }
   const res = seg[2];
+  if (res === 'members') {
+    return sharing.handle(v.id, v.role, seg.slice(3), method, body, () => vaults.delete(v.id));
+  }
   if (res === 'tree' && method === 'GET') {
     const out: Tree = { folders: [...v.folders].sort(), notes: [...v.notes.values()].map(metaOf) };
     return json(200, out);
@@ -285,7 +290,11 @@ export const mockFetch: Fetcher = async (path, init = {}) => {
 /** A small floating panel so the conflict path can be exercised by hand. */
 export function installMockPanel(): void {
   console.info(`[${MOCK_BANNER}] API calls are served from memory; data resets on reload.`);
-  (globalThis as Record<string, unknown>).__notesMock = { simulateRemoteEdit };
+  (globalThis as Record<string, unknown>).__notesMock = {
+    simulateRemoteEdit,
+    /** Sharing: pretend someone signs in with Google, accepting their pending invites. */
+    signIn: sharing.signIn,
+  };
   const panel = document.createElement('div');
   panel.className = 'mock-panel';
   panel.innerHTML =
