@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Smoke-test a deployed Notes environment.
+# Usage: scripts/smoke.sh <domain>   e.g. dev.notes.magj.dev
+set -uo pipefail
+
+DOMAIN="${1:-}"
+if [[ -z "$DOMAIN" ]]; then
+  echo "usage: $0 <domain>" >&2
+  exit 2
+fi
+
+FAILS=0
+CODE=""
+CTYPE=""
+
+# fetch <url>: sets CODE and CTYPE; returns curl's exit status.
+fetch() {
+  local out rc
+  out="$(curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{content_type}' "$1")"
+  rc=$?
+  CODE="${out%% *}"
+  CTYPE="${out#* }"
+  return "$rc"
+}
+
+pass() { echo "PASS  $1 ($2)"; }
+fail() {
+  echo "FAIL  $1 ($2)"
+  FAILS=$((FAILS + 1))
+}
+
+# check_html <label> <url>: expects 200 and text/html
+check_html() {
+  if ! fetch "$2"; then
+    fail "$1" "curl error"
+  elif [[ "$CODE" == "200" && "$CTYPE" == text/html* ]]; then
+    pass "$1" "$CODE $CTYPE"
+  else
+    fail "$1" "$CODE $CTYPE"
+  fi
+}
+
+# check_401 <label> <url>
+check_401() {
+  if ! fetch "$2"; then
+    fail "$1" "curl error"
+  elif [[ "$CODE" == "401" ]]; then
+    pass "$1" "$CODE"
+  else
+    fail "$1" "expected 401, got $CODE $CTYPE"
+  fi
+}
+
+check_html "GET /" "https://${DOMAIN}/"
+check_html "GET /callback (SPA rewrite)" "https://${DOMAIN}/callback"
+check_401 "GET /api/me without token" "https://${DOMAIN}/api/me"
+check_401 "GET /api/me again (not cached into 200)" "https://${DOMAIN}/api/me"
+
+# API paths must never be swallowed by the SPA fallback.
+if ! fetch "https://${DOMAIN}/api/nope"; then
+  fail "GET /api/nope not HTML" "curl error"
+elif [[ "$CTYPE" == text/html* ]]; then
+  fail "GET /api/nope not HTML" "$CODE $CTYPE"
+else
+  pass "GET /api/nope not HTML" "$CODE $CTYPE"
+fi
+
+# Hosted UI: any HTTP response proves DNS + TLS work.
+AUTH_URL="https://auth.${DOMAIN}/login?client_id=x&response_type=code&redirect_uri=https://${DOMAIN}/callback"
+if fetch "$AUTH_URL"; then
+  pass "auth.${DOMAIN} /login responds" "$CODE"
+else
+  fail "auth.${DOMAIN} /login responds" "curl error"
+fi
+
+if ((FAILS > 0)); then
+  echo "${FAILS} check(s) failed"
+  exit 1
+fi
+echo "All checks passed"
