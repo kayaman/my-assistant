@@ -81,7 +81,9 @@ export type ErrorCode =
   | 'invalid_query'
   | 'upload_missing'
   | 'already_member'
-  | 'owner_immutable';
+  | 'owner_immutable'
+  | 'invalid_email'
+  | 'member_not_found';
 export type ApiError = { error: ErrorCode | (string & {}) };
 
 /** Max note body size accepted by PUT/POST (bytes, UTF-8). */
@@ -146,6 +148,8 @@ export type SearchRes = { hits: SearchHit[] };
  *   DELETE /api/vaults/{vaultId}/members/{memberKey}             -> 204               (owner, or self to leave)
  *          memberKey = userId for active members, 'invite:<email>' for pending invites.
  *          The owner cannot be demoted or removed: 409 'owner_immutable'.
+ *          400 'invalid_email' for a malformed invite email; 404 'member_not_found' for an
+ *          unknown memberKey. The list is ordered: owner, active members by name, invites.
  */
 export type Member = {
   memberKey: string;
