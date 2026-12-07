@@ -1,0 +1,180 @@
+/**
+ * Debounced, version-tracking autosave, independent of React so it can be unit tested.
+ *
+ * - An edit (re)starts a `delayMs` timer; when it fires the latest text is saved with
+ *   If-Match set to the last version the server confirmed.
+ * - Only one save is in flight. Edits made meanwhile are saved right after it.
+ * - A version conflict pauses saving until the caller resolves it (`keepMine` or by
+ *   replacing this Autosaver with one built from the server's note).
+ */
+import type { Note } from '@notes/core';
+
+export type SaveOutcome = { kind: 'saved'; version: number } | { kind: 'conflict'; current: Note };
+/** Performs the PUT. Throws on network or server errors. */
+export type SaveFn = (body: string, version: number) => Promise<SaveOutcome>;
+
+export type AutosaveStatus = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict';
+export type AutosaveState = {
+  status: AutosaveStatus;
+  version: number;
+  error?: unknown;
+  conflict?: Note;
+};
+
+export type AutosaverOptions = {
+  body: string;
+  version: number;
+  save: SaveFn;
+  delayMs?: number;
+  onChange?: (state: AutosaveState) => void;
+};
+
+export class Autosaver {
+  private body: string;
+  private savedBody: string;
+  private version: number;
+  private status: AutosaveStatus = 'saved';
+  private error: unknown;
+  private conflict: Note | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private inFlight: Promise<void> | undefined;
+  private disposed = false;
+  /** Save even if the text equals the last saved text (keep-mine after a conflict). */
+  private force = false;
+  private readonly delayMs: number;
+
+  constructor(private readonly opts: AutosaverOptions) {
+    this.body = opts.body;
+    this.savedBody = opts.body;
+    this.version = opts.version;
+    this.delayMs = opts.delayMs ?? 1000;
+  }
+
+  get state(): AutosaveState {
+    const s: AutosaveState = { status: this.status, version: this.version };
+    if (this.error !== undefined) s.error = this.error;
+    if (this.conflict) s.conflict = this.conflict;
+    return s;
+  }
+
+  /** The latest local text, saved or not. */
+  get text(): string {
+    return this.body;
+  }
+
+  edit(body: string): void {
+    if (this.disposed) return;
+    this.body = body;
+    if (this.status === 'conflict') return;
+    this.clearTimer();
+    if (this.inFlight) return; // the running save picks this up when it finishes
+    if (body === this.savedBody) {
+      this.set(this.status === 'error' ? 'error' : 'saved');
+      return;
+    }
+    this.set('dirty');
+    this.timer = setTimeout(() => void this.run(), this.delayMs);
+  }
+
+  /** Save any pending text now; resolves once nothing is left to save (or a conflict stops it). */
+  async flush(): Promise<void> {
+    this.clearTimer();
+    while (!this.disposed) {
+      if (this.inFlight) {
+        await this.inFlight;
+        continue;
+      }
+      if (this.status === 'conflict' || !this.needsSave()) return;
+      await this.run();
+      if (this.status === 'error') return;
+    }
+  }
+
+  /** Overwrite the server copy with the local text, using the server's version. */
+  async keepMine(serverVersion: number): Promise<void> {
+    this.version = serverVersion;
+    this.conflict = undefined;
+    this.force = true;
+    this.set('dirty');
+    await this.flush();
+  }
+
+  /** Adopt a version produced elsewhere (rename, restore) without saving. */
+  setVersion(version: number, body = this.body): void {
+    this.version = version;
+    this.savedBody = body;
+    if (this.body === body && this.status !== 'conflict') this.set('saved');
+  }
+
+  /**
+   * Close a conflict by adopting the server's version and text as the saved baseline (used
+   * when both sides already hold the same text). Local differences, if any, get saved next.
+   */
+  adoptServer(version: number, serverBody: string): void {
+    this.conflict = undefined;
+    this.version = version;
+    this.savedBody = serverBody;
+    this.force = false;
+    this.status = 'saved';
+    this.edit(this.body);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clearTimer();
+  }
+
+  private needsSave(): boolean {
+    return this.force || this.body !== this.savedBody;
+  }
+
+  private clearTimer() {
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private run(): Promise<void> {
+    this.timer = undefined;
+    if (this.disposed || this.inFlight || this.status === 'conflict') {
+      return this.inFlight ?? Promise.resolve();
+    }
+    const body = this.body;
+    if (!this.needsSave()) {
+      this.set('saved');
+      return Promise.resolve();
+    }
+    this.set('saving');
+    this.inFlight = this.opts
+      .save(body, this.version)
+      .then(
+        (out) => {
+          if (out.kind === 'saved') {
+            this.version = out.version;
+            this.savedBody = body;
+            this.force = false;
+            this.error = undefined;
+            this.set(this.body === body ? 'saved' : 'dirty');
+          } else {
+            this.conflict = out.current;
+            this.set('conflict');
+          }
+        },
+        (err: unknown) => {
+          this.error = err;
+          this.set('error');
+        },
+      )
+      .finally(() => {
+        this.inFlight = undefined;
+        // Typing continued while saving: save the rest straight away.
+        if (!this.disposed && this.status === 'dirty') void this.run();
+      });
+    return this.inFlight;
+  }
+
+  private set(status: AutosaveStatus) {
+    this.status = status;
+    if (status !== 'error') this.error = undefined;
+    if (!this.disposed) this.opts.onChange?.(this.state);
+  }
+}

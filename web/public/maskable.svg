@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img">
+  <title>Notes</title>
+  <rect width="512" height="512" fill="#1f5d77"/>
+  <g fill="none" stroke="#f5f6f2" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M197 180h-34v152h34"/>
+    <path d="M239 180h-34v152h34"/>
+    <path d="M273 180h34v152h-34"/>
+    <path d="M315 180h34v152h-34"/>
+  </g>
+</svg>

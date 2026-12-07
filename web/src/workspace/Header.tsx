@@ -1,0 +1,159 @@
+import type { Me } from '@notes/core';
+import { useEffect, useState } from 'react';
+import type { AutosaveStatus } from '../autosave';
+import { Icon } from '../ui/Icon';
+import { Menu, type MenuItem } from '../ui/Menu';
+
+type Props = {
+  user: Me['user'];
+  vaultName: string | undefined;
+  path: string | undefined;
+  status: AutosaveStatus | 'loading' | undefined;
+  leftOpen: boolean;
+  rightOpen: boolean;
+  noteActions: MenuItem[] | undefined;
+  onToggleLeft: () => void;
+  onToggleRight: () => void;
+  onSearch: () => void;
+  onRetrySave: () => void;
+  onFolder: (path: string) => void;
+  onSignOut: () => void;
+};
+
+function useOnline() {
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    addEventListener('online', on);
+    addEventListener('offline', off);
+    return () => {
+      removeEventListener('online', on);
+      removeEventListener('offline', off);
+    };
+  }, []);
+  return online;
+}
+
+const isMac = typeof navigator !== 'undefined' && /Mac|iP(hone|ad)/.test(navigator.platform);
+
+export function Header(props: Props) {
+  const online = useOnline();
+  const parts = props.path?.replace(/\.md$/, '').split('/') ?? [];
+  const initials = props.user.name
+    .split(/\s+/)
+    .map((w) => w[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  return (
+    <header className="topbar">
+      <button
+        type="button"
+        className="icon-btn"
+        onClick={props.onToggleLeft}
+        aria-label={props.leftOpen ? 'Hide sidebar' : 'Show sidebar'}
+        aria-expanded={props.leftOpen}
+        title="Toggle sidebar"
+      >
+        <Icon name="sidebar" />
+      </button>
+
+      <nav className="crumbs" aria-label="Breadcrumb">
+        <ol>
+          {props.vaultName && <li className="crumb-vault">{props.vaultName}</li>}
+          {parts.map((p, i) => {
+            const last = i === parts.length - 1;
+            const folder = parts.slice(0, i + 1).join('/');
+            return (
+              <li key={folder} aria-current={last ? 'page' : undefined}>
+                {last ? (
+                  <span>{p}</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="crumb-btn"
+                    onClick={() => props.onFolder(folder)}
+                  >
+                    {p}
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </nav>
+
+      <SaveStatus status={props.status} online={online} onRetry={props.onRetrySave} />
+
+      <div className="topbar-actions">
+        <button
+          type="button"
+          className="search-btn"
+          onClick={props.onSearch}
+          aria-label="Go to note"
+          aria-keyshortcuts={isMac ? 'Meta+K' : 'Control+K'}
+        >
+          <Icon name="search" />
+          <span className="search-label">Go to note</span>
+          <kbd>{isMac ? '⌘K' : 'Ctrl K'}</kbd>
+        </button>
+        {props.noteActions && (
+          <Menu
+            label="Note actions"
+            button={<Icon name="more" />}
+            items={props.noteActions}
+            align="end"
+          />
+        )}
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={props.onToggleRight}
+          aria-label={props.rightOpen ? 'Hide links and outline' : 'Show links and outline'}
+          aria-expanded={props.rightOpen}
+          title="Toggle links and outline"
+        >
+          <Icon name="panel" />
+        </button>
+        <Menu
+          label={`Account: ${props.user.name}`}
+          buttonClassName="avatar"
+          button={<span aria-hidden="true">{initials || '?'}</span>}
+          align="end"
+          items={[{ heading: props.user.email }, { label: 'Sign out', onSelect: props.onSignOut }]}
+        />
+      </div>
+    </header>
+  );
+}
+
+function SaveStatus({
+  status,
+  online,
+  onRetry,
+}: {
+  status: Props['status'];
+  online: boolean;
+  onRetry: () => void;
+}) {
+  if (!status || status === 'loading') return <span className="save-status" aria-live="polite" />;
+  let label: string;
+  let tone: 'ok' | 'busy' | 'bad';
+  if (status === 'saved') [label, tone] = [online ? 'Saved' : 'Saved (offline)', 'ok'];
+  else if (status === 'dirty' || status === 'saving') [label, tone] = ['Saving…', 'busy'];
+  else if (status === 'conflict') [label, tone] = ['Conflict', 'bad'];
+  else [label, tone] = [online ? 'Couldn’t save' : 'Offline, not saved', 'bad'];
+  return (
+    <span className={`save-status ${tone}`} aria-live="polite">
+      <i aria-hidden="true" />
+      <span>{label}</span>
+      {status === 'error' && (
+        <button type="button" className="btn btn-small" onClick={onRetry}>
+          Retry
+        </button>
+      )}
+    </span>
+  );
+}

@@ -1,0 +1,61 @@
+import type { NoteMeta } from '@notes/core';
+
+export type TreeNode =
+  | { kind: 'folder'; name: string; path: string; children: TreeNode[] }
+  | { kind: 'note'; name: string; path: string; note: NoteMeta };
+
+type Folder = Extract<TreeNode, { kind: 'folder' }>;
+
+/**
+ * Nest the flat `GET /tree` lists. Folders sort before notes, each alphabetically.
+ * With `tag`, only notes carrying it are kept, and only folders that contain one.
+ */
+export function buildTree(
+  folders: readonly string[],
+  notes: readonly NoteMeta[],
+  tag?: string,
+): TreeNode[] {
+  const root: Folder = { kind: 'folder', name: '', path: '', children: [] };
+  const byPath = new Map<string, Folder>([['', root]]);
+
+  const ensure = (path: string): Folder => {
+    const hit = byPath.get(path);
+    if (hit) return hit;
+    const cut = path.lastIndexOf('/');
+    const parent = ensure(cut < 0 ? '' : path.slice(0, cut));
+    const f: Folder = { kind: 'folder', name: path.slice(cut + 1), path, children: [] };
+    parent.children.push(f);
+    byPath.set(path, f);
+    return f;
+  };
+
+  const shown = tag ? notes.filter((n) => n.tags.includes(tag)) : notes;
+  if (!tag) for (const f of folders) ensure(f);
+  for (const n of shown) {
+    const cut = n.path.lastIndexOf('/');
+    ensure(cut < 0 ? '' : n.path.slice(0, cut)).children.push({
+      kind: 'note',
+      name: n.title,
+      path: n.path,
+      note: n,
+    });
+  }
+
+  const sort = (nodes: TreeNode[]) => {
+    nodes.sort((a, b) =>
+      a.kind !== b.kind
+        ? a.kind === 'folder'
+          ? -1
+          : 1
+        : a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
+    );
+    for (const n of nodes) if (n.kind === 'folder') sort(n.children);
+  };
+  sort(root.children);
+  return root.children;
+}
+
+export const dirname = (path: string) => {
+  const cut = path.lastIndexOf('/');
+  return cut < 0 ? '' : path.slice(0, cut);
+};

@@ -1,0 +1,79 @@
+import type { NoteMeta } from '@notes/core';
+import { describe, expect, it } from 'vitest';
+import { fuzzyFilter } from '../src/fuzzy';
+import { outline } from '../src/outline';
+import { formatRoute, parseRoute } from '../src/route';
+import { buildTree } from '../src/tree';
+
+const n = (path: string, tags: string[] = []): NoteMeta => ({
+  id: path,
+  path,
+  title: path.split('/').pop()!.replace(/\.md$/, ''),
+  tags,
+  version: 1,
+  updatedAt: '',
+  updatedBy: '',
+});
+
+describe('route', () => {
+  it('round-trips vault and note ids', () => {
+    expect(parseRoute('/v/abc/n/n1')).toEqual({ vaultId: 'abc', noteId: 'n1' });
+    expect(parseRoute('/v/abc')).toEqual({ vaultId: 'abc' });
+    expect(parseRoute('/')).toEqual({});
+    expect(parseRoute('/callback')).toEqual({});
+    expect(formatRoute({ vaultId: 'a b', noteId: 'x' })).toBe('/v/a%20b/n/x');
+    expect(parseRoute(formatRoute({ vaultId: 'a b', noteId: 'x/y' }))).toEqual({
+      vaultId: 'a b',
+      noteId: 'x/y',
+    });
+    expect(formatRoute({})).toBe('/');
+  });
+});
+
+describe('fuzzyFilter', () => {
+  const notes = [n('Projects/Notes App.md'), n('Daily/2026-12-07.md'), n('Ideas.md')];
+  it('matches subsequences of title or path, best first', () => {
+    const r = fuzzyFilter('nap', notes);
+    expect(r[0]?.path).toBe('Projects/Notes App.md');
+    expect(fuzzyFilter('daily', notes).map((x) => x.path)).toEqual(['Daily/2026-12-07.md']);
+    expect(fuzzyFilter('zzz', notes)).toEqual([]);
+  });
+  it('ranks a title prefix above a scattered match', () => {
+    const r = fuzzyFilter('ide', notes);
+    expect(r[0]?.path).toBe('Ideas.md');
+  });
+  it('returns everything for an empty query', () => {
+    expect(fuzzyFilter('', notes)).toHaveLength(3);
+  });
+});
+
+describe('outline', () => {
+  it('lists ATX headings with level and position, skipping fenced code', () => {
+    const body = '# One\ntext\n## Two\n```\n# not a heading\n```\n### Three ###\n#nope';
+    expect(outline(body)).toEqual([
+      { level: 1, text: 'One', line: 1 },
+      { level: 2, text: 'Two', line: 3 },
+      { level: 3, text: 'Three', line: 7 },
+    ]);
+  });
+});
+
+describe('buildTree', () => {
+  it('nests folders and notes, folders first, alphabetical', () => {
+    const t = buildTree(['Projects', 'Projects/deep', 'Empty'], [n('b.md'), n('Projects/a.md')]);
+    expect(t.map((x) => x.name)).toEqual(['Empty', 'Projects', 'b']);
+    const projects = t[1]!;
+    expect(projects.kind).toBe('folder');
+    if (projects.kind === 'folder') {
+      expect(projects.children.map((x) => x.name)).toEqual(['deep', 'a']);
+    }
+  });
+  it('infers folders missing from the folder list', () => {
+    const t = buildTree([], [n('x/y/z.md')]);
+    expect(t[0]).toMatchObject({ kind: 'folder', path: 'x' });
+  });
+  it('filters by tag, keeping only folders that contain matches', () => {
+    const t = buildTree(['A', 'B'], [n('A/one.md', ['work']), n('B/two.md')], 'work');
+    expect(t.map((x) => x.name)).toEqual(['A']);
+  });
+});

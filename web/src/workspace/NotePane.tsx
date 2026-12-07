@@ -1,0 +1,408 @@
+import type { Note, NoteMeta } from '@notes/core';
+import { useQuery } from '@tanstack/react-query';
+import { type RefObject, useEffect, useId, useRef, useState } from 'react';
+import { api, NotFoundError, PathTakenError } from '../api';
+import { Autosaver, type AutosaveState, type AutosaveStatus } from '../autosave';
+import { resolveConflict } from '../conflict';
+import { Editor, type EditorHandle } from '../editor/Editor';
+import type { LinkContext } from '../editor/livePreview';
+import { dirname } from '../tree';
+import { Modal } from '../ui/Modal';
+
+export type NoteController = {
+  flush: () => Promise<void>;
+  /** Rename or move; resolves with an error message to show inline, or undefined. */
+  moveTo: (path: string) => Promise<string | undefined>;
+  restore: (version: number) => Promise<string | undefined>;
+  /** Stop autosaving (the note is about to be deleted). */
+  discard: () => void;
+  goToLine: (line: number) => void;
+  current: () => { path: string; version: number; text: string } | undefined;
+};
+
+type Props = {
+  vaultId: string;
+  noteId: string;
+  readOnly: boolean;
+  links: LinkContext;
+  linksKey: unknown;
+  focusTitle: boolean;
+  controller: RefObject<NoteController | null>;
+  onStatus: (status: AutosaveStatus | 'loading') => void;
+  onText: (text: string) => void;
+  onMeta: (meta: NoteMeta) => void;
+  onOpenNote: (noteId: string) => void;
+  onMissing: () => void;
+};
+
+type Session = { note: Note; key: number; forceSave?: boolean };
+
+export function NotePane(props: Props) {
+  const { vaultId, noteId, readOnly } = props;
+  const latest = useRef(props);
+  latest.current = props;
+
+  const q = useQuery({
+    queryKey: ['note', vaultId, noteId],
+    queryFn: () => api.getNote(vaultId, noteId),
+    gcTime: 0,
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: (n, e) => !(e instanceof NotFoundError) && n < 2,
+  });
+
+  const [session, setSession] = useState<Session | null>(null);
+  const [path, setPath] = useState('');
+  const [save, setSave] = useState<AutosaveState>();
+  const [conflict, setConflict] = useState<Note | null>(null);
+  const [conflictOpen, setConflictOpen] = useState(false);
+  const saverRef = useRef<Autosaver | null>(null);
+  const editorRef = useRef<EditorHandle | null>(null);
+
+  useEffect(() => {
+    if (q.data && !session) {
+      setSession({ note: q.data, key: 1 });
+      setPath(q.data.path);
+      latest.current.onText(q.data.body);
+    }
+  }, [q.data, session]);
+
+  // One Autosaver per loaded text. Replacing the session (take theirs, restore) remounts both.
+  useEffect(() => {
+    if (!session) return;
+    const saver = new Autosaver({
+      body: session.note.body,
+      version: session.note.version,
+      save: async (body, version) => {
+        const r = await api.saveNote(vaultId, noteId, version, { body });
+        if (r.kind === 'conflict') return { kind: 'conflict', current: r.conflict.current };
+        latest.current.onMeta(r.meta);
+        return { kind: 'saved', version: r.meta.version };
+      },
+      onChange: setSave,
+    });
+    saverRef.current = saver;
+    setSave(saver.state);
+    if (session.forceSave) void saver.keepMine(session.note.version);
+    return () => {
+      // Leaving the note: save what's pending, then stop.
+      void saver.flush().finally(() => saver.dispose());
+      if (saverRef.current === saver) saverRef.current = null;
+    };
+  }, [session, vaultId, noteId]);
+
+  useEffect(() => {
+    latest.current.onStatus(q.isError ? 'error' : save ? save.status : 'loading');
+  }, [save, q.isError]);
+
+  useEffect(() => {
+    if (q.error instanceof NotFoundError) latest.current.onMissing();
+  }, [q.error]);
+
+  // A 409 from autosave: let the owner's policy decide, or ask.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replaceWith only calls state setters
+  useEffect(() => {
+    const saver = saverRef.current;
+    const server = save?.conflict;
+    if (!saver || save?.status !== 'conflict' || !server) return;
+    if (saver.text === server.body) {
+      saver.adoptServer(server.version, server.body);
+      return;
+    }
+    const choice = resolveConflict(saver.text, server);
+    if (choice.kind === 'keepMine') void saver.keepMine(server.version);
+    else if (choice.kind === 'takeTheirs') replaceWith(server);
+    else if (choice.kind === 'merge') replaceWith({ ...server, body: choice.body }, true);
+    else {
+      setConflict(server);
+      setConflictOpen(true);
+    }
+  }, [save]);
+
+  function replaceWith(note: Note, forceSave = false) {
+    setConflict(null);
+    setConflictOpen(false);
+    setPath(note.path);
+    setSession((s) => ({ note, key: (s?.key ?? 0) + 1, forceSave }));
+    latest.current.onText(note.body);
+  }
+
+  // Warn before closing the tab with unsaved text.
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const st = saverRef.current?.state.status;
+      if (st === 'dirty' || st === 'saving' || st === 'conflict') e.preventDefault();
+    };
+    addEventListener('beforeunload', onBeforeUnload);
+    return () => removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
+  const textTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const onChange = (doc: string) => {
+    saverRef.current?.edit(doc);
+    clearTimeout(textTimer.current);
+    textTimer.current = setTimeout(() => latest.current.onText(doc), 250);
+  };
+
+  async function moveTo(newPath: string): Promise<string | undefined> {
+    const saver = saverRef.current;
+    if (!saver) return 'The note is still loading.';
+    await saver.flush();
+    if (saver.state.status === 'conflict') return 'Resolve the save conflict first.';
+    const body = saver.text;
+    try {
+      const r = await api.saveNote(vaultId, noteId, saver.state.version, { body, path: newPath });
+      if (r.kind === 'conflict') {
+        return 'This note was changed on another device. Reopen it, then try again.';
+      }
+      saver.setVersion(r.meta.version, body);
+      setPath(r.meta.path);
+      latest.current.onMeta(r.meta);
+      return undefined;
+    } catch (e) {
+      if (e instanceof PathTakenError)
+        return `There’s already a note at “${newPath.replace(/\.md$/, '')}”.`;
+      return e instanceof Error ? `Couldn't rename: ${e.message}` : String(e);
+    }
+  }
+
+  async function restore(version: number): Promise<string | undefined> {
+    const saver = saverRef.current;
+    if (!saver) return 'The note is still loading.';
+    await saver.flush();
+    const r = await api.restore(vaultId, noteId, saver.state.version, { version });
+    if (r.kind === 'conflict') return 'This note changed meanwhile. Reopen it, then restore.';
+    latest.current.onMeta(r.meta);
+    replaceWith(await api.getNote(vaultId, noteId));
+    return undefined;
+  }
+
+  props.controller.current = {
+    flush: () => saverRef.current?.flush() ?? Promise.resolve(),
+    moveTo,
+    restore,
+    discard: () => saverRef.current?.dispose(),
+    goToLine: (line) => editorRef.current?.goToLine(line),
+    current: () =>
+      saverRef.current
+        ? { path, version: saverRef.current.state.version, text: saverRef.current.text }
+        : undefined,
+  };
+
+  async function copyMineToNewNote() {
+    const saver = saverRef.current;
+    if (!saver || !conflict) return;
+    const base = path.replace(/\.md$/, '');
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '.');
+    let created: Note;
+    try {
+      created = await api.createNote(vaultId, { path: `${base} (my copy).md`, body: saver.text });
+    } catch (e) {
+      if (!(e instanceof PathTakenError)) throw e;
+      created = await api.createNote(vaultId, {
+        path: `${base} (my copy ${stamp}).md`,
+        body: saver.text,
+      });
+    }
+    latest.current.onMeta(created);
+    replaceWith(conflict);
+    latest.current.onOpenNote(created.id);
+  }
+
+  if (q.isError && !(q.error instanceof NotFoundError)) {
+    return (
+      <div className="pane-message" role="alert">
+        <h2>Couldn't open this note</h2>
+        <p>{String(q.error)}</p>
+        <button type="button" className="btn" onClick={() => q.refetch()}>
+          Try again
+        </button>
+      </div>
+    );
+  }
+  if (!session) {
+    return (
+      <div className="note-loading" aria-busy="true">
+        <span className="sr-only">Loading note…</span>
+      </div>
+    );
+  }
+
+  return (
+    <article className="note-page">
+      <TitleField
+        key={`${session.key}:${path}`}
+        path={path}
+        readOnly={readOnly}
+        autoFocus={props.focusTitle}
+        onCommit={(title) => moveTo(dirname(path) ? `${dirname(path)}/${title}.md` : `${title}.md`)}
+      />
+      {conflict && !conflictOpen && (
+        <div className="conflict-banner" role="status">
+          <span>This note has a save conflict. Your changes aren't saved yet.</span>
+          <button type="button" className="btn btn-small" onClick={() => setConflictOpen(true)}>
+            Resolve
+          </button>
+        </div>
+      )}
+      <Editor
+        key={session.key}
+        initialDoc={session.note.body}
+        readOnly={readOnly}
+        links={props.links}
+        linksKey={props.linksKey}
+        onChange={onChange}
+        onReady={(h) => {
+          editorRef.current = h;
+        }}
+        label={`Note text: ${session.note.title}`}
+      />
+      {conflict && conflictOpen && (
+        <ConflictDialog
+          local={saverRef.current?.text ?? ''}
+          server={conflict}
+          onClose={() => setConflictOpen(false)}
+          onKeepMine={() => {
+            setConflict(null);
+            setConflictOpen(false);
+            void saverRef.current?.keepMine(conflict.version);
+          }}
+          onTakeTheirs={() => replaceWith(conflict)}
+          onCopyMine={copyMineToNewNote}
+        />
+      )}
+    </article>
+  );
+}
+
+function TitleField({
+  path,
+  readOnly,
+  autoFocus,
+  onCommit,
+}: {
+  path: string;
+  readOnly: boolean;
+  autoFocus: boolean;
+  onCommit: (title: string) => Promise<string | undefined>;
+}) {
+  const title = (path.split('/').pop() ?? '').replace(/\.md$/, '');
+  const [draft, setDraft] = useState(title);
+  const [error, setError] = useState<string>();
+  const busy = useRef(false);
+  const ref = useRef<HTMLInputElement>(null);
+  const errId = useId();
+
+  useEffect(() => {
+    if (autoFocus && ref.current) {
+      ref.current.focus();
+      ref.current.select();
+    }
+  }, [autoFocus]);
+
+  /** Resolves true when the title is now saved (or unchanged). */
+  async function commit(): Promise<boolean> {
+    const next = draft.trim();
+    if (busy.current) return false;
+    if (next === title) {
+      setError(undefined);
+      return true;
+    }
+    if (!next) {
+      setDraft(title);
+      return true;
+    }
+    if (next.includes('/')) {
+      setError('Titles can’t contain “/”. Use Move to put the note in another folder.');
+      return false;
+    }
+    busy.current = true;
+    const err = await onCommit(next);
+    busy.current = false;
+    setError(err);
+    return !err;
+  }
+
+  if (readOnly) return <h1 className="note-title note-title-static">{title}</h1>;
+  return (
+    <div className="note-title-wrap">
+      <input
+        ref={ref}
+        className="note-title"
+        value={draft}
+        aria-label="Note title"
+        aria-invalid={!!error}
+        aria-describedby={error ? errId : undefined}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          setError(undefined);
+        }}
+        onBlur={() => void commit()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            void commit().then((ok) => {
+              if (ok)
+                (document.querySelector('.note-page .cm-content') as HTMLElement | null)?.focus();
+            });
+          } else if (e.key === 'Escape') {
+            setDraft(title);
+            setError(undefined);
+          }
+        }}
+        spellCheck={false}
+      />
+      {error && (
+        <p className="field-error title-error" id={errId} role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ConflictDialog({
+  local,
+  server,
+  onClose,
+  onKeepMine,
+  onTakeTheirs,
+  onCopyMine,
+}: {
+  local: string;
+  server: Note;
+  onClose: () => void;
+  onKeepMine: () => void;
+  onTakeTheirs: () => void;
+  onCopyMine: () => Promise<void>;
+}) {
+  const when = new Date(server.updatedAt).toLocaleString();
+  return (
+    <Modal title="This note changed somewhere else" onClose={onClose} wide>
+      <p className="modal-text">
+        Someone saved a newer version (v{server.version}, {when}) while you were editing. Choose
+        which text to keep.
+      </p>
+      <div className="conflict-cols">
+        <section aria-label="Your version">
+          <h3>Yours, not saved</h3>
+          <pre>{local}</pre>
+        </section>
+        <section aria-label="Saved version">
+          <h3>Saved version {server.version}</h3>
+          <pre>{server.body}</pre>
+        </section>
+      </div>
+      <div className="modal-actions">
+        <button type="button" className="btn" onClick={() => void onCopyMine()}>
+          Copy mine to a new note
+        </button>
+        <button type="button" className="btn" onClick={onTakeTheirs}>
+          Take theirs
+        </button>
+        <button type="button" className="btn btn-primary" onClick={onKeepMine}>
+          Keep mine
+        </button>
+      </div>
+    </Modal>
+  );
+}
