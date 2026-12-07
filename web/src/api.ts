@@ -1,0 +1,157 @@
+/**
+ * Typed client for the HTTP contract in packages/core/src/api.ts. Every call goes through a
+ * `Fetcher` so the same code runs against the real API (`apiFetch`, which adds the Bearer
+ * token) and against the dev-only in-memory mock.
+ */
+import type {
+  BacklinksRes,
+  ConflictRes,
+  CreateFolderReq,
+  CreateNoteReq,
+  CreateVaultReq,
+  HistoryRes,
+  Me,
+  Note,
+  NoteMeta,
+  RenameVaultReq,
+  RestoreReq,
+  SaveNoteReq,
+  TagsRes,
+  Tree,
+  VaultSummary,
+} from '@notes/core';
+import { apiFetch } from './auth';
+
+export type Fetcher = (path: string, init?: RequestInit) => Promise<Response>;
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(`${status} ${code}`);
+    this.name = 'ApiError';
+  }
+}
+/** 403: role too low or not a member of the vault. */
+export class ForbiddenError extends ApiError {}
+export class NotFoundError extends ApiError {}
+/** 409 { error: 'path_taken' } on create, rename or move. */
+export class PathTakenError extends ApiError {}
+/** 428: the write was sent without If-Match. A client bug, never a user error. */
+export class PreconditionRequiredError extends ApiError {}
+
+/** Outcome of a versioned write: the new metadata, or the server's copy on a stale version. */
+export type WriteResult =
+  | { kind: 'saved'; meta: NoteMeta }
+  | { kind: 'conflict'; conflict: ConflictRes };
+
+async function errorFor(res: Response): Promise<ApiError> {
+  let code = res.statusText || 'error';
+  try {
+    const body = (await res.json()) as { error?: unknown };
+    if (typeof body.error === 'string') code = body.error;
+  } catch {
+    // non-JSON error body: keep the status text
+  }
+  switch (res.status) {
+    case 403:
+      return new ForbiddenError(res.status, code);
+    case 404:
+      return new NotFoundError(res.status, code);
+    case 409:
+      return code === 'path_taken' ? new PathTakenError(res.status, code) : new ApiError(409, code);
+    case 428:
+      return new PreconditionRequiredError(res.status, code);
+    default:
+      return new ApiError(res.status, code);
+  }
+}
+
+const enc = encodeURIComponent;
+const ifMatch = (version: number) => `"${version}"`;
+
+export function createApi(fetcher: Fetcher) {
+  async function send(path: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    if (init.body !== undefined) headers.set('Content-Type', 'application/json');
+    const res = await fetcher(path, { ...init, headers });
+    if (!res.ok) throw await errorFor(res);
+    return res;
+  }
+  const get = async <T>(path: string): Promise<T> => (await send(path)).json() as Promise<T>;
+  const write = async <T>(method: string, path: string, body: unknown): Promise<T> =>
+    (await send(path, { method, body: JSON.stringify(body) })).json() as Promise<T>;
+
+  /** PUT/POST with If-Match; a version_conflict 409 is a result, not an exception. */
+  async function versioned(
+    method: string,
+    path: string,
+    version: number,
+    body: unknown,
+  ): Promise<WriteResult> {
+    const res = await fetcher(path, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'If-Match': ifMatch(version) },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) return { kind: 'saved', meta: (await res.json()) as NoteMeta };
+    if (res.status === 409) {
+      const parsed = (await res
+        .clone()
+        .json()
+        .catch(() => null)) as Partial<ConflictRes> | null;
+      if (parsed?.error === 'version_conflict' && parsed.current) {
+        return { kind: 'conflict', conflict: parsed as ConflictRes };
+      }
+    }
+    throw await errorFor(res);
+  }
+
+  const vault = (vaultId: string) => `/api/vaults/${enc(vaultId)}`;
+  const noteUrl = (vaultId: string, noteId: string) => `${vault(vaultId)}/notes/${enc(noteId)}`;
+
+  return {
+    me: () => get<Me>('/api/me'),
+    createVault: (req: CreateVaultReq) => write<VaultSummary>('POST', '/api/vaults', req),
+    renameVault: (vaultId: string, req: RenameVaultReq) =>
+      write<VaultSummary>('PATCH', vault(vaultId), req),
+    tree: (vaultId: string) => get<Tree>(`${vault(vaultId)}/tree`),
+    createFolder: (vaultId: string, req: CreateFolderReq) =>
+      write<{ path: string }>('POST', `${vault(vaultId)}/folders`, req),
+    deleteFolder: async (vaultId: string, path: string) => {
+      await send(`${vault(vaultId)}/folders?path=${enc(path)}`, { method: 'DELETE' });
+    },
+    createNote: (vaultId: string, req: CreateNoteReq) =>
+      write<Note>('POST', `${vault(vaultId)}/notes`, req),
+    getNote: async (vaultId: string, noteId: string): Promise<Note> => {
+      const res = await send(noteUrl(vaultId, noteId));
+      const note = (await res.json()) as Note;
+      // The ETag is authoritative for If-Match; the body's version should agree.
+      const etag = res.headers.get('ETag')?.match(/^(?:W\/)?"(\d+)"$/);
+      return etag?.[1] ? { ...note, version: Number(etag[1]) } : note;
+    },
+    saveNote: (vaultId: string, noteId: string, version: number, req: SaveNoteReq) =>
+      versioned('PUT', noteUrl(vaultId, noteId), version, req),
+    deleteNote: async (vaultId: string, noteId: string) => {
+      await send(noteUrl(vaultId, noteId), { method: 'DELETE' });
+    },
+    history: (vaultId: string, noteId: string) =>
+      get<HistoryRes>(`${noteUrl(vaultId, noteId)}/history`),
+    historyVersion: (vaultId: string, noteId: string, version: number) =>
+      get<Note>(`${noteUrl(vaultId, noteId)}/history/${version}`),
+    restore: (vaultId: string, noteId: string, currentVersion: number, req: RestoreReq) =>
+      versioned('POST', `${noteUrl(vaultId, noteId)}/restore`, currentVersion, req),
+    backlinks: (vaultId: string, noteId: string) =>
+      get<BacklinksRes>(`${noteUrl(vaultId, noteId)}/backlinks`),
+    tags: (vaultId: string) => get<TagsRes>(`${vault(vaultId)}/tags`),
+  };
+}
+
+export type Api = ReturnType<typeof createApi>;
+
+/** The app-wide client. The dev mock swaps the fetcher before the app renders. */
+export let api: Api = createApi(apiFetch);
+export function setApiFetcher(fetcher: Fetcher): void {
+  api = createApi(fetcher);
+}
