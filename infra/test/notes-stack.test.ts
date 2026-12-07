@@ -152,6 +152,12 @@ describe('NotesStack', () => {
       'POST /api/vaults/{vaultId}/notes/{noteId}/restore',
       'GET /api/vaults/{vaultId}/notes/{noteId}/backlinks',
       'GET /api/vaults/{vaultId}/tags',
+      // M5 attachments
+      'POST /api/vaults/{vaultId}/files',
+      'GET /api/vaults/{vaultId}/files',
+      'POST /api/vaults/{vaultId}/files/{fileId}/complete',
+      'GET /api/vaults/{vaultId}/files/{fileId}/url',
+      'DELETE /api/vaults/{vaultId}/files/{fileId}',
     ];
     for (const RouteKey of routeKeys) {
       t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey, AuthorizationType: 'JWT' });
@@ -211,5 +217,44 @@ describe('NotesStack', () => {
         }),
       },
     });
+  });
+
+  it('M5: data bucket CORS lets the app origins POST uploads and GET files', () => {
+    t.hasResourceProperties('AWS::S3::Bucket', {
+      VersioningConfiguration: { Status: 'Enabled' },
+      CorsConfiguration: {
+        CorsRules: [
+          Match.objectLike({
+            AllowedOrigins: ['https://dev.notes.magj.dev', 'http://localhost:5173'],
+            AllowedMethods: Match.arrayEquals(['POST', 'GET']),
+            AllowedHeaders: ['*'],
+            ExposedHeaders: ['ETag'],
+          }),
+        ],
+      },
+    });
+  });
+
+  it('M5: api function may Put/Get/Head/Delete objects (and their versions) under vaults/*', () => {
+    type Stmt = { Action: string | string[]; Resource: unknown };
+    const statements = Object.values(t.findResources('AWS::IAM::Policy')).flatMap(
+      (p) => p.Properties.PolicyDocument.Statement as Stmt[],
+    );
+    const actionsOn = (needle: string) =>
+      statements
+        .filter((s) => JSON.stringify(s.Resource).includes(needle))
+        .flatMap((s) => ([] as string[]).concat(s.Action));
+    // HeadObject is authorised by s3:GetObject; presigned URLs carry these same permissions.
+    expect(actionsOn('/vaults/*')).toEqual(
+      expect.arrayContaining([
+        's3:PutObject',
+        's3:GetObject',
+        's3:DeleteObject',
+        's3:DeleteObjectVersion',
+      ]),
+    );
+    expect(statements.flatMap((s) => ([] as string[]).concat(s.Action))).toContain(
+      's3:ListBucketVersions',
+    );
   });
 });

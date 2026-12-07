@@ -32,6 +32,13 @@
  *            { noteId, target }. target = lowercased wikilink target without '.md' and
  *            without heading/alias; it is either a title ('foo') or a path ('a/foo').
  *            Backlinks of a note query GSI1 for its title key and its path key (sans .md).
+ *   File     VAULT#v            FILE#id                     -
+ *            { id, name, nameKey, size, contentType, status: pending|ready, createdAt,
+ *              createdBy }. The bytes live in DATA_BUCKET at vaults/{v}/files/{id}; the
+ *              browser uploads them with a presigned POST, /complete flips status to ready.
+ *   FileName VAULT#v            FILENAME#<nameKey>          -
+ *            { fileId }. Unique-name guard (Put with attribute_not_exists(PK)), written in
+ *            the same transaction as the File item. nameKey = lowercased name.
  *
  * Note.tags / Note.linkTargets mirror exactly the Tag / Link items that exist, so a save can
  * diff old vs new and only write the changes (capped so a transaction stays <= 100 items).
@@ -79,6 +86,12 @@ export const keys = {
     GSI1SK: `NOTE#${srcId}`,
   }),
   backlinkPK: (v: string, target: string) => `VAULT#${v}#LINK#${target}`,
+  file: (v: string, id: string): Key => ({ PK: `VAULT#${v}`, SK: `FILE#${id}` }),
+  fileName: (v: string, nameKey: string): Key => ({
+    PK: `VAULT#${v}`,
+    SK: `FILENAME#${nameKey}`,
+  }),
 };
 
 export const noteObjectKey = (v: string, id: string) => `vaults/${v}/notes/${id}.md`;
+export const fileObjectKey = (v: string, id: string) => `vaults/${v}/files/${id}`;

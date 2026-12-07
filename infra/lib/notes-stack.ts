@@ -70,6 +70,16 @@ export class NotesStack extends Stack {
       encryption: s3.BucketEncryption.S3_MANAGED,
       removalPolicy,
       autoDeleteObjects: !prod,
+      // M5: the browser POSTs uploads (presigned) and fetches files straight from the bucket.
+      cors: [
+        {
+          allowedOrigins: [`https://${domain}`, 'http://localhost:5173'],
+          allowedMethods: [s3.HttpMethods.POST, s3.HttpMethods.GET],
+          allowedHeaders: ['*'],
+          exposedHeaders: ['ETag'],
+          maxAge: 3000,
+        },
+      ],
     });
 
     // ---- auth ----
@@ -176,6 +186,19 @@ export class NotesStack extends Stack {
     table.grantReadWriteData(apiFn);
     // Covers s3:GetObject* (incl. GetObjectVersion), PutObject and DeleteObject*.
     dataBucket.grantReadWrite(apiFn);
+    // M5 attachments: presigned POST/GET carry this role's permissions; delete purges versions.
+    apiFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:PutObject', 's3:GetObject', 's3:DeleteObject', 's3:DeleteObjectVersion'],
+        resources: [dataBucket.arnForObjects('vaults/*')],
+      }),
+    );
+    apiFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:ListBucketVersions'],
+        resources: [dataBucket.bucketArn],
+      }),
+    );
 
     const apiInt = new HttpLambdaIntegration('ApiInt', apiFn);
     const { GET, POST, PUT, PATCH, DELETE } = apigw.HttpMethod;
@@ -193,6 +216,11 @@ export class NotesStack extends Stack {
       [`${n}/restore`, [POST]],
       [`${n}/backlinks`, [GET]],
       [`${v}/tags`, [GET]],
+      // M5 attachments
+      [`${v}/files`, [GET, POST]],
+      [`${v}/files/{fileId}/complete`, [POST]],
+      [`${v}/files/{fileId}/url`, [GET]],
+      [`${v}/files/{fileId}`, [DELETE]],
     ];
     for (const [path, methods] of notesRoutes) {
       api.addRoutes({ path, methods, integration: apiInt, authorizer });

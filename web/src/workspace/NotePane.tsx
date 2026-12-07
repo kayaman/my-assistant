@@ -1,3 +1,4 @@
+import type { Extension } from '@codemirror/state';
 import type { Note, NoteMeta } from '@notes/core';
 import { useQuery } from '@tanstack/react-query';
 import { type RefObject, useEffect, useId, useRef, useState } from 'react';
@@ -34,6 +35,8 @@ type Props = {
   onMeta: (meta: NoteMeta) => void;
   onOpenNote: (noteId: string) => void;
   onMissing: () => void;
+  /** Extra editor extensions (attachments). */
+  editorExtensions?: Extension[];
 };
 
 /** `recovered`: unsaved text from an earlier visit, offered against `note` as a conflict. */
@@ -284,6 +287,7 @@ export function NotePane(props: Props) {
           editorRef.current = h;
         }}
         label={`Note text: ${session.note.title}`}
+        extensions={props.editorExtensions}
       />
       {conflict && conflictOpen && (
         <ConflictDialog

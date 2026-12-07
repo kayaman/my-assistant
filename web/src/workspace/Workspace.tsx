@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, PathTakenError } from '../api';
 import type { AutosaveStatus } from '../autosave';
 import type { LinkContext } from '../editor/livePreview';
+import { FilesSection } from '../files/FilesSection';
+import { useAttachments } from '../files/useAttachments';
 import { newNotePathFor, resolveWikilink } from '../links';
 import { outline } from '../outline';
 import { nextVaultAfterLeaving } from '../sharing/model';
@@ -158,6 +160,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     return () => clearTimeout(t);
   }, [toast]);
 
+  // M5 attachments: file list, editor embeds + paste/drop upload, Attach file.
+  const files = useAttachments({ vaultId, canEdit, notify: setToast });
+
   // Wikilinks: resolve against the tree; clicking a missing one creates it. The editor keeps
   // one LinkContext for its lifetime, so it reads the latest state through this ref.
   const notesRef = useRef(notes);
@@ -222,6 +227,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         ...(canEdit
           ? [{ label: 'Move or rename…', onSelect: () => setDialog({ kind: 'move' }) }]
           : []),
+        ...(canEdit ? [{ label: 'Attach file…', onSelect: files.attach }] : []),
         { label: 'Version history', onSelect: () => setDialog({ kind: 'history' }) },
         ...(canEdit
           ? [
@@ -295,7 +301,15 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           onOpenNote={openNote}
           onTag={setTagFilter}
           onClose={() => setPanes({ ...panes, left: false })}
-        />
+        >
+          <FilesSection
+            files={files.files}
+            error={files.filesError}
+            canEdit={canEdit}
+            onOpen={(f) => void files.open(f, false)}
+            onDelete={files.remove}
+          />
+        </Sidebar>
       )}
 
       <main id="main" className="center" tabIndex={-1}>
@@ -320,6 +334,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             onText={setText}
             onMeta={onMeta}
             onOpenNote={openNote}
+            editorExtensions={files.extensions}
             onMissing={() => {
               setToast('That note no longer exists.');
               navigate({ vaultId }, { replace: true });

@@ -1,5 +1,5 @@
 import type { Tree, VaultSummary } from '@notes/core';
-import { useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import { SharedBadge } from '../sharing/SharedBadge';
 import { buildTree, type TreeNode } from '../tree';
 import { Icon } from '../ui/Icon';
@@ -26,6 +26,8 @@ type Props = {
   onOpenNote: (id: string) => void;
   onTag: (tag: string | undefined) => void;
   onClose: () => void;
+  /** Extra sections at the bottom of the scroll area (e.g. Attachments). */
+  children?: ReactNode;
 };
 
 const EXPANDED_KEY = 'notes.expanded';
@@ -204,6 +206,7 @@ export function Sidebar(props: Props) {
             )}
           </section>
         )}
+        {props.children}
       </div>
     </nav>
   );

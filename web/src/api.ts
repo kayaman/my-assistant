@@ -7,9 +7,14 @@ import type {
   BacklinksRes,
   ChangeRoleReq,
   ConflictRes,
+  CreateFileReq,
+  CreateFileRes,
   CreateFolderReq,
   CreateNoteReq,
   CreateVaultReq,
+  FileMeta,
+  FilesRes,
+  FileUrlRes,
   HistoryRes,
   InviteReq,
   Me,
@@ -179,6 +184,23 @@ export function createApi(fetcher: Fetcher) {
       write<Member>('PATCH', `${vault(vaultId)}/members/${enc(memberKey)}`, req),
     removeMember: async (vaultId: string, memberKey: string) => {
       await send(`${vault(vaultId)}/members/${enc(memberKey)}`, { method: 'DELETE' });
+    },
+
+    // M5 attachments
+    listFiles: (vaultId: string) => get<FilesRes>(`${vault(vaultId)}/files`),
+    /** 409 path_taken (PathTakenError) when the name exists, case-insensitively. */
+    createFile: (vaultId: string, req: CreateFileReq) =>
+      write<CreateFileRes>('POST', `${vault(vaultId)}/files`, req),
+    completeFile: async (vaultId: string, fileId: string) =>
+      (
+        await send(`${vault(vaultId)}/files/${enc(fileId)}/complete`, { method: 'POST' })
+      ).json() as Promise<FileMeta>,
+    fileUrl: (vaultId: string, fileId: string, opts: { download?: boolean } = {}) =>
+      get<FileUrlRes>(
+        `${vault(vaultId)}/files/${enc(fileId)}/url${opts.download ? '?download=1' : ''}`,
+      ),
+    deleteFile: async (vaultId: string, fileId: string) => {
+      await send(`${vault(vaultId)}/files/${enc(fileId)}`, { method: 'DELETE' });
     },
   };
 }

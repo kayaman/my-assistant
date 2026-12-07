@@ -28,6 +28,7 @@ import {
   tagCounts,
 } from '../repo/notes';
 import { createVault, renameVault } from '../repo/vaults';
+import { fileRoutes } from './files';
 
 type Event = APIGatewayProxyEventV2WithJWTAuthorizer;
 type Ctx = { event: Event; sub: string; params: Record<string, string> };
@@ -154,6 +155,8 @@ export const routes: Record<string, Route> = {
     await removeMember(vault(c), c.sub, role, c.params.memberKey ?? '');
     return empty(204);
   },
+  // M5 attachments (handlers/files.ts).
+  ...fileRoutes,
 };
 
 export async function handler(event: Event): Promise<APIGatewayProxyResultV2> {
