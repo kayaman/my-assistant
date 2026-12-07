@@ -4,15 +4,15 @@ import {
 } from '@aws-sdk/client-cognito-identity-provider';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer } from 'aws-lambda';
 import { claims, json } from '../http';
-import { bootstrapUser, getProfile, listVaults } from '../repo/users';
+import { bootstrapUser, getProfile, refreshMe } from '../repo/users';
 
 const cognito = new CognitoIdentityProviderClient({});
 
 export async function handler(event: APIGatewayProxyEventV2WithJWTAuthorizer) {
   const { sub, username } = claims(event);
 
-  const user = await getProfile(sub);
-  if (user) return json(200, { user, vaults: await listVaults(sub) });
+  const profile = await getProfile(sub);
+  if (profile) return json(200, await refreshMe(profile));
 
   // First login: access tokens carry no email, so read the verified one from Cognito.
   const { UserAttributes = [] } = await cognito.send(

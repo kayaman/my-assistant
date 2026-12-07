@@ -12,6 +12,7 @@ process.env.USER_POOL_ID = 'us-east-1_pool';
 vi.mock('../src/repo/users', () => ({
   getProfile: vi.fn(),
   listVaults: vi.fn(),
+  refreshMe: vi.fn(),
   bootstrapUser: vi.fn(),
 }));
 const users = await import('../src/repo/users');
@@ -35,6 +36,7 @@ beforeEach(() => {
   vi.mocked(users.getProfile).mockReset();
   vi.mocked(users.listVaults).mockReset();
   vi.mocked(users.bootstrapUser).mockReset();
+  vi.mocked(users.refreshMe).mockReset();
 });
 
 describe('GET /api/me', () => {
@@ -80,14 +82,16 @@ describe('GET /api/me', () => {
     });
   });
 
-  it('skips AdminGetUser when profile exists', async () => {
-    vi.mocked(users.getProfile).mockResolvedValue(me.user);
-    vi.mocked(users.listVaults).mockResolvedValue(me.vaults);
+  it('skips AdminGetUser when profile exists and refreshes via refreshMe', async () => {
+    const profile = { ...me.user, emailVerified: true };
+    vi.mocked(users.getProfile).mockResolvedValue(profile);
+    vi.mocked(users.refreshMe).mockResolvedValue(me);
 
     const res = await handler(event);
 
     expect(cognito.commandCalls(AdminGetUserCommand)).toHaveLength(0);
     expect(users.bootstrapUser).not.toHaveBeenCalled();
+    expect(users.refreshMe).toHaveBeenCalledWith(profile);
     expect(JSON.parse((res as { body: string }).body)).toEqual(me);
   });
 });

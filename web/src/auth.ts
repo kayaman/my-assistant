@@ -42,21 +42,44 @@ export function userManager(): UserManager {
 
 export async function signOut(): Promise<void> {
   await userManager().removeUser();
+  resetRedirect(globalThis.sessionStorage);
   globalThis.location.assign(logoutUrl(globalThis.location.origin, authEnv));
+}
+
+type KV = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+const REDIRECT_KEY = 'notes.signinRedirected';
+
+/**
+ * Google SSO is silent, so a 401 that survives a fresh sign-in (bad authorizer config,
+ * clock skew) would bounce through Cognito forever. Allow one redirect per session.
+ */
+export function takeRedirect(store: KV): boolean {
+  if (store.getItem(REDIRECT_KEY)) return false;
+  store.setItem(REDIRECT_KEY, '1');
+  return true;
+}
+
+export function resetRedirect(store: KV): void {
+  store.removeItem(REDIRECT_KEY);
+}
+
+async function redirectToSignIn(): Promise<never> {
+  if (!takeRedirect(globalThis.sessionStorage)) {
+    throw new Error(
+      'Signed in, but the API still rejects the session (401). Sign out and try again.',
+    );
+  }
+  await userManager().signinRedirect();
+  throw new Error('redirecting to sign-in');
 }
 
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const user = await userManager().getUser();
-  if (!user || user.expired) {
-    await userManager().signinRedirect();
-    throw new Error('redirecting to sign-in');
-  }
+  if (!user || user.expired) return redirectToSignIn();
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${user.access_token}`);
   const res = await fetch(path, { ...init, headers });
-  if (res.status === 401) {
-    await userManager().signinRedirect();
-    throw new Error('redirecting to sign-in');
-  }
+  if (res.status === 401) return redirectToSignIn();
+  resetRedirect(globalThis.sessionStorage);
   return res;
 }

@@ -1,4 +1,3 @@
-import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { normalizeEmail, type Role } from '@notes/core';
 import { ddb, TABLE } from '../db/client';
@@ -9,10 +8,19 @@ export type Me = { user: { id: string; email: string; name: string }; vaults: Va
 
 export const DEFAULT_VAULT_NAME = 'My Notes';
 
-export async function getProfile(sub: string): Promise<Me['user'] | null> {
-  const { Item } = await ddb.send(new GetCommand({ TableName: TABLE, Key: keys.user(sub) }));
+export type Profile = Me['user'] & { emailVerified: boolean };
+
+export async function getProfile(sub: string): Promise<Profile | null> {
+  const { Item } = await ddb.send(
+    new GetCommand({ TableName: TABLE, Key: keys.user(sub), ConsistentRead: true }),
+  );
   if (!Item) return null;
-  return { id: Item.id, email: Item.email, name: Item.name };
+  return {
+    id: Item.id,
+    email: Item.email,
+    name: Item.name,
+    emailVerified: Item.emailVerified === true,
+  };
 }
 
 export async function listVaults(sub: string): Promise<VaultSummary[]> {
@@ -36,7 +44,10 @@ function memberPut(vaultId: string, vaultName: string, sub: string, role: Role) 
   };
 }
 
-/** Accept every pending invite for this email; each invite becomes a membership atomically. */
+/**
+ * Accept every pending invite for this email; each invite becomes a membership atomically.
+ * Safe to re-run: an accepted invite is deleted in the same transaction that adds the member.
+ */
 async function acceptInvites(sub: string, email: string): Promise<VaultSummary[]> {
   const { Items = [] } = await ddb.send(
     new QueryCommand({
@@ -60,28 +71,50 @@ async function acceptInvites(sub: string, email: string): Promise<VaultSummary[]
   return accepted;
 }
 
-function isUserAlreadyCreated(err: unknown): boolean {
+/** A concurrent first login touched our User item: it either committed (ConditionalCheckFailed) or is in flight (TransactionConflict). */
+function lostFirstLoginRace(err: unknown): boolean {
+  const e = err as { name?: string; CancellationReasons?: { Code?: string }[] };
+  const code = e?.CancellationReasons?.[0]?.Code;
   return (
-    err instanceof TransactionCanceledException &&
-    err.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed'
+    e?.name === 'TransactionCanceledException' &&
+    (code === 'ConditionalCheckFailed' || code === 'TransactionConflict')
   );
 }
+
+function mergeVaults(a: VaultSummary[], b: VaultSummary[]): VaultSummary[] {
+  const seen = new Map(a.map((v) => [v.id, v]));
+  for (const v of b) if (!seen.has(v.id)) seen.set(v.id, v);
+  return [...seen.values()];
+}
+
+/** Returning user: pick up invites that arrived since the last visit, then list vaults. */
+export async function refreshMe(profile: Profile): Promise<Me> {
+  const accepted = profile.emailVerified ? await acceptInvites(profile.id, profile.email) : [];
+  const { emailVerified: _, ...user } = profile;
+  // GSI1 is eventually consistent; merge so a just-accepted vault shows up immediately.
+  return { user, vaults: mergeVaults(await listVaults(profile.id), accepted) };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * First-login setup. Idempotent: a second call (or a concurrent one that loses
  * the race on the user's conditional put) returns the existing state.
  */
-export async function bootstrapUser(p: {
-  sub: string;
-  email: string;
-  emailVerified: boolean;
-  name: string;
-}): Promise<Me> {
+export async function bootstrapUser(
+  p: {
+    sub: string;
+    email: string;
+    emailVerified: boolean;
+    name: string;
+  },
+  attempt = 1,
+): Promise<Me> {
   const email = normalizeEmail(p.email);
   const user = { id: p.sub, email, name: p.name };
 
   const existing = await getProfile(p.sub);
-  if (existing) return { user: existing, vaults: await listVaults(p.sub) };
+  if (existing) return refreshMe(existing);
 
   const vaultId = crypto.randomUUID();
   const now = new Date().toISOString();
@@ -96,8 +129,9 @@ export async function bootstrapUser(p: {
                 ...keys.user(p.sub),
                 type: 'User',
                 ...user,
-                GSI1PK: `EMAIL#${email}`,
-                GSI1SK: 'USER',
+                emailVerified: p.emailVerified,
+                // Only verified emails are discoverable by invite lookups (M7).
+                ...(p.emailVerified ? { GSI1PK: `EMAIL#${email}`, GSI1SK: 'USER' } : {}),
                 createdAt: now,
               },
               ConditionExpression: 'attribute_not_exists(PK)',
@@ -121,9 +155,10 @@ export async function bootstrapUser(p: {
       }),
     );
   } catch (err) {
-    if (!isUserAlreadyCreated(err)) throw err;
-    // A concurrent first login won; its transaction already created the vault.
-    return { user, vaults: await listVaults(p.sub) };
+    if (!lostFirstLoginRace(err) || attempt >= 3) throw err;
+    // A concurrent first login won (or is committing); re-read its state.
+    await sleep(50 * attempt);
+    return bootstrapUser(p, attempt + 1);
   }
 
   const vaults: VaultSummary[] = [{ id: vaultId, name: DEFAULT_VAULT_NAME, role: 'owner' }];

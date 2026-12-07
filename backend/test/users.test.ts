@@ -9,7 +9,7 @@ import { mockClient } from 'aws-sdk-client-mock';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 process.env.TABLE_NAME = 'T';
-const { bootstrapUser } = await import('../src/repo/users');
+const { bootstrapUser, refreshMe } = await import('../src/repo/users');
 
 const ddb = mockClient(DynamoDBDocumentClient);
 const me = { sub: 'u1', email: 'Marco@Gmail.com', emailVerified: true, name: 'Marco' };
@@ -59,7 +59,21 @@ describe('bootstrapUser', () => {
   });
 
   it('bootstrapUser race: concurrent first login returns the winner’s vaults', async () => {
-    ddb.on(GetCommand).resolves({});
+    // First read misses; after losing the conditional put, the winner's profile is there.
+    ddb
+      .on(GetCommand)
+      .resolvesOnce({})
+      .resolves({
+        Item: {
+          PK: 'USER#u1',
+          SK: 'PROFILE',
+          id: 'u1',
+          email: 'marco@gmail.com',
+          name: 'Marco',
+          emailVerified: true,
+        },
+      });
+    ddb.on(QueryCommand, { KeyConditionExpression: 'PK = :pk' }).resolves({ Items: [] });
     ddb
       .on(QueryCommand, { IndexName: 'GSI1' })
       .resolves({ Items: [memberItem('v1', 'My Notes', 'owner')] });
@@ -131,6 +145,104 @@ describe('bootstrapUser', () => {
 
     await bootstrapUser({ ...me, emailVerified: false });
 
+    const inviteQueries = ddb
+      .commandCalls(QueryCommand)
+      .filter((c) =>
+        String(c.args[0].input.ExpressionAttributeValues?.[':pk']).startsWith('INVITE#'),
+      );
+    expect(inviteQueries).toHaveLength(0);
+  });
+
+  it('bootstrapUser race: TransactionConflict retries and returns the winner’s state', async () => {
+    ddb
+      .on(GetCommand)
+      .resolvesOnce({})
+      .resolves({
+        Item: {
+          PK: 'USER#u1',
+          SK: 'PROFILE',
+          id: 'u1',
+          email: 'marco@gmail.com',
+          name: 'Marco',
+          emailVerified: true,
+        },
+      });
+    ddb
+      .on(QueryCommand, { IndexName: 'GSI1' })
+      .resolves({ Items: [memberItem('v1', 'My Notes', 'owner')] });
+    ddb.on(QueryCommand, { KeyConditionExpression: 'PK = :pk' }).resolves({ Items: [] });
+    ddb.on(TransactWriteCommand).rejects(
+      Object.assign(new Error('conflict'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'TransactionConflict' }, { Code: 'None' }, { Code: 'None' }],
+      }),
+    );
+
+    const res = await bootstrapUser(me);
+
+    expect(res.vaults).toEqual([{ id: 'v1', name: 'My Notes', role: 'owner' }]);
+    expect(ddb.commandCalls(GetCommand).every((c) => c.args[0].input.ConsistentRead === true)).toBe(
+      true,
+    );
+  });
+
+  it('stores emailVerified and indexes EMAIL# only for verified emails', async () => {
+    ddb.on(GetCommand).resolves({});
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    ddb.on(TransactWriteCommand).resolves({});
+
+    await bootstrapUser({ ...me, emailVerified: false });
+    const unverified = ddb
+      .commandCalls(TransactWriteCommand)[0]!
+      .args[0].input.TransactItems!.find((i) => i.Put?.Item?.SK === 'PROFILE')!.Put!.Item!;
+    expect(unverified.emailVerified).toBe(false);
+    expect(unverified.GSI1PK).toBeUndefined();
+
+    ddb.reset();
+    ddb.on(GetCommand).resolves({});
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    ddb.on(TransactWriteCommand).resolves({});
+    await bootstrapUser(me);
+    const verified = ddb
+      .commandCalls(TransactWriteCommand)[0]!
+      .args[0].input.TransactItems!.find((i) => i.Put?.Item?.SK === 'PROFILE')!.Put!.Item!;
+    expect(verified).toMatchObject({ emailVerified: true, GSI1PK: 'EMAIL#marco@gmail.com' });
+  });
+});
+
+describe('refreshMe (returning user)', () => {
+  const profile = { id: 'u1', email: 'marco@gmail.com', name: 'Marco', emailVerified: true };
+
+  it('accepts invites that arrived after first login and merges them into vaults', async () => {
+    ddb.on(QueryCommand, { KeyConditionExpression: 'PK = :pk' }).resolves({
+      Items: [
+        {
+          PK: 'INVITE#marco@gmail.com',
+          SK: 'VAULT#v2',
+          vaultId: 'v2',
+          role: 'viewer',
+          vaultName: 'Shared',
+        },
+      ],
+    });
+    // GSI1 is eventually consistent: the just-accepted membership may not be visible yet.
+    ddb
+      .on(QueryCommand, { IndexName: 'GSI1' })
+      .resolves({ Items: [memberItem('v1', 'My Notes', 'owner')] });
+    ddb.on(TransactWriteCommand).resolves({});
+
+    const res = await refreshMe(profile);
+
+    expect(res.user).toEqual({ id: 'u1', email: 'marco@gmail.com', name: 'Marco' });
+    expect(res.vaults).toEqual([
+      { id: 'v1', name: 'My Notes', role: 'owner' },
+      { id: 'v2', name: 'Shared', role: 'viewer' },
+    ]);
+  });
+
+  it('never queries invites for an unverified profile', async () => {
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    await refreshMe({ ...profile, emailVerified: false });
     const inviteQueries = ddb
       .commandCalls(QueryCommand)
       .filter((c) =>
