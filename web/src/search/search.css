@@ -27,15 +27,6 @@
   min-width: 0;
 }
 .search-snippet {
-  overflow: hidden;
-  white-space: normal;
-}
-/* Undo the palette's one-line ellipsis for the snippet; it clamps to two lines instead. */
-.palette-list [role="option"] .palette-list [role="option"] .search-snippet span {
-  overflow: visible;
-  white-space: normal;
-}
-.search-snippet {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -45,6 +36,15 @@
   font-family: var(--font-text);
   font-size: 0.9rem;
   line-height: 1.4;
+}
+/* Undo the palette's one-line ellipsis for the snippet; it clamps to two lines instead. */
+.palette-list [role="option"] .search-snippet {
+  overflow: hidden;
+  white-space: normal;
+}
+.palette-list [role="option"] .search-snippet span {
+  overflow: visible;
+  white-space: normal;
 }
 .search-snippet mark {
   padding: 0 0.1em;
