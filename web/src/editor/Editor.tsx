@@ -9,7 +9,7 @@ import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-mar
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
-import { EditorState } from '@codemirror/state';
+import { EditorState, type Extension } from '@codemirror/state';
 import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 import { useEffect, useRef } from 'react';
@@ -49,10 +49,21 @@ type Props = {
   onChange: (doc: string) => void;
   onReady?: (handle: EditorHandle | null) => void;
   label: string;
+  /** Extra extensions (attachments: embeds, paste/drop upload). Read once, at mount. */
+  extensions?: Extension[];
 };
 
 /** CodeMirror 6 markdown editor with live preview. Uncontrolled: remount to load new text. */
-export function Editor({ initialDoc, readOnly, links, linksKey, onChange, onReady, label }: Props) {
+export function Editor({
+  initialDoc,
+  readOnly,
+  links,
+  linksKey,
+  onChange,
+  onReady,
+  label,
+  extensions,
+}: Props) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const linkRef = useRef(links);
@@ -80,6 +91,7 @@ export function Editor({ initialDoc, readOnly, links, linksKey, onChange, onRead
           }),
           syntaxHighlighting(highlight),
           livePreview(linkRef),
+          ...(extensions ?? []),
           closeBrackets(),
           autocompletion({ override: [wikilinkCompletion(linkRef)], icons: false }),
           search({ top: true }),

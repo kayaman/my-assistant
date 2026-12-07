@@ -14,7 +14,9 @@ import type {
   VaultSummary,
 } from '@notes/core';
 import type { Fetcher } from '../api';
+import { setUploadTransport } from '../files/upload';
 import { parseWikilink, resolveWikilink } from '../links';
+import { handleFiles, mockUploadTransport } from './files';
 import { seed } from './seed';
 
 export const MOCK_BANNER = 'notes-mock-in-memory-api';
@@ -171,6 +173,8 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
       return new Response(null, { status: 204 });
     }
   }
+  // M5 attachments (mock/files.ts).
+  if (res === 'files') return handleFiles(v.id, need, seg.slice(3), method, body, url);
   if (res !== 'notes') return err(404, 'not_found');
 
   if (seg.length === 3 && method === 'POST') {
@@ -286,6 +290,7 @@ export const mockFetch: Fetcher = async (path, init = {}) => {
 export function installMockPanel(): void {
   console.info(`[${MOCK_BANNER}] API calls are served from memory; data resets on reload.`);
   (globalThis as Record<string, unknown>).__notesMock = { simulateRemoteEdit };
+  setUploadTransport(mockUploadTransport);
   const panel = document.createElement('div');
   panel.className = 'mock-panel';
   panel.innerHTML =

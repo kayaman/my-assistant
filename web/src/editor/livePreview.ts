@@ -156,6 +156,8 @@ function build(view: EditorView, ctx: LinkContextRef): DecorationSet {
             const raw = state.doc.sliceString(a + 2, b - 2);
             if (isActive(a)) {
               out.push(Decoration.mark({ class: 'cm-wikilink-raw' }).range(a, b));
+            } else if (state.doc.sliceString(a - 1, a) === '!') {
+              // ![[file]] is an attachment embed, rendered by editor/embeds.ts.
             } else {
               const exists = !!ctx.current.resolve(raw);
               out.push(Decoration.replace({ widget: new WikiChip(raw, exists) }).range(a, b));
