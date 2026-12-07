@@ -53,9 +53,17 @@ function checkSize(body: string) {
 
 // ---- index (tags + links) ----
 
-/** Lowercased wikilink target without leading '/' or '.md': a title ('foo') or a path ('a/foo'). */
+/**
+ * Lowercased wikilink target without leading '/' or '.md': a title ('foo') or a path ('a/foo').
+ * '\' counts as '/', in the same order as core resolveWikilink.
+ */
 export function linkTargetKey(target: string): string {
-  return target.trim().replace(/^\/+/, '').replace(/\.md$/i, '').toLowerCase();
+  return target
+    .trim()
+    .replaceAll('\\', '/')
+    .replace(/^\/+/, '')
+    .replace(/\.md$/i, '')
+    .toLowerCase();
 }
 
 function indexOf(body: string): { tags: string[]; links: string[] } {

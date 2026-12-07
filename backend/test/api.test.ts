@@ -227,6 +227,18 @@ describe('POST notes', () => {
     expect(link).toMatchObject({ GSI1PK: 'VAULT#v1#LINK#bar', GSI1SK: `NOTE#${id}` });
   });
 
+  it('indexes backslash wikilink targets like core resolveWikilink (\\ -> /)', async () => {
+    role('editor');
+    s3.on(PutObjectCommand).resolves({ VersionId: 'sv1' });
+    ddb.on(TransactWriteCommand).resolves({});
+    const res = await call('POST /api/vaults/{vaultId}/notes', {
+      body: { path: 'x.md', body: '[[Projects\\Foo]] [[\\Top.md]]' },
+    });
+    expect(res.status).toBe(201);
+    const note = txItems().find((i) => i.Put?.Item?.type === 'Note')!.Put!.Item!;
+    expect(note.linkTargets).toEqual(['projects/foo', 'top']);
+  });
+
   it('missing body becomes empty', async () => {
     role('editor');
     s3.on(PutObjectCommand).resolves({ VersionId: 'sv1' });
