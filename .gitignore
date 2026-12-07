@@ -38,3 +38,4 @@ app/build/
 
 # agent worktrees
 .claude/worktrees/
+.playwright-mcp/

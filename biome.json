@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!**/cdk.out", "!**/dist", "!app", "!docs"]
+    "includes": ["**", "!**/cdk.out", "!**/dist", "!app", "!docs", "!.playwright-mcp", "!.claude"]
   },
   "formatter": {
     "enabled": true,
