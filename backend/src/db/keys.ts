@@ -11,6 +11,12 @@
  *            coexist. While it exists every route answers 401 'account_deleted'. A pending
  *            tombstone never expires: the async worker (repo/account.ts) sets 'done' and the
  *            TTL only once the Cognito user is gone.
+ *   McpConn  USER#sub           MCPCONN#<origin_jti>        -
+ *            { id (= origin_jti), userId, status: pending|approved|revoked, createdAt,
+ *              approvedAt?, revokedAt?, lastUsedAt?, expiresAt (TTL) }. One per Claude
+ *              connection (Cognito sign-in of the MCP client; origin_jti survives refreshes).
+ *              Tools answer only for approved ones (mcp/connections.ts, repo/mcpConnections.ts).
+ *              TTL: pending createdAt + 24 h, approved createdAt + 31 d, revoked revokedAt + 31 d.
  *   Vault    VAULT#v            META                        -
  *            { id, name, ownerId, createdAt, deleting?, deletingAt? }. `deleting` (ISO time) and
  *            `deletingAt` (epoch ms) are set when the owner deletes their account; the vault's
@@ -69,6 +75,8 @@ const pad = (n: number) => String(n).padStart(8, '0');
 export const keys = {
   user: (sub: string): Key => ({ PK: `USER#${sub}`, SK: 'PROFILE' }),
   tombstone: (sub: string): Key => ({ PK: `USER#${sub}`, SK: 'DELETED' }),
+  mcpConn: (sub: string, id: string): Key => ({ PK: `USER#${sub}`, SK: `MCPCONN#${id}` }),
+  mcpConnPrefix: 'MCPCONN#',
   vault: (id: string): Key => ({ PK: `VAULT#${id}`, SK: 'META' }),
   member: (vaultId: string, sub: string) => ({
     PK: `VAULT#${vaultId}`,
@@ -115,7 +123,7 @@ export const keys = {
   trashFile: (v: string, id: string): Key => ({ PK: `VAULT#${v}`, SK: `TRASH#FILE#${id}` }),
 };
 
-/** DynamoDB TTL attribute of the table (epoch seconds); Tombstone and trash items use it. */
+/** DynamoDB TTL attribute of the table (epoch seconds); Tombstone, trash and McpConn items use it. */
 export const TTL_ATTR = 'expiresAt';
 
 export const noteObjectKey = (v: string, id: string) => `vaults/${v}/notes/${id}.md`;

@@ -58,6 +58,7 @@ import { parseSearchParams, searchVault } from '../search/query';
 import { listTasks, parseTaskStatus } from '../search/tasks';
 import { fileRoutes } from './files';
 import { jobRoutes } from './jobs';
+import { mcpConnectionRoutes } from './mcpConnections';
 
 type Event = APIGatewayProxyEventV2WithJWTAuthorizer;
 type Ctx = { event: Event; sub: string; params: Record<string, string> };
@@ -259,6 +260,8 @@ export const routes: Record<string, Route> = {
   // M5 attachments (handlers/files.ts).
   ...fileRoutes,
   ...jobRoutes,
+  // Claude (MCP) connection approval (handlers/mcpConnections.ts).
+  ...mcpConnectionRoutes,
   // M6: full-text search (search/query.ts).
   'GET /api/vaults/{vaultId}/search': async (c) => {
     await requireRole(vault(c), c.sub, 'viewer');

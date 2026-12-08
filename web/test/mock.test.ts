@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createApi } from '../src/api';
+import { ApiError, createApi } from '../src/api';
 import { mockFetch } from '../src/mock/server';
 
 const api = createApi(mockFetch);
@@ -44,5 +44,28 @@ describe('mock note delete', () => {
   it('deletes without If-Match (delete anyway)', async () => {
     const created = await api.createNote('empty', { path: 'Delete anyway.md', body: '' });
     expect(await api.deleteNote('empty', created.id)).toEqual({ kind: 'deleted' });
+  });
+});
+
+describe('mock Claude connections', () => {
+  it('lists a seeded pending and approved connection, pending first', async () => {
+    const { connections } = await api.mcpConnections();
+    expect(connections.map((c) => c.status).slice(0, 2)).toEqual(['pending', 'approved']);
+  });
+
+  it('approves, revokes and refuses bad transitions like the API', async () => {
+    const { connections } = await api.mcpConnections();
+    const pending = connections.find((c) => c.status === 'pending')!;
+    const approved = await api.approveMcpConnection(pending.id);
+    expect(approved.connection).toMatchObject({ id: pending.id, status: 'approved' });
+    await expect(api.approveMcpConnection(pending.id)).rejects.toMatchObject({
+      status: 409,
+      code: 'connection_state',
+    });
+    const revoked = await api.revokeMcpConnection(pending.id);
+    expect(revoked.connection.status).toBe('revoked');
+    const err = await api.revokeMcpConnection('nope').catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 404, code: 'connection_not_found' });
   });
 });

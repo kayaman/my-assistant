@@ -227,7 +227,7 @@ export function SettingsDialog({
   return (
     <Modal title="Settings" onClose={onClose} className="settings-dialog">
       <AppearanceSection prefs={prefs} onChange={onTheme} />
-      {mcp && <ConnectClaude config={mcp} />}
+      {mcp && <ConnectClaude config={mcp} offline={offline} />}
       {vault && (
         <VaultSettingsForm vault={vault} notes={notes} offline={offline} onSave={onSaveVault} />
       )}

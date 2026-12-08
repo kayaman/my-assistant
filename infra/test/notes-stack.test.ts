@@ -176,6 +176,10 @@ describe('NotesStack', () => {
       'GET /api/vaults/{vaultId}/jobs/{jobId}',
       // M10: offline sync
       'POST /api/vaults/{vaultId}/notes-batch',
+      // Claude (MCP) connection approval
+      'GET /api/mcp/connections',
+      'POST /api/mcp/connections/{connectionId}/approve',
+      'POST /api/mcp/connections/{connectionId}/revoke',
     ];
     for (const RouteKey of routeKeys) {
       t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey, AuthorizationType: 'JWT' });
@@ -184,6 +188,20 @@ describe('NotesStack', () => {
     // + GET/DELETE /api/me + the two unauthenticated public-link routes (m9-stack.test.ts)
     // + the five MCP routes, which McpFn authorizes itself (mcp-stack.test.ts)
     expect(all).toHaveLength(routeKeys.length + SHARING_ROUTES.length + 2 + 2 + 5);
+  });
+
+  it('the MCP connection routes go to the notes API Lambda (web/app tokens only)', () => {
+    const routes = Object.values(t.findResources('AWS::ApiGatewayV2::Route'));
+    const target = (key: string) =>
+      JSON.stringify(routes.find((r) => r.Properties.RouteKey === key)?.Properties.Target);
+    const notesTarget = target('POST /api/vaults/{vaultId}/notes');
+    for (const RouteKey of [
+      'GET /api/mcp/connections',
+      'POST /api/mcp/connections/{connectionId}/approve',
+      'POST /api/mcp/connections/{connectionId}/revoke',
+    ]) {
+      expect(target(RouteKey), RouteKey).toBe(notesTarget);
+    }
   });
 
   it('every M7 sharing route exists behind the JWT authorizer, on the notes API Lambda', () => {

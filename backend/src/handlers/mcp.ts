@@ -82,7 +82,7 @@ async function mcp(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResult
       error: { code: -32600, message: 'Batch requests are not supported' },
     });
   }
-  const server = createMcpServer(auth.sub);
+  const server = createMcpServer(auth.sub, auth.originJti);
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
