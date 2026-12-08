@@ -5,6 +5,7 @@
  */
 import type {
   ConflictRes,
+  DeleteAccountRes,
   HistoryEntry,
   Me,
   Note,
@@ -36,6 +37,7 @@ type Vault = {
 const me = { id: 'u-dev', email: 'dev@example.test', name: 'Dev User' };
 const vaults = new Map<string, Vault>();
 const sharing = createMockSharing(me);
+let accountDeleted = false;
 let counter = 0;
 const newId = (p: string) => `${p}${(++counter).toString(36)}${Date.now().toString(36).slice(-3)}`;
 const now = () => new Date().toISOString();
@@ -118,6 +120,17 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
   const seg = url.pathname.split('/').slice(2).map(decodeURIComponent); // drop '', 'api'
 
+  // After DELETE /api/me every route answers like the real API until the tokens expire.
+  if (accountDeleted) return err(401, 'account_deleted');
+  if (seg[0] === 'me' && method === 'DELETE') {
+    const confirm = typeof body.confirm === 'string' ? body.confirm.trim().toLowerCase() : '';
+    if (confirm !== me.email.toLowerCase()) return err(400, 'confirm_mismatch');
+    // Owned vaults are deleted for everyone; the mock user's other vaults are just left.
+    const deletedVaults = [...vaults.values()].filter((v) => v.role === 'owner').map((v) => v.id);
+    vaults.clear();
+    accountDeleted = true;
+    return json(200, { deletedVaults } satisfies DeleteAccountRes);
+  }
   if (seg[0] === 'me' && method === 'GET') {
     const out: Me = {
       user: me,
