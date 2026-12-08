@@ -1,8 +1,10 @@
-import type { SQSEvent } from 'aws-lambda';
+import { SendMessageCommand } from '@aws-sdk/client-sqs';
+import type { Context, SQSEvent } from 'aws-lambda';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { call, mkNote, type World, world } from './harness';
+import { call, mkNote, sqsMock, type World, world } from './harness';
 
 const { handler: indexer } = await import('../src/handlers/indexer');
+const { relinkLimits } = await import('../src/search/relink');
 
 let w: World;
 let consumed = 0;
@@ -204,6 +206,91 @@ describe('indexer relink', () => {
     w.table.put({ ...w.table.get('VAULT#v1', 'META'), deleting: 'x' });
     await drain();
     expect(w.table.get('VAULT#v1', `NOTE#${s.id}`)?.version).toBe(1);
+  });
+
+  it('stops with time to spare and continues in a new message with the remaining sources', async () => {
+    const n = await mkNote('Foo.md');
+    const srcs = [];
+    for (let i = 0; i < 9; i++) srcs.push(await mkNote(`s${i}.md`, `[[Foo]] ${i}`));
+    await drain();
+    await rename(n.id, 1, 'Bar.md');
+    const msg = w.sent().at(-1);
+    expect(msg?.type).toBe('relink');
+    const sentBefore = w.sent().length;
+
+    // Plenty of time for the first few source saves, then under the reserve.
+    let calls = 0;
+    const ctx = {
+      getRemainingTimeInMillis: () => (++calls <= 2 ? 60_000 : relinkLimits.reserveMs - 1),
+    } as unknown as Context;
+    const res = await indexer(
+      { Records: [{ messageId: 'r1', body: JSON.stringify(msg) }] } as SQSEvent,
+      ctx,
+    );
+    expect(res.batchItemFailures).toEqual([]);
+
+    const saved = (await Promise.all(srcs.map((s) => bodyOf(s.id)))).filter((b) => b.version === 2);
+    expect(saved.length).toBeGreaterThan(0);
+    expect(saved.length).toBeLessThan(srcs.length);
+    expect(saved.length).toBeLessThanOrEqual(2 * relinkLimits.concurrency);
+
+    const cont = w
+      .sent()
+      .slice(sentBefore)
+      .filter((m) => m.type === 'relink');
+    expect(cont).toHaveLength(1);
+    expect(cont[0]).toMatchObject({
+      type: 'relink',
+      vaultId: 'v1',
+      noteId: n.id,
+      fromPath: 'Foo.md',
+      toPath: 'Bar.md',
+      userId: 'u2',
+      hop: 1,
+    });
+    const rest = [...((cont[0]?.sources ?? []) as string[])].sort();
+    const unsaved = (await Promise.all(srcs.map((s) => bodyOf(s.id))))
+      .filter((b) => b.version === 1)
+      .map((b) => b.id)
+      .sort();
+    expect(rest).toEqual(unsaved);
+    // FIFO dedup: the continuation is not swallowed as a duplicate of the original message.
+    const dedup = sqsMock
+      .commandCalls(SendMessageCommand)
+      .map((c) => c.args[0].input)
+      .filter((i) => String(i.MessageBody).includes('"relink"'))
+      .map((i) => i.MessageDeduplicationId);
+    expect(new Set(dedup).size).toBe(dedup.length);
+
+    // The continuation finishes the job.
+    consumed = w.sent().length - 1;
+    await drain();
+    for (const s of srcs) expect((await bodyOf(s.id)).body).toMatch(/^\[\[Bar\]\] \d$/);
+  });
+
+  it('a relink failure fails only the relinks of that vault, not its co-batched index messages', async () => {
+    const n = await mkNote('Foo.md');
+    await mkNote('s.md', '[[Foo]]');
+    const other = await mkNote('o.md', 'indexed');
+    await drain();
+    await rename(n.id, 1, 'Bar.md');
+    const relinkMsg = w.sent().at(-1);
+    w.table.failWhen = (cmd, input) =>
+      cmd === 'Query' && input.IndexName === 'GSI1' ? new Error('throttled') : undefined;
+    const later = { ...relinkMsg, fromPath: 'Bar.md', toPath: 'Baz.md' };
+    const res = await indexer({
+      Records: [
+        { messageId: 'r1', body: JSON.stringify(relinkMsg) },
+        {
+          messageId: 'i1',
+          body: JSON.stringify({ vaultId: 'v1', noteId: other.id, op: 'upsert' }),
+        },
+        { messageId: 'r2', body: JSON.stringify(later) },
+      ],
+    } as SQSEvent);
+    // r2 must not overtake r1 (FIFO order of relinks); the index update is independent.
+    expect(res.batchItemFailures.map((f) => f.itemIdentifier).sort()).toEqual(['r1', 'r2']);
+    expect(w.bucket.keys()).toContain('vaults/v1/search/index.json');
   });
 
   it('malformed relink messages are dropped', async () => {

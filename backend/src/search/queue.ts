@@ -16,6 +16,9 @@ export type IndexMessage =
  * M9: a note moved from `fromPath` to `toPath`; rewrite the [[links]] pointing at it
  * (search/relink.ts), saving as `userId`. Same queue and group, so a vault's relinks and
  * index updates run one batch at a time, in order.
+ *
+ * A relink that runs low on time continues in a new message (`hop` >= 1) carrying the source
+ * note ids it has not rewritten yet (`sources`); without `sources` they are looked up.
  */
 export type RelinkMessage = {
   type: 'relink';
@@ -24,6 +27,8 @@ export type RelinkMessage = {
   fromPath: string;
   toPath: string;
   userId: string;
+  sources?: string[];
+  hop?: number;
 };
 export type QueueMessage = IndexMessage | RelinkMessage;
 
@@ -66,6 +71,22 @@ export async function enqueueIndex(
   }
 }
 
+/**
+ * Queue the rest of a relink (`sources` not done yet) as continuation `hop`. Throws when the
+ * message cannot be sent, so the relink being processed is retried instead of losing them.
+ * The dedup id names the hop and the remaining sources, so it never matches the original
+ * relink's or an earlier hop's, while a retried run that sends the same rest is deduplicated.
+ */
+export async function enqueueRelinkContinuation(
+  m: RelinkMessage,
+  sources: string[],
+  hop: number,
+): Promise<void> {
+  const { sources: _s, hop: _h, ...base } = m;
+  const tag = `${sources.length}-${sources[0] ?? ''}-${sources.at(-1) ?? ''}`;
+  await send({ ...base, sources, hop }, `relink-${m.noteId}-h${hop}-${tag}`.slice(0, 128));
+}
+
 /** Ask for a full rebuild of a vault's index; at most one per vault per minute gets through. */
 export async function enqueueRebuild(vaultId: string): Promise<void> {
   try {
@@ -98,9 +119,9 @@ export function parseIndexMessage(raw: string): QueueMessage | undefined {
     const m = JSON.parse(raw) as Record<string, unknown>;
     if (typeof m?.vaultId !== 'string' || !m.vaultId) return undefined;
     if (m.type === 'relink') {
-      const { vaultId, noteId, fromPath, toPath, userId } = m;
+      const { vaultId, noteId, fromPath, toPath, userId, sources, hop } = m;
       if (![noteId, fromPath, toPath, userId].every(nonEmpty)) return undefined;
-      return {
+      const msg: RelinkMessage = {
         type: 'relink',
         vaultId,
         noteId: noteId as string,
@@ -108,6 +129,15 @@ export function parseIndexMessage(raw: string): QueueMessage | undefined {
         toPath: toPath as string,
         userId: userId as string,
       };
+      if (sources !== undefined) {
+        if (!Array.isArray(sources) || !sources.every(nonEmpty)) return undefined;
+        msg.sources = sources;
+      }
+      if (hop !== undefined) {
+        if (typeof hop !== 'number' || !Number.isSafeInteger(hop) || hop < 0) return undefined;
+        msg.hop = hop;
+      }
+      return msg;
     }
     if (m.op === 'rebuild') return { vaultId: m.vaultId, op: 'rebuild' };
     if ((m.op === 'upsert' || m.op === 'delete') && typeof m.noteId === 'string' && m.noteId) {
