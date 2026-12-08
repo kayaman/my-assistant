@@ -119,7 +119,8 @@ void main() {
       await auth.restore();
       expect(auth.current, isA<SignedIn>());
       expect(await auth.refresh(), isFalse);
-      expect(auth.current, isA<SignedOut>());
+      // Involuntary: the offline copy (unsent edits) must survive it.
+      expect(auth.current, isA<SignedOut>().having((s) => s.reason, 'reason', SignOutReason.expired));
       expect(store.tokens, isNull);
       expect(await auth.accessToken(), isNull);
     });
@@ -185,7 +186,19 @@ void main() {
       await auth.restore();
       now = now.add(const Duration(minutes: 59, seconds: 30));
       expect(await auth.accessToken(), isNull);
-      expect(auth.current, isA<SignedOut>());
+      expect(auth.current, isA<SignedOut>().having((s) => s.reason, 'reason', SignOutReason.expired));
+      expect(store.tokens, isNull);
+    });
+
+    test('restore with a rejected refresh token ends the session as expired', () async {
+      final auth = FakeAuth(
+        client: tokenEndpoint((_) => http.Response('{"error":"invalid_grant"}', 400)),
+        store: store,
+        now: () => now,
+      );
+      store.tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now);
+      await auth.restore();
+      expect(auth.current, isA<SignedOut>().having((s) => s.reason, 'reason', SignOutReason.expired));
       expect(store.tokens, isNull);
     });
 
@@ -233,7 +246,7 @@ void main() {
       store.tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
       await auth.restore();
       await auth.signOut();
-      expect(auth.current, isA<SignedOut>());
+      expect(auth.current, isA<SignedOut>().having((s) => s.reason, 'reason', SignOutReason.user));
       expect(store.tokens, isNull);
       expect(await auth.accessToken(), isNull);
     });

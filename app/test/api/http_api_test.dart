@@ -153,14 +153,15 @@ void main() {
       verify(() => auth.refresh()).called(1);
     });
 
-    test('401 twice -> UnauthorizedException, refresh only once, signs out', () async {
+    test('401 twice -> UnauthorizedException, refresh only once, signs out as expired', () async {
       when(() => auth.refresh()).thenAnswer((_) async => true);
-      when(() => auth.signOut()).thenAnswer((_) async {});
+      when(() => auth.signOut(reason: SignOutReason.expired)).thenAnswer((_) async {});
       final a = api((r) async => http.Response('', 401));
       await expectLater(a.tree('v1'), throwsA(isA<UnauthorizedException>()));
       expect(requests, hasLength(2));
       verify(() => auth.refresh()).called(1);
-      verify(() => auth.signOut()).called(1);
+      // Involuntary: the offline copy (unsent edits) must survive it.
+      verify(() => auth.signOut(reason: SignOutReason.expired)).called(1);
     });
 
     test('401 and refresh fails -> UnauthorizedException without retry', () async {
@@ -287,14 +288,14 @@ void main() {
 
     test('other 401 bodies still refresh and retry', () async {
       when(() => auth.refresh()).thenAnswer((_) async => true);
-      when(() => auth.signOut()).thenAnswer((_) async {});
+      when(() => auth.signOut(reason: SignOutReason.expired)).thenAnswer((_) async {});
       final a = api((r) async => json({'error': 'unauthorized'}, 401));
       final e = await a.tree('v1').then<Object?>((_) => null, onError: (Object e) => e);
       expect(e, isA<UnauthorizedException>());
       expect(e, isNot(isA<AccountDeletedException>()));
       expect(requests, hasLength(2));
       verify(() => auth.refresh()).called(1);
-      verify(() => auth.signOut()).called(1);
+      verify(() => auth.signOut(reason: SignOutReason.expired)).called(1);
     });
 
     test('with the real OAuth service: account_deleted clears tokens and emits SignedOut(accountDeleted)', () async {

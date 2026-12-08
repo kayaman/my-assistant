@@ -45,12 +45,33 @@ sealed class AuthState {
   const AuthState();
 }
 
+/// Why a session ended. Only the user's own choice (and a deleted account) drops what the
+/// device keeps for the account: an expired session keeps its unsent offline edits, which
+/// go out once the same user signs in again.
+enum SignOutReason {
+  /// The user signed out (account menu, the sign-out button), or nobody is signed in yet.
+  user,
+
+  /// The session ended without the user asking: the refresh token was rejected (e.g. after
+  /// a long time offline) or a fresh token was still refused.
+  expired,
+
+  /// The account was deleted (in-app or elsewhere).
+  accountDeleted,
+}
+
 class SignedOut extends AuthState {
-  const SignedOut({this.accountDeleted = false});
+  const SignedOut({bool accountDeleted = false, SignOutReason reason = SignOutReason.user})
+      : reason = accountDeleted ? SignOutReason.accountDeleted : reason;
+
+  final SignOutReason reason;
 
   /// Signed out because the account was deleted (in-app or elsewhere); the sign-in screen
   /// says so. Cleared by the next sign-in.
-  final bool accountDeleted;
+  bool get accountDeleted => reason == SignOutReason.accountDeleted;
+
+  /// The user chose to leave (or the account is gone): local copies and unsent edits go.
+  bool get dropsLocalData => reason != SignOutReason.expired;
 }
 
 class SignedIn extends AuthState {
@@ -73,8 +94,9 @@ abstract interface class AuthService {
 
   /// Local sign-out: clears the tokens and emits [SignedOut]. With [accountDeleted] the
   /// state carries [SignedOut.accountDeleted] (also when already signed out without it), so
-  /// the sign-in screen can explain why.
-  Future<void> signOut({bool accountDeleted = false});
+  /// the sign-in screen can explain why. [reason] says why the session ended (see
+  /// [SignOutReason]); [accountDeleted] is the same as [SignOutReason.accountDeleted].
+  Future<void> signOut({bool accountDeleted = false, SignOutReason reason = SignOutReason.user});
 
   /// A valid access token, refreshed when within 60 s of expiry; null when signed out
   /// (including when the refresh token was just rejected). Throws, keeping the session,

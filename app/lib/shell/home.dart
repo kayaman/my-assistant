@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
 import '../api/models.dart';
+import '../auth/auth.dart';
 import '../features/share_in/incoming_share.dart';
 import '../features/share_in/save_to_notes_screen.dart';
 import '../providers.dart';
+import 'account_menu.dart';
 import 'vault_page.dart';
 import 'vault_picker.dart';
 
@@ -48,7 +50,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Widget build(BuildContext context) {
     ref.listen(meProvider, (prev, next) {
       if (next.error is UnauthorizedException && prev?.error is! UnauthorizedException) {
-        ref.read(authProvider).signOut();
+        // The API client has already ended the session; this only makes sure.
+        ref.read(authProvider).signOut(reason: SignOutReason.expired);
       }
       if (next.hasValue) _maybeOpenShare();
     });
@@ -93,7 +96,7 @@ class _LoadError extends ConsumerWidget {
                 spacing: 12,
                 children: [
                   FilledButton(onPressed: () => ref.invalidate(meProvider), child: const Text('Retry')),
-                  OutlinedButton(onPressed: () => ref.read(authProvider).signOut(), child: const Text('Sign out')),
+                  OutlinedButton(onPressed: () => signOutConfirmed(context, ref), child: const Text('Sign out')),
                 ],
               ),
             ],
