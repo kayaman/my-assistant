@@ -65,6 +65,9 @@ final syncStatusProvider = StreamProvider.autoDispose.family<SyncStatus, String>
   yield* sync.statuses;
 });
 
+/// Shown on actions that need the server while offline.
+const onlineOnlyHint = 'available when online';
+
 extension SyncLive on WidgetRef {
   /// False while the vault's sync engine can't reach the server.
   bool isOnline(String vaultId) => watch(syncStatusProvider(vaultId)).value?.online ?? true;

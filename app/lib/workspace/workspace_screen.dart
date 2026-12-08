@@ -960,9 +960,6 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   }
 }
 
-/// Shown on actions that need the server while offline.
-const onlineOnlyHint = 'available when online';
-
 /// App bar status of the vault's sync (M10): nothing while online with nothing waiting.
 class SyncStatusChip extends StatelessWidget {
   const SyncStatusChip({super.key, required this.status});
