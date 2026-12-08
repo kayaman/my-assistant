@@ -15,9 +15,18 @@ export type OutboxEntry =
   | { kind: 'save'; noteId: string; baseVersion: number; body: string }
   | { kind: 'create'; tempId: string; path: string; body: string };
 
-export type OutboxItem = { seq: number; vaultId: string; entry: OutboxEntry };
+/** The server refused an entry for good (403, 400, 413…): it is kept, but never resent. */
+export type Failure = { status: number; code: string; message: string };
 
-type OutboxRecord = { seq?: number; userId: string; vaultId: string; entry: OutboxEntry };
+export type OutboxItem = { seq: number; vaultId: string; entry: OutboxEntry; failed?: Failure };
+
+type OutboxRecord = {
+  seq?: number;
+  userId: string;
+  vaultId: string;
+  entry: OutboxEntry;
+  failed?: Failure;
+};
 
 interface OfflineDB extends DBSchema {
   /** /api/me per account (OIDC subject, or 'mock'), for starting the app offline. */
@@ -77,6 +86,7 @@ const toItem = (r: OutboxRecord): OutboxItem => ({
   seq: r.seq ?? 0,
   vaultId: r.vaultId,
   entry: r.entry,
+  ...(r.failed ? { failed: r.failed } : {}),
 });
 
 export type LocalStore = ReturnType<typeof openLocalStore>;
@@ -157,8 +167,9 @@ export function openLocalStore(userId: string) {
       return all.filter((r) => vaultId === undefined || r.vaultId === vaultId).map(toItem);
     },
     /**
-     * Queue the note's text; folds into a pending save or create for the same note. `aliases`
-     * are other ids of the same note (the temp id of a create being acknowledged).
+     * Queue the note's text; folds into a pending save or create for the same note, never
+     * into a failed one (new text gets an entry of its own). `aliases` are other ids of the
+     * same note (the temp id of a create being acknowledged).
      */
     async queueSave(
       vaultId: string,
@@ -174,6 +185,7 @@ export function openLocalStore(userId: string) {
       const same = all.find(
         (r) =>
           r.vaultId === vaultId &&
+          !r.failed &&
           ((r.entry.kind === 'save' && ids.includes(r.entry.noteId)) ||
             (r.entry.kind === 'create' && ids.includes(r.entry.tempId))),
       );
@@ -194,6 +206,14 @@ export function openLocalStore(userId: string) {
       const tx = d.transaction('outbox', 'readwrite');
       const r = await tx.store.get(seq);
       if (r && r.userId === userId) await tx.store.put({ ...r, entry });
+      await tx.done;
+    },
+    /** The server refused the entry for good: keep it (its text), marked, unsent. */
+    async markFailed(seq: number, failed: Failure): Promise<void> {
+      const d = await db();
+      const tx = d.transaction('outbox', 'readwrite');
+      const r = await tx.store.get(seq);
+      if (r && r.userId === userId) await tx.store.put({ ...r, failed });
       await tx.done;
     },
     async removeEntry(seq: number): Promise<void> {

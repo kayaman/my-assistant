@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ForbiddenError } from '../src/api';
 import type { Draft } from '../src/drafts';
 import { type LocalStore, openLocalStore } from '../src/offline/store';
 import { type NoteEvent, SyncEngine, type SyncStatus } from '../src/offline/sync';
@@ -531,5 +532,86 @@ describe('sync engine: when it polls', () => {
     win.dispatchEvent(new Event('offline'));
     expect(t.engine.status.online).toBe(false);
     t.engine.dispose();
+  });
+});
+
+describe('sync engine: writes the server refuses for good', () => {
+  async function refusedSave() {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.save('v', a.id, 1, 'mine');
+    t.net.online = true;
+    const realSave = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async () => {
+      throw new ForbiddenError(403, 'forbidden');
+    };
+    await t.engine.sync();
+    return { ...t, a, realSave };
+  }
+
+  it('marks the entry failed, in the store, and stops sending it', async () => {
+    const t = await refusedSave();
+    const [item] = await t.store.outbox();
+    expect(item?.failed).toEqual({ status: 403, code: 'forbidden', message: '403 forbidden' });
+    expect(t.engine.status).toMatchObject({ pending: 0, failed: 1 });
+    expect(t.events).toContainEqual(
+      expect.objectContaining({ kind: 'failed', noteId: t.a.id, status: 403 }),
+    );
+    t.server.calls = [];
+    await t.engine.sync();
+    expect(t.server.ops()).not.toContain('save');
+    // A fresh engine (a reload) still knows it failed.
+    const again = new SyncEngine({ api: t.server, store: t.store, isOnline: () => true });
+    await again.sync();
+    expect(t.server.ops()).not.toContain('save');
+    expect(again.status).toMatchObject({ pending: 0, failed: 1 });
+    again.dispose();
+  });
+
+  it('keeps later edits out of the failed entry, in an entry of their own', async () => {
+    const t = await refusedSave();
+    t.server.saveNote = t.realSave;
+    expect(await t.engine.save('v', t.a.id, 1, 'mine, edited')).toEqual({ kind: 'queued' });
+    await t.engine.sync();
+    expect(t.server.notes.get(t.a.id)?.body).toBe('mine, edited');
+    const left = await t.store.outbox();
+    expect(left.map((i) => [i.entry.kind === 'save' && i.entry.body, !!i.failed])).toEqual([
+      ['mine', true],
+    ]);
+  });
+
+  it('lists a note’s failed entries; discarding one restores the server copy', async () => {
+    const t = await refusedSave();
+    const failed = await t.engine.failedFor('v', t.a.id);
+    expect(failed).toEqual([
+      expect.objectContaining({ body: 'mine', failed: expect.objectContaining({ status: 403 }) }),
+    ]);
+    expect((await t.engine.readNote('v', t.a.id))?.note.body).toBe('mine');
+    const note = await t.engine.discardFailed('v', failed[0]?.seq ?? -1);
+    expect(note).toMatchObject({ body: 'alpha', version: 1 });
+    expect(await t.store.outbox()).toEqual([]);
+    expect(await t.engine.readNote('v', t.a.id)).toMatchObject({
+      pending: false,
+      note: { body: 'alpha' },
+    });
+    expect(t.engine.status).toMatchObject({ pending: 0, failed: 0 });
+  });
+
+  it('discarding a refused create removes the note made offline', async () => {
+    const t = setup();
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.create('v', 'New.md', 'x');
+    t.net.online = true;
+    t.server.createNote = async () => {
+      throw new ForbiddenError(403, 'forbidden');
+    };
+    await t.engine.sync();
+    const [f] = await t.engine.failedFor('v', 'tmp-1');
+    expect(await t.engine.discardFailed('v', f?.seq ?? -1)).toBeUndefined();
+    expect(await t.store.getNote('v', 'tmp-1')).toBeUndefined();
+    expect((await t.engine.readTree('v'))?.notes ?? []).toEqual([]);
   });
 });

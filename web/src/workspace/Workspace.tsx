@@ -434,8 +434,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         const cur = routeRef.current;
         if (e.kind === 'created' && cur.vaultId === e.vaultId && cur.noteId === e.tempId) {
           navigate({ vaultId: e.vaultId, noteId: e.note.id }, { replace: true });
-        } else if (e.kind === 'failed') {
-          setToast(`Some offline changes couldn’t be synced. ${e.message}`);
+        } else if (e.kind === 'failed' && cur.noteId !== e.noteId) {
+          setToast('Some offline changes couldn’t sync. Open the note to copy or discard them.');
         } else if (e.kind === 'conflict' && cur.noteId !== e.noteId) {
           setToast(
             `“${e.current.title}” changed on another device. Your offline edits are kept: open it to choose.`,
@@ -611,11 +611,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         onSearch={() => setDialog({ kind: 'switcher' })}
         onRetrySave={() => void ctl.current?.flush()}
         onFolder={() => setPanes({ ...panes, left: true })}
-        onSignOut={() =>
-          syncStatus.pending > 0
-            ? setDialog({ kind: 'signOut', pending: syncStatus.pending })
-            : onSignOut()
-        }
+        onSignOut={() => {
+          // Refused writes are lost on sign-out too.
+          const unsent = syncStatus.pending + (syncStatus.failed ?? 0);
+          if (unsent > 0) setDialog({ kind: 'signOut', pending: unsent });
+          else onSignOut();
+        }}
         onSettings={() => setDialog({ kind: 'settings' })}
         onDeleteAccount={() => {
           void meQ.refetch(); // list the vaults the user owns right now, not 15 s ago

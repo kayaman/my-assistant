@@ -19,7 +19,7 @@ import { MAX_BATCH_NOTES, type Note, type NoteMeta, type Tree } from '@notes/cor
 import { type Api, ApiError, NotFoundError, PathTakenError, type WriteResult } from '../api';
 import { clearDraft, type Draft, stashDraft, takeDraft } from '../drafts';
 import { isNetworkError } from './net';
-import type { LocalStore, OutboxEntry, OutboxItem } from './store';
+import type { Failure, LocalStore, OutboxEntry, OutboxItem } from './store';
 
 export { isNetworkError } from './net';
 
@@ -34,6 +34,8 @@ export type SyncStatus = {
   syncing: boolean;
   /** Outbox entries waiting to be sent. */
   pending: number;
+  /** Outbox entries the server refused for good (kept until copied/discarded). */
+  failed?: number;
   lastSyncedAt?: number;
   /** The last error that wasn't a dropped connection. */
   error?: string;
@@ -50,8 +52,15 @@ export type NoteEvent =
   | { kind: 'created'; vaultId: string; tempId: string; note: Note }
   /** The note is gone from the server (and had nothing queued). */
   | { kind: 'gone'; vaultId: string; noteId: string }
-  /** The server refused a queued write for good; it stays queued until the next start. */
-  | { kind: 'failed'; vaultId: string; noteId: string; message: string };
+  /** The server refused a queued write for good; it is kept, marked failed, never resent. */
+  | {
+      kind: 'failed';
+      vaultId: string;
+      noteId: string;
+      seq: number;
+      status: number;
+      message: string;
+    };
 
 export type SaveResult = WriteResult | { kind: 'queued' };
 
@@ -132,8 +141,6 @@ export class SyncEngine {
   private disposed = false;
   /** `${vaultId}/${tempId}` -> real id, for editors still holding a temp id. */
   private remapped = new Map<string, string>();
-  /** Outbox entries the server refused for good (this session). */
-  private stuck = new Set<number>();
   private readonly statusListeners = new Set<Listener<SyncStatus>>();
   private readonly noteListeners = new Set<Listener<NoteEvent>>();
   private readonly treeListeners = new Set<(vaultId: string, tree: Tree) => void>();
@@ -359,7 +366,7 @@ export class SyncEngine {
   /** Send queued writes in order; stops (throws) at a dropped connection or server trouble. */
   async replay(): Promise<void> {
     while (!this.disposed) {
-      const item = (await this.deps.store.outbox()).find((i) => !this.stuck.has(i.seq));
+      const item = (await this.deps.store.outbox()).find((i) => !i.failed);
       if (!item) break;
       if (item.entry.kind === 'save') await this.replaySave(item, item.entry);
       else await this.replayCreate(item, item.entry);
@@ -384,7 +391,7 @@ export class SyncEngine {
         await store.updateEntry(seq, { kind: 'create', tempId: e.noteId, path, body: e.body });
         return;
       }
-      return this.refuse(item, e.noteId, err);
+      return await this.refuse(item, e.noteId, err);
     }
     this.reachable = true;
     if (r.kind === 'saved') {
@@ -427,7 +434,7 @@ export class SyncEngine {
     try {
       note = await this.createUnique(vaultId, e.path, e.body);
     } catch (err) {
-      return this.refuse(item, e.tempId, err);
+      return await this.refuse(item, e.tempId, err);
     }
     this.reachable = true;
     await store.markWritten(vaultId, [note.id], this.now());
@@ -445,13 +452,66 @@ export class SyncEngine {
     await this.emitTree(vaultId);
   }
 
-  /** Transient errors stop the replay; a final refusal parks the entry (text kept). */
-  private refuse(item: OutboxItem, noteId: string, err: unknown): void {
+  /** Transient errors stop the replay; a final refusal marks the entry failed (text kept). */
+  private async refuse(item: OutboxItem, noteId: string, err: unknown): Promise<void> {
     if (transient(err)) throw err;
-    this.stuck.add(item.seq);
-    const message = err instanceof Error ? err.message : String(err);
-    this.setStatus({ error: message });
-    this.emitNote({ kind: 'failed', vaultId: item.vaultId, noteId, message });
+    const failed: Failure =
+      err instanceof ApiError
+        ? { status: err.status, code: err.code, message: err.message }
+        : { status: 0, code: 'error', message: err instanceof Error ? err.message : String(err) };
+    await this.deps.store.markFailed(item.seq, failed);
+    this.emitNote({
+      kind: 'failed',
+      vaultId: item.vaultId,
+      noteId,
+      seq: item.seq,
+      status: failed.status,
+      message: failed.message,
+    });
+  }
+
+  /** A note's entries the server refused, oldest first, with the text each holds. */
+  async failedFor(
+    vaultId: string,
+    noteId: string,
+  ): Promise<{ seq: number; failed: Failure; body: string }[]> {
+    const id = this.resolve(vaultId, noteId);
+    const ids = new Set([id, noteId]);
+    return (await this.deps.store.outbox(vaultId)).flatMap((i) =>
+      i.failed && [...ids].some((x) => refersTo(i.entry, x))
+        ? [{ seq: i.seq, failed: i.failed, body: i.entry.body }]
+        : [],
+    );
+  }
+
+  /**
+   * Drops a failed entry and returns the note as it now reads (the server's copy, fetched if
+   * online, plus anything else still queued), or undefined when it only existed offline.
+   */
+  async discardFailed(vaultId: string, seq: number): Promise<Note | undefined> {
+    const { store, api } = this.deps;
+    const item = (await store.outbox(vaultId)).find((i) => i.seq === seq && i.failed);
+    if (!item) return undefined;
+    await store.removeEntry(seq);
+    const id = item.entry.kind === 'save' ? item.entry.noteId : item.entry.tempId;
+    const others = (await store.outbox(vaultId)).some((i) => refersTo(i.entry, id));
+    if (item.entry.kind === 'create' && !others) {
+      await store.deleteNotes(vaultId, [id]);
+      await this.countPending();
+      await this.emitTree(vaultId);
+      return undefined;
+    }
+    if (this.online && !id.startsWith('tmp-')) {
+      try {
+        await store.putNotes(vaultId, [await api.getNote(vaultId, id)]);
+        this.markReachable();
+      } catch (e) {
+        if (isNetworkError(e)) this.markUnreachable();
+        else if (!(e instanceof NotFoundError)) throw e;
+      }
+    }
+    await this.countPending();
+    return (await this.readNote(vaultId, id))?.note;
   }
 
   private async createUnique(vaultId: string, path: string, body: string): Promise<Note> {
@@ -602,7 +662,9 @@ export class SyncEngine {
     const { store } = this.deps;
     const id = this.resolve(vaultId, noteId);
     const note = await store.getNote(vaultId, id);
-    const entry = (await store.outbox(vaultId)).find((i) => refersTo(i.entry, id))?.entry;
+    // The latest text: an unsent entry (newer than any failed one), else a failed one.
+    const items = (await store.outbox(vaultId)).filter((i) => refersTo(i.entry, id));
+    const entry = (items.filter((i) => !i.failed).at(-1) ?? items.at(-1))?.entry;
     if (!note) return undefined;
     if (!entry) return { note, pending: false };
     if (entry.kind === 'save') {
@@ -671,8 +733,12 @@ export class SyncEngine {
 
   private async countPending(): Promise<void> {
     if (this.disposed) return;
-    const pending = (await this.deps.store.outbox()).length;
-    if (pending !== this.status.pending) this.setStatus({ pending });
+    const all = await this.deps.store.outbox();
+    const failed = all.filter((i) => i.failed).length;
+    const pending = all.length - failed;
+    if (pending !== this.status.pending || failed !== (this.status.failed ?? 0)) {
+      this.setStatus({ pending, failed });
+    }
   }
 
   private async emitTree(vaultId: string): Promise<void> {

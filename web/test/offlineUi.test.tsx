@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { OFFLINE_HINT, onlineOnly, remoteUpdate, syncLabel, treeQueryFn } from '../src/offline/ui';
 import { Header } from '../src/workspace/Header';
+import { failureText } from '../src/workspace/NotePane';
 import { QuickSwitcher } from '../src/workspace/QuickSwitcher';
 import { VaultSettingsForm } from '../src/workspace/SettingsDialog';
 import { Sidebar } from '../src/workspace/Sidebar';
@@ -39,6 +40,29 @@ describe('sync status chip', () => {
     expect(syncLabel({ online: true, syncing: true, pending: 0, lastSyncedAt: 1 }).text).toBe(
       'Synced',
     );
+  });
+
+  it('counts writes the server refused instead of saying Syncing… forever', () => {
+    expect(
+      syncLabel({ online: true, syncing: false, pending: 0, failed: 2, lastSyncedAt: 1 }),
+    ).toEqual({ text: '2 couldn’t sync', tone: 'error' });
+    expect(syncLabel({ online: true, syncing: true, pending: 0, failed: 1 }).text).toBe(
+      '1 couldn’t sync',
+    );
+    expect(syncLabel({ online: true, syncing: false, pending: 1, failed: 1 }).text).toBe(
+      'Syncing…',
+    );
+    expect(syncLabel({ online: false, syncing: false, pending: 0, failed: 1 }).text).toBe(
+      'Offline · 1 couldn’t sync',
+    );
+  });
+
+  it('explains a refused note in its bar', () => {
+    expect(failureText({ status: 403, code: 'forbidden', message: '' })).toMatch(
+      /no longer edit this vault/,
+    );
+    expect(failureText({ status: 413, code: 'too_large', message: '' })).toMatch(/too large/);
+    expect(failureText({ status: 400, code: 'invalid_path', message: '' })).toMatch(/invalid_path/);
   });
 
   it('is shown in the header, and a queued save reads as saved on this device', () => {
