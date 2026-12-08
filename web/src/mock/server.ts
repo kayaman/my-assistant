@@ -678,11 +678,13 @@ export function simulateRemoteEdit(noteId?: string): string {
   return 'no such note';
 }
 
+const browserOffline = () => globalThis.navigator?.onLine === false;
+
 export const mockFetch: Fetcher = async (path, init = {}) => {
   // M10: the in-memory API is "unreachable" while the browser is offline (devtools, airplane).
-  if (globalThis.navigator?.onLine === false) throw new TypeError('Failed to fetch');
+  if (browserOffline()) throw new TypeError('Failed to fetch');
   await new Promise((r) => setTimeout(r, 120 + Math.random() * 120));
-  if (globalThis.navigator?.onLine === false) throw new TypeError('Failed to fetch');
+  if (browserOffline()) throw new TypeError('Failed to fetch');
   return handle(path, init);
 };
 

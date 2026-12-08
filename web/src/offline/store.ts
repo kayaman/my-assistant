@@ -1,0 +1,233 @@
+/**
+ * M10 local copy of the user's vaults in IndexedDB: trees (with their ETag), note bodies and
+ * the outbox of offline writes. Every record is keyed by the signed-in user's id, so one
+ * user's notes never show up for another on a shared device. Sign-out and account deletion
+ * delete the whole database (`wipeLocalData`), like the localStorage drafts.
+ */
+import type { Me, Note, Tree } from '@notes/core';
+import { type DBSchema, deleteDB, type IDBPDatabase, openDB } from 'idb';
+
+export const DB_NAME = 'notes-offline';
+const DB_VERSION = 1;
+
+/** One offline write. Saves are coalesced per note; creates carry a temporary id. */
+export type OutboxEntry =
+  | { kind: 'save'; noteId: string; baseVersion: number; body: string }
+  | { kind: 'create'; tempId: string; path: string; body: string };
+
+export type OutboxItem = { seq: number; vaultId: string; entry: OutboxEntry };
+
+type OutboxRecord = { seq?: number; userId: string; vaultId: string; entry: OutboxEntry };
+
+interface OfflineDB extends DBSchema {
+  /** /api/me per account (OIDC subject, or 'mock'), for starting the app offline. */
+  me: { key: string; value: { account: string; me: Me } };
+  trees: {
+    key: [string, string];
+    value: { userId: string; vaultId: string; tree: Tree; etag?: string };
+  };
+  notes: {
+    key: [string, string, string];
+    value: { userId: string; vaultId: string; id: string; note: Note };
+    indexes: { byVault: [string, string] };
+  };
+  outbox: {
+    key: number;
+    value: OutboxRecord;
+    indexes: { byUser: string };
+  };
+}
+
+type DB = IDBPDatabase<OfflineDB>;
+const open = new Set<DB>();
+
+async function connect(): Promise<DB> {
+  const db = await openDB<OfflineDB>(DB_NAME, DB_VERSION, {
+    upgrade(d) {
+      d.createObjectStore('me', { keyPath: 'account' });
+      d.createObjectStore('trees', { keyPath: ['userId', 'vaultId'] });
+      d.createObjectStore('notes', { keyPath: ['userId', 'vaultId', 'id'] }).createIndex(
+        'byVault',
+        ['userId', 'vaultId'],
+      );
+      d.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true }).createIndex(
+        'byUser',
+        'userId',
+      );
+    },
+    // Another tab (or the wipe) wants to delete or upgrade the database: let it.
+    blocking() {
+      db.close();
+      open.delete(db);
+    },
+  });
+  open.add(db);
+  return db;
+}
+
+const toItem = (r: OutboxRecord): OutboxItem => ({
+  seq: r.seq ?? 0,
+  vaultId: r.vaultId,
+  entry: r.entry,
+});
+
+export type LocalStore = ReturnType<typeof openLocalStore>;
+
+export function openLocalStore(userId: string) {
+  let dbp: Promise<DB> | undefined;
+  const db = () => {
+    dbp ??= connect();
+    return dbp;
+  };
+
+  return {
+    async getTree(vaultId: string): Promise<{ tree: Tree; etag?: string } | undefined> {
+      const r = await (await db()).get('trees', [userId, vaultId]);
+      if (!r) return undefined;
+      return r.etag === undefined ? { tree: r.tree } : { tree: r.tree, etag: r.etag };
+    },
+    async putTree(vaultId: string, tree: Tree, etag?: string): Promise<void> {
+      await (await db()).put('trees', { userId, vaultId, tree, ...(etag ? { etag } : {}) });
+    },
+    async getNote(vaultId: string, id: string): Promise<Note | undefined> {
+      return (await (await db()).get('notes', [userId, vaultId, id]))?.note;
+    },
+    async putNotes(vaultId: string, notes: Note[]): Promise<void> {
+      const tx = (await db()).transaction('notes', 'readwrite');
+      await Promise.all([
+        ...notes.map((note) => tx.store.put({ userId, vaultId, id: note.id, note })),
+        tx.done,
+      ]);
+    },
+    async deleteNotes(vaultId: string, ids: string[]): Promise<void> {
+      const tx = (await db()).transaction('notes', 'readwrite');
+      await Promise.all([...ids.map((id) => tx.store.delete([userId, vaultId, id])), tx.done]);
+    },
+    /** id -> version of every note held for the vault. */
+    async noteVersions(vaultId: string): Promise<Map<string, number>> {
+      const all = await (await db()).getAllFromIndex('notes', 'byVault', [userId, vaultId]);
+      return new Map(all.map((r) => [r.id, r.note.version]));
+    },
+
+    /** Pending writes, oldest first; all vaults unless `vaultId` is given. */
+    async outbox(vaultId?: string): Promise<OutboxItem[]> {
+      const all = await (await db()).getAllFromIndex('outbox', 'byUser', userId);
+      return all.filter((r) => vaultId === undefined || r.vaultId === vaultId).map(toItem);
+    },
+    /** Queue the note's text; folds into a pending save or create for the same note. */
+    async queueSave(vaultId: string, noteId: string, baseVersion: number, body: string) {
+      const d = await db();
+      const tx = d.transaction('outbox', 'readwrite');
+      const all = await tx.store.index('byUser').getAll(userId);
+      const same = all.find(
+        (r) =>
+          r.vaultId === vaultId &&
+          ((r.entry.kind === 'save' && r.entry.noteId === noteId) ||
+            (r.entry.kind === 'create' && r.entry.tempId === noteId)),
+      );
+      if (same) await tx.store.put({ ...same, entry: { ...same.entry, body } });
+      else
+        await tx.store.add({ userId, vaultId, entry: { kind: 'save', noteId, baseVersion, body } });
+      await tx.done;
+    },
+    async queueCreate(vaultId: string, tempId: string, path: string, body: string) {
+      await (await db()).add('outbox', {
+        userId,
+        vaultId,
+        entry: { kind: 'create', tempId, path, body },
+      });
+    },
+    async updateEntry(seq: number, entry: OutboxEntry): Promise<void> {
+      const d = await db();
+      const tx = d.transaction('outbox', 'readwrite');
+      const r = await tx.store.get(seq);
+      if (r && r.userId === userId) await tx.store.put({ ...r, entry });
+      await tx.done;
+    },
+    async removeEntry(seq: number): Promise<void> {
+      const d = await db();
+      const tx = d.transaction('outbox', 'readwrite');
+      const r = await tx.store.get(seq);
+      if (r && r.userId === userId) await tx.store.delete(seq);
+      await tx.done;
+    },
+    /**
+     * A queued save reached the server as `sentBody`, now at `version`. Text queued since
+     * stays, rebased on the new version; otherwise the entry goes.
+     */
+    async ackSave(seq: number, sentBody: string, version: number): Promise<void> {
+      const d = await db();
+      const tx = d.transaction('outbox', 'readwrite');
+      const r = await tx.store.get(seq);
+      if (r && r.userId === userId && r.entry.kind === 'save') {
+        if (r.entry.body === sentBody) await tx.store.delete(seq);
+        else await tx.store.put({ ...r, entry: { ...r.entry, baseVersion: version } });
+      }
+      await tx.done;
+    },
+    /**
+     * A queued create reached the server as `sentBody` and became `note`: the temp note is
+     * replaced by the real one, and text typed since stays queued as a save of the real id.
+     */
+    async ackCreate(seq: number, sentBody: string, note: Note): Promise<void> {
+      const d = await db();
+      const tx = d.transaction(['outbox', 'notes'], 'readwrite');
+      const out = tx.objectStore('outbox');
+      const r = await out.get(seq);
+      if (r && r.userId === userId && r.entry.kind === 'create') {
+        const { tempId, body } = r.entry;
+        if (body === sentBody) await out.delete(seq);
+        else {
+          await out.put({
+            ...r,
+            entry: { kind: 'save', noteId: note.id, baseVersion: note.version, body },
+          });
+        }
+        // Anything else still naming the temp id now names the real note.
+        for (const o of await out.index('byUser').getAll(userId)) {
+          if (o.entry.kind === 'save' && o.entry.noteId === tempId) {
+            await out.put({ ...o, entry: { ...o.entry, noteId: note.id } });
+          }
+        }
+        const notes = tx.objectStore('notes');
+        await notes.delete([userId, r.vaultId, tempId]);
+        await notes.put({ userId, vaultId: r.vaultId, id: note.id, note });
+      }
+      await tx.done;
+    },
+    close(): void {
+      void dbp?.then((d) => {
+        d.close();
+        open.delete(d);
+      });
+      dbp = undefined;
+    },
+  };
+}
+
+export async function loadCachedMe(account: string): Promise<Me | undefined> {
+  const d = await connect();
+  try {
+    return (await d.get('me', account))?.me;
+  } finally {
+    d.close();
+    open.delete(d);
+  }
+}
+
+export async function saveCachedMe(account: string, me: Me): Promise<void> {
+  const d = await connect();
+  try {
+    await d.put('me', { account, me });
+  } finally {
+    d.close();
+    open.delete(d);
+  }
+}
+
+/** Deletes every user's local copy and outbox on this device (sign-out, account deletion). */
+export async function wipeLocalData(): Promise<void> {
+  for (const d of open) d.close();
+  open.clear();
+  await deleteDB(DB_NAME);
+}
