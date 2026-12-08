@@ -130,11 +130,33 @@ export function fakeTable(ddb: AwsClientStub<DynamoDBDocumentClient>): FakeTable
       return { Responses: { [table]: found } };
     });
 
-  ddb.on(PutCommand as never).callsFake((input: { Item: Item; ConditionExpression?: string }) => {
-    guard('Put', input);
-    t.put(input.Item);
-    return {};
-  });
+  ddb
+    .on(PutCommand as never)
+    .callsFake(
+      (input: {
+        Item: Item;
+        ConditionExpression?: string;
+        ExpressionAttributeNames?: Names;
+        ExpressionAttributeValues?: Values;
+      }) => {
+        guard('Put', input);
+        const cur = t.items.get(id(input.Item as { PK: unknown; SK: unknown }));
+        if (
+          !evalCondition(
+            input.ConditionExpression,
+            cur,
+            input.ExpressionAttributeNames,
+            input.ExpressionAttributeValues,
+          )
+        ) {
+          throw Object.assign(new Error('conditional'), {
+            name: 'ConditionalCheckFailedException',
+          });
+        }
+        t.put(input.Item);
+        return {};
+      },
+    );
 
   ddb
     .on(DeleteCommand as never)
