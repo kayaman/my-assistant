@@ -38,12 +38,16 @@ CLIENT_ID="$(output UserPoolClientId)"
 AUTH_DOMAIN="$(output AuthDomainName)"
 BUCKET="$(output WebBucketName)"
 DIST_ID="$(output DistributionId)"
+MCP_URL="$(output McpUrl)"
+MCP_CLIENT_ID="$(output McpClientId)"
 
 echo "==> Building web (bucket=${BUCKET}, distribution=${DIST_ID})"
 rm -rf "$ROOT/web/dist"
 VITE_POOL_ID="$POOL_ID" \
   VITE_CLIENT_ID="$CLIENT_ID" \
   VITE_AUTH_DOMAIN="$AUTH_DOMAIN" \
+  VITE_MCP_URL="$MCP_URL" \
+  VITE_MCP_CLIENT_ID="$MCP_CLIENT_ID" \
   pnpm --filter web build
 
 DIST="$ROOT/web/dist"
