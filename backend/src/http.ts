@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 
 export function json(
@@ -10,6 +11,46 @@ export function json(
     headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers },
     body: JSON.stringify(body),
   };
+}
+
+/**
+ * 200 JSON with a strong ETag (sha256 of the exact body sent, 32 hex chars, quoted), or 304
+ * with no body (same ETag and cache-control) when the request's If-None-Match matches it.
+ */
+export function jsonWithEtag(
+  event: APIGatewayProxyEventV2WithJWTAuthorizer,
+  body: unknown,
+): APIGatewayProxyResultV2 {
+  const text = JSON.stringify(body);
+  const etag = `"${createHash('sha256').update(text).digest('hex').slice(0, 32)}"`;
+  if (noneMatchHits(header(event, 'if-none-match'), etag)) {
+    return { statusCode: 304, headers: { 'cache-control': 'no-store', etag } };
+  }
+  return {
+    statusCode: 200,
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store', etag },
+    body: text,
+  };
+}
+
+/**
+ * If-None-Match against `etag` (quoted): '*' or any listed entity tag with the same opaque tag
+ * (weak comparison, so a W/ prefix is ignored, as RFC 9110 requires for If-None-Match).
+ */
+export function noneMatchHits(raw: string | undefined, etag: string): boolean {
+  if (raw === undefined) return false;
+  if (raw.trim() === '*') return true;
+  for (const m of raw.matchAll(/(?:W\/)?("[^"]*")/g)) if (m[1] === etag) return true;
+  return false;
+}
+
+/** A request header by case-insensitive name. */
+export function header(
+  event: APIGatewayProxyEventV2WithJWTAuthorizer,
+  name: string,
+): string | undefined {
+  const h = event.headers ?? {};
+  return h[name] ?? Object.entries(h).find(([k]) => k.toLowerCase() === name)?.[1];
 }
 
 export function empty(status: number): APIGatewayProxyResultV2 {
@@ -83,8 +124,7 @@ export function ifMatch(event: APIGatewayProxyEventV2WithJWTAuthorizer): number 
 export function optionalIfMatch(
   event: APIGatewayProxyEventV2WithJWTAuthorizer,
 ): number | undefined {
-  const h = event.headers ?? {};
-  const raw = h['if-match'] ?? Object.entries(h).find(([k]) => k.toLowerCase() === 'if-match')?.[1];
+  const raw = header(event, 'if-match');
   if (raw === undefined || raw.trim() === '') return undefined;
   const m = /^(?:W\/)?"?(\d{1,15})"?$/.exec(raw.trim());
   if (!m) throw new HttpError(400, 'invalid_if_match');

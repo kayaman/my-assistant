@@ -174,6 +174,8 @@ describe('NotesStack', () => {
       'POST /api/vaults/{vaultId}/import',
       'POST /api/vaults/{vaultId}/import/{jobId}/start',
       'GET /api/vaults/{vaultId}/jobs/{jobId}',
+      // M10: offline sync
+      'POST /api/vaults/{vaultId}/notes-batch',
     ];
     for (const RouteKey of routeKeys) {
       t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey, AuthorizationType: 'JWT' });

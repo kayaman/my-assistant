@@ -1,6 +1,14 @@
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
-import { type HistoryEntry, MAX_NOTE_BYTES, type Note, type NoteMeta } from '@notes/core';
+import {
+  BATCH_RESPONSE_BYTES,
+  type HistoryEntry,
+  MAX_BATCH_NOTES,
+  MAX_NOTE_BYTES,
+  type Note,
+  type NoteMeta,
+  type NotesBatchRes,
+} from '@notes/core';
 import { batchGet, queryAll } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
 import { vaultLive } from '../db/guards';
@@ -240,6 +248,64 @@ export async function getNoteItem(v: string, id: string): Promise<NoteItem> {
 
 export async function readNote(v: string, item: NoteItem): Promise<Note> {
   return { ...toMeta(item), body: await getBody(noteObjectKey(v, item.id), item.s3VersionId) };
+}
+
+/** Body reads in flight at once for notes-batch. */
+const BATCH_READ_PARALLEL = 8;
+/** Ids longer than this cannot be note ids (UUIDs); they are reported missing unread. */
+const MAX_ID_LENGTH = 128;
+
+/** NotesBatchReq.ids: an array of 1..MAX_BATCH_NOTES strings after dedupe; else 400. */
+export function parseBatchIds(raw: unknown): string[] {
+  if (!Array.isArray(raw) || !raw.every((x) => typeof x === 'string')) {
+    throw new HttpError(400, 'invalid_body');
+  }
+  const ids = [...new Set(raw as string[])];
+  if (ids.length < 1 || ids.length > MAX_BATCH_NOTES) throw new HttpError(400, 'invalid_body');
+  return ids;
+}
+
+/**
+ * M10 notes-batch: current notes of vault `v` in request order (meta + body at the pinned
+ * s3VersionId, like GET note). Ids without a Note item here (unknown, trashed, another vault's)
+ * go to `missing`. Bodies are read BATCH_READ_PARALLEL at a time; once the next note would push
+ * the response past BATCH_RESPONSE_BYTES, it and every later existing id go to `deferred`. The
+ * first existing note is always returned, whatever its size.
+ */
+export async function notesBatch(v: string, ids: string[]): Promise<NotesBatchRes> {
+  const wanted = ids.filter((id) => id.length > 0 && id.length <= MAX_ID_LENGTH);
+  const items = wanted.length
+    ? await batchGet(
+        wanted.map((id) => keys.note(v, id)),
+        { consistent: true },
+      )
+    : [];
+  const byId = new Map<string, NoteItem>();
+  for (const i of items) {
+    if (typeof i.id === 'string' && i.SK === `NOTE#${i.id}`) byId.set(i.id, i as NoteItem);
+  }
+  const found = ids.filter((id) => byId.has(id));
+  const res: NotesBatchRes = {
+    notes: [],
+    missing: ids.filter((id) => !byId.has(id)),
+    deferred: [],
+  };
+  // Upper bound of the envelope: every id ends up in `missing` or `deferred`, never both.
+  let size = Buffer.byteLength(JSON.stringify({ notes: [], missing: ids, deferred: [] }));
+  for (let at = 0; at < found.length; at += BATCH_READ_PARALLEL) {
+    const window = found.slice(at, at + BATCH_READ_PARALLEL);
+    const notes = await Promise.all(window.map((id) => readNote(v, byId.get(id) as NoteItem)));
+    for (const [k, n] of notes.entries()) {
+      const bytes = Buffer.byteLength(JSON.stringify(n)) + (res.notes.length ? 1 : 0);
+      if (res.notes.length && size + bytes > BATCH_RESPONSE_BYTES) {
+        res.deferred = found.slice(at + k);
+        return res;
+      }
+      size += bytes;
+      res.notes.push(n);
+    }
+  }
+  return res;
 }
 
 export async function conflict(v: string, id: string, item?: NoteItem): Promise<HttpError> {

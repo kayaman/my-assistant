@@ -354,6 +354,8 @@ export class NotesStack extends Stack {
       [`${n}/restore`, [POST]],
       [`${n}/backlinks`, [GET]],
       [`${v}/tags`, [GET]],
+      // M10 offline sync: bulk note download (reads only; ApiFn's table/bucket grants cover it).
+      [`${v}/notes-batch`, [POST]],
       // M5 attachments
       [`${v}/files`, [GET, POST]],
       [`${v}/files/{fileId}/complete`, [POST]],
