@@ -73,6 +73,7 @@ export async function runJob(
     );
   });
   try {
+    if (budget <= 0) throw new JobError('timeout');
     const working = work(job, controller.signal);
     working.catch(() => {}); // after a timeout its rejection has nobody left to report to
     const stats = await Promise.race([working, deadline]);
