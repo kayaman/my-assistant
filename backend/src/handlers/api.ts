@@ -9,6 +9,7 @@ import type {
   PinsRes,
   PublishRes,
   TagsRes,
+  TasksRes,
   TrashRes,
   Tree,
   VaultSummary,
@@ -42,6 +43,7 @@ import {
 } from '../repo/trash';
 import { createVault, setPins, updateVault } from '../repo/vaults';
 import { parseSearchParams, searchVault } from '../search/query';
+import { listTasks, parseTaskStatus } from '../search/tasks';
 import { fileRoutes } from './files';
 
 type Event = APIGatewayProxyEventV2WithJWTAuthorizer;
@@ -174,6 +176,14 @@ export const routes: Record<string, Route> = {
     await removeMember(vault(c), c.sub, role, c.params.memberKey ?? '');
     return empty(204);
   },
+  // M9: tasks view (search/tasks.ts; built by the indexer).
+  'GET /api/vaults/{vaultId}/tasks': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const status = parseTaskStatus(c.event.queryStringParameters);
+    const res: TasksRes = { tasks: await listTasks(vault(c), status) };
+    return json(200, res);
+  },
+
   // M9: public links (repo/publish.ts; the public routes are handlers/public.ts).
   'POST /api/vaults/{vaultId}/notes/{noteId}/publish': async (c) => {
     await requireRole(vault(c), c.sub, 'editor');

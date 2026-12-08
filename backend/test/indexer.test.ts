@@ -91,6 +91,12 @@ beforeEach(() => {
   ddb.reset();
   s3.reset();
   s3.on(PutObjectCommand).resolves({ VersionId: 'iv1' });
+  // M9: every vault has an (empty) tasks index unless a test stubs that key itself.
+  s3.on(GetObjectCommand).callsFake((input: { Key: string }) =>
+    input.Key.endsWith('/tasks/index.json')
+      ? body(JSON.stringify({ schema: 1, notes: {} }))
+      : undefined,
+  );
   // Every vault is live unless a test says otherwise.
   ddb.on(GetCommand, { Key: { SK: 'META' } }).resolves({ Item: { SK: 'META', name: 'V' } });
 });
