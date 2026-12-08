@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { User } from 'oidc-client-ts';
 import { useEffect, useState } from 'react';
 import { clearDeletedNotice, endDeletedSession, onAccountDeleted, wasDeleted } from './account';
+import { clearDeletedOnDevice, deletedOnDevice, onDeletedOnOtherTab } from './accountEvents';
 import { AccountDeletedError, ApiError, api } from './api';
 import { signIn, signOut, signOutLocally, userManager } from './auth';
 import { Gate } from './Gate';
@@ -36,6 +37,8 @@ async function me(): Promise<State> {
 }
 
 async function load(mock: boolean): Promise<State> {
+  // Deleted in some tab of this browser: stay on the gate until the user clicks "Sign in".
+  if (deletedOnDevice()) return { kind: 'deleted' };
   if (mock) return me();
   const um = userManager();
   if (location.pathname === '/callback') {
@@ -61,6 +64,8 @@ export function App({ mock = false }: { mock?: boolean }) {
 
   // Registered before loading starts: GET /api/me itself can answer 401 account_deleted.
   useEffect(() => onAccountDeleted(() => setState({ kind: 'deleted' })), []);
+  // Another tab deleted the account (or got 401 account_deleted): switch at once.
+  useEffect(() => onDeletedOnOtherTab(() => setState({ kind: 'deleted' })), []);
 
   useEffect(() => {
     loadOnce(mock)
@@ -92,8 +97,10 @@ export function App({ mock = false }: { mock?: boolean }) {
       view={state.kind === 'error' ? { error: state.message } : state.kind}
       onSignIn={(provider) => {
         clearDeletedNotice(session());
-        if (mock) location.assign('/');
-        else void signIn(provider);
+        if (mock) {
+          clearDeletedOnDevice();
+          location.assign('/');
+        } else void signIn(provider);
       }}
       onSignOut={() => void signOut()}
     />

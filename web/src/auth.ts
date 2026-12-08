@@ -1,4 +1,5 @@
 import { UserManager, type UserManagerSettings, WebStorageStateStore } from 'oidc-client-ts';
+import { clearDeletedOnDevice, deletedOnDevice } from './accountEvents';
 
 export type AuthEnv = { poolId: string; clientId: string; authDomain: string };
 
@@ -61,7 +62,9 @@ function lastProvider(): IdentityProvider {
   }
 }
 
+/** An explicit sign-in by the user: the only thing that lifts the "account deleted" lock. */
 export function signIn(provider: IdentityProvider = 'Google'): Promise<void> {
+  clearDeletedOnDevice();
   try {
     globalThis.localStorage.setItem(PROVIDER_KEY, provider);
   } catch {
@@ -105,7 +108,18 @@ export function resetRedirect(store: KV): void {
   store.removeItem(REDIRECT_KEY);
 }
 
-async function redirectToSignIn(): Promise<never> {
+/** What the API answers for a deleted account; apiFetch answers it locally too. */
+function accountDeletedResponse(): Response {
+  return new Response(JSON.stringify({ error: 'account_deleted' }), {
+    status: 401,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+async function redirectToSignIn(): Promise<Response> {
+  // The account was deleted in some tab of this browser: an automatic redirect would let
+  // Google SSO silently create a fresh account. Only the user's "Sign in" click may.
+  if (deletedOnDevice()) return accountDeletedResponse();
   if (!takeRedirect(globalThis.sessionStorage)) {
     throw new Error(
       'Signed in, but the API still rejects the session (401). Sign out and try again.',
@@ -127,6 +141,8 @@ export async function isAccountDeletedResponse(res: Response): Promise<boolean> 
 }
 
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  // No stale token goes out either; the API client turns this into AccountDeletedError.
+  if (deletedOnDevice()) return accountDeletedResponse();
   const user = await userManager().getUser();
   if (!user || user.expired) return redirectToSignIn();
   const headers = new Headers(init.headers);
