@@ -112,4 +112,11 @@ void main() {
       expect(newNotePathFor('Already.md'), 'Already.md');
     });
   });
+
+  group('embedTarget', () {
+    test('drops the size/alias part', () {
+      expect(embedTarget(' pic.png | 300 '), 'pic.png');
+      expect(embedTarget('doc.pdf'), 'doc.pdf');
+    });
+  });
 }

@@ -84,3 +84,6 @@ NoteMeta? resolveNoteLink(String raw, List<NoteMeta> notes, [String fromPath = '
 
 /// Where clicking a dangling `[[target]]` creates the note: the vault root, or its own path.
 String newNotePathFor(String raw) => '${parseWikilink(raw).target.replaceFirst(_mdSuffix, '')}.md';
+
+/// The attachment name an `![[name|...]]` embed points at (web/src/files/upload.ts).
+String embedTarget(String raw) => raw.split('|').first.trim();
