@@ -26,6 +26,7 @@ import { RightPanel } from './RightPanel';
 import { SettingsDialog } from './SettingsDialog';
 import { Sidebar } from './Sidebar';
 import { TasksView } from './TasksView';
+import { ExportDialog, ImportDialog } from './TransferDialog';
 import { TrashView } from './TrashView';
 import { useRoute } from './useRoute';
 
@@ -43,7 +44,9 @@ type Dialog =
   | { kind: 'deleteAccount' }
   | { kind: 'settings' }
   | { kind: 'fromTemplate'; template: NoteMeta }
-  | { kind: 'publish' };
+  | { kind: 'publish' }
+  | { kind: 'export' }
+  | { kind: 'import' };
 
 const NARROW = '(max-width: 860px)';
 const isNarrow = () => matchMedia(NARROW).matches;
@@ -545,6 +548,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           recent={recentNotes}
           view={view}
           onDaily={() => void openDaily()}
+          onExport={() => setDialog({ kind: 'export' })}
+          onImport={canEdit ? () => setDialog({ kind: 'import' }) : undefined}
           onView={(v) => {
             if (!vaultId) return;
             navigate({ vaultId, view: v });
@@ -809,6 +814,22 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         />
       )}
       {dialog?.kind === 'deleteAccount' && <DeleteAccountDialog me={me} onClose={close} />}
+      {dialog?.kind === 'export' && vault && (
+        <ExportDialog vaultId={vault.id} vaultName={vault.name} onClose={close} />
+      )}
+      {dialog?.kind === 'import' && vault && canEdit && (
+        <ImportDialog
+          vaultId={vault.id}
+          vaultName={vault.name}
+          onImported={() => {
+            lastWriteAt.current = Date.now();
+            for (const key of ['tree', 'files', 'tags', 'tasks', 'backlinks']) {
+              void qc.invalidateQueries({ queryKey: [key, vault.id] });
+            }
+          }}
+          onClose={close}
+        />
+      )}
       {dialog?.kind === 'publish' && vaultId && noteId && (
         <PublishDialog
           title={title}

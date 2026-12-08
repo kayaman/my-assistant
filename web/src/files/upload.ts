@@ -115,6 +115,7 @@ let defaultTransport: UploadTransport = xhrTransport;
 export function setUploadTransport(t: UploadTransport): void {
   defaultTransport = t;
 }
+export const getUploadTransport = (): UploadTransport => defaultTransport;
 
 export async function uploadFile(
   api: Api,

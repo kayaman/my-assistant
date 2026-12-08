@@ -358,3 +358,23 @@
   text-decoration: underline dotted var(--muted);
   text-underline-offset: 0.2em;
 }
+
+/* ---------- Export / import ---------- */
+.transfer-status {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.75rem 0 0;
+  color: var(--ink);
+}
+.transfer-status progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+a.btn {
+  text-decoration: none;
+}
+.field input[type="file"] {
+  height: auto;
+  padding: 0.5rem;
+  font-size: 0.9rem;
+}
