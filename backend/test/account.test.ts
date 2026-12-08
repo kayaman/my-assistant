@@ -3,6 +3,7 @@ import {
   AdminGetUserCommand,
   AdminUserGlobalSignOutCommand,
   CognitoIdentityProviderClient,
+  UserNotFoundException,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { S3Client } from '@aws-sdk/client-s3';
@@ -53,14 +54,29 @@ const sent = () =>
 
 type Res = { status: number; json: unknown };
 
-function event(routeKey: string, body?: unknown, sub = 'u1', username = 'Google_123') {
+/** An access token's claims (what web and Flutter send); override for ID tokens etc. */
+type Claims = Record<string, string>;
+const accessClaims = (sub: string, username: string): Claims => ({
+  sub,
+  username,
+  token_use: 'access',
+  client_id: 'web',
+});
+
+function event(
+  routeKey: string,
+  body?: unknown,
+  sub = 'u1',
+  username = 'Google_123',
+  claims: Claims = accessClaims(sub, username),
+) {
   return {
     routeKey,
     pathParameters: { vaultId: 'v2', noteId: 'n1', fileId: 'f1', memberKey: 'u2', version: '1' },
     headers: { 'if-match': '"1"' },
     body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
     isBase64Encoded: false,
-    requestContext: { authorizer: { jwt: { claims: { sub, username }, scopes: [] } } },
+    requestContext: { authorizer: { jwt: { claims, scopes: [] } } },
   } as unknown as APIGatewayProxyEventV2WithJWTAuthorizer;
 }
 
@@ -160,6 +176,40 @@ const keysOf = (pk: string) =>
     .sort();
 
 describe('DELETE /api/me: input', () => {
+  it('401 unauthorized for an ID token (no username claim), and nothing is touched', async () => {
+    const before = JSON.stringify(table.all());
+    const idToken = {
+      sub: 'u1',
+      'cognito:username': 'Google_123',
+      token_use: 'id',
+      aud: 'web',
+      email: 'marco@gmail.com',
+    };
+    const res = out(
+      await me.handler(event('DELETE /api/me', { confirm: 'marco@gmail.com' }, 'u1', 'x', idToken)),
+    );
+    expect(res).toEqual({ status: 401, json: { error: 'unauthorized' } });
+    expect(JSON.stringify(table.all())).toBe(before);
+    expect(cognito.calls()).toHaveLength(0);
+    expect(lambda.calls()).toHaveLength(0);
+  });
+
+  it('401 unauthorized for an access token without a username', async () => {
+    for (const claims of <Claims[]>[
+      { sub: 'u1', token_use: 'access' },
+      { sub: 'u1', token_use: 'access', username: '' },
+      { sub: 'u1', username: 'Google_123' }, // token_use missing
+    ]) {
+      const res = out(
+        await me.handler(
+          event('DELETE /api/me', { confirm: 'marco@gmail.com' }, 'u1', 'x', claims),
+        ),
+      );
+      expect(res).toEqual({ status: 401, json: { error: 'unauthorized' } });
+    }
+    expect(table.get('USER#u1', 'DELETED')).toBeUndefined();
+  });
+
   it('400 invalid_json for a missing or malformed body', async () => {
     expect(await del(undefined)).toEqual({ status: 400, json: { error: 'invalid_json' } });
     expect(await del('{nope')).toEqual({ status: 400, json: { error: 'invalid_json' } });
@@ -339,6 +389,47 @@ describe('account deletion worker', () => {
     expect(table.get('INVITE#marco@gmail.com', 'VAULT#v3')).toBeUndefined();
     await worker(2);
     expect(table.get('USER#u1', 'DELETED')).toMatchObject({ status: 'done' });
+  });
+
+  it('Cognito UserNotFound on a first attempt is an error: the deletion stays pending', async () => {
+    const gone = () => new UserNotFoundException({ message: 'gone', $metadata: {} });
+    cognito.on(AdminUserGlobalSignOutCommand).rejects(gone());
+    cognito.on(AdminDeleteUserCommand).rejects(gone());
+
+    await expect(worker()).rejects.toThrow(/Cognito user Google_123 not found/);
+    // Lambda retries: still an error, never silently "done" with the Cognito user alive.
+    await expect(worker()).rejects.toThrow(/not found/);
+    await expect(worker(2)).rejects.toThrow(/not found/);
+    const tomb = table.get('USER#u1', 'DELETED');
+    expect(tomb).toMatchObject({ status: 'pending' });
+    expect(tomb?.expiresAt).toBeUndefined();
+    expect(tomb?.cognitoDeletedAt).toBeUndefined();
+  });
+
+  it('Cognito UserNotFound on a retry after an earlier attempt reached Cognito is success', async () => {
+    // The first attempt signed out and deleted the user, then failed before recording it.
+    let failOnce = true;
+    table.failWhen = (command, input) => {
+      const values = (input as { ExpressionAttributeValues?: Record<string, unknown> })
+        .ExpressionAttributeValues;
+      if (failOnce && command === 'Update' && values?.[':cognitoDeletedAt'] !== undefined) {
+        failOnce = false;
+        return new Error('throttled');
+      }
+      return undefined;
+    };
+    await expect(worker()).rejects.toThrow(/throttled/);
+    expect(table.get('USER#u1', 'DELETED')?.cognitoSignedOutAt).toEqual(expect.any(String));
+
+    const gone = () => new UserNotFoundException({ message: 'gone', $metadata: {} });
+    cognito.on(AdminUserGlobalSignOutCommand).rejects(gone());
+    cognito.on(AdminDeleteUserCommand).rejects(gone());
+    await worker();
+    await worker(2);
+    expect(table.get('USER#u1', 'DELETED')).toMatchObject({
+      status: 'done',
+      cognitoDeletedAt: expect.any(String),
+    });
   });
 
   it('the TTL is never set while the Cognito user could not be deleted', async () => {

@@ -169,6 +169,9 @@ export type ChangeRoleReq = { role: Exclude<Role, 'owner'> };
  * Required by App Store guideline 5.1.1(v): an app that creates accounts must let users delete
  * them in-app.
  *   DELETE /api/me                      DeleteAccountReq  -> 200 DeleteAccountRes
+ *          Must be sent with the Cognito ACCESS token (token_use 'access' with a username
+ *          claim, as web and app do for every call); an ID token or a token without a
+ *          username is 401 { error: 'unauthorized' } and changes nothing.
  *          `confirm` must equal the signed-in user's email (case-insensitive), else 400
  *          'confirm_mismatch'. The request itself replaces the User item with a pending
  *          tombstone, stops writes to every vault the user owns (`deletedVaults`, the owned

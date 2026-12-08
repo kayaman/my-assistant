@@ -4,6 +4,7 @@
  * The request (MeFn, `deleteAccount`) does only what must be visible at once, then hands the
  * rest to an asynchronous, retried worker so a failure half way is finished without the client:
  *
+ *   0. The caller must use an access token with a username (http.ts accessTokenClaims).
  *   1. confirm must equal the email on the profile (or, on a retry, on the tombstone).
  *   2. PROFILE (and with it the EMAIL# GSI entry) is swapped for a tombstone
  *      { status: 'pending', email, username, requestedAt } in one transaction. It has no
@@ -22,7 +23,9 @@
  *      own Member item last (so a retry still finds the vault through GSI1).
  *   b. Memberships in other people's vaults and invites addressed to the user's email go.
  *   c. Cognito (until `cognitoDeletedAt` is recorded): global sign-out (revokes refresh tokens),
- *      then the user is deleted.
+ *      then the user is deleted. UserNotFound is success only once an earlier sign-out was
+ *      recorded (`cognitoSignedOutAt`); before that it is an error that keeps the tombstone
+ *      pending, so a wrong username can never report success with the Cognito user alive.
  *   d. Pass 1 schedules pass 2 on the delayed queue, because GSI1 is eventually consistent: a
  *      vault or membership written just before the deletion may be missing from the first
  *      query. Pass 2 repeats a-c and only then marks the tombstone 'done' with expiresAt
@@ -171,11 +174,22 @@ async function deleteOwnedVault(v: string, sub: string, purgeFn: string): Promis
   return true;
 }
 
-async function ignoreNotFound(p: Promise<unknown>): Promise<void> {
+/**
+ * Runs a Cognito call; UserNotFoundException counts as success only when `goneIsDone`, i.e.
+ * the user is known to have existed under this username (an earlier sign-out succeeded).
+ * Otherwise it is an error: the username may be wrong and the user alive, so the deletion
+ * stays pending and the event is retried, then parked in PurgeFailures (alarmed).
+ */
+async function cognitoCall(p: Promise<unknown>, goneIsDone: boolean, username: string) {
   try {
     await p;
   } catch (err) {
     if (!isNotFound(err)) throw err;
+    if (!goneIsDone) {
+      throw new Error(`Cognito user ${username} not found; the deletion stays pending`, {
+        cause: err,
+      });
+    }
   }
 }
 
@@ -195,9 +209,19 @@ async function setOnTombstone(sub: string, values: Record<string, unknown>): Pro
 
 async function deleteCognitoUser(sub: string, tomb: Item): Promise<void> {
   if (tomb.cognitoDeletedAt !== undefined) return;
-  const input = { UserPoolId: process.env.USER_POOL_ID, Username: String(tomb.username) };
-  await ignoreNotFound(cognito.send(new AdminUserGlobalSignOutCommand(input)));
-  await ignoreNotFound(cognito.send(new AdminDeleteUserCommand(input)));
+  const username = typeof tomb.username === 'string' ? tomb.username : '';
+  if (!username) throw new Error(`tombstone of ${sub} has no username`);
+  const input = { UserPoolId: process.env.USER_POOL_ID, Username: username };
+  // An earlier attempt's sign-out proves the user existed under this username: if it is gone
+  // now, that attempt (or its delete) got through and only the bookkeeping failed.
+  const reachedBefore = tomb.cognitoSignedOutAt !== undefined;
+  await cognitoCall(
+    cognito.send(new AdminUserGlobalSignOutCommand(input)),
+    reachedBefore,
+    username,
+  );
+  if (!reachedBefore) await setOnTombstone(sub, { cognitoSignedOutAt: new Date().toISOString() });
+  await cognitoCall(cognito.send(new AdminDeleteUserCommand(input)), true, username);
   await setOnTombstone(sub, { cognitoDeletedAt: new Date().toISOString() });
 }
 
