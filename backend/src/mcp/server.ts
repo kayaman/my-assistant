@@ -1,0 +1,25 @@
+/**
+ * The MCP server for one request: a fresh McpServer bound to the caller (token `sub`), with
+ * the notes tools registered. Stateless: no sessions, nothing kept between requests.
+ */
+import { McpServer } from '@modelcontextprotocol/server';
+import { registerTools } from './tools';
+
+export const INSTRUCTIONS = `Notes: the user's Markdown notes, organised in vaults.
+
+Vaults: every tool except list_vaults takes a "vault" argument: the vault id or its name (case-insensitive). Call list_vaults first when you do not know the vault; it also shows your role there (viewer = read only; editor or owner = can write).
+
+Notes: a "note" argument may be the note id, its path inside the vault ("Projects/Plan.md"; ".md" optional, any case) or its title (the file name without ".md", resolved like a [[wikilink]]). When a title matches several notes you get the candidate paths: retry with the full path or the id.
+
+Versions: every note has a version number that grows by one on each save. update_note needs expected_version = the version you last read; if the note changed meanwhile you get a conflict with the current version: read it again with read_note, merge, and retry. Nothing is ever overwritten blindly. To add text without replacing the note, prefer append_to_note (it handles concurrent edits itself). To tick a task, use set_task with the line and text from list_tasks or read_note.
+
+Search and the task list are updated a few seconds after a change. There are no tools to delete, move or share notes.`;
+
+export function createMcpServer(sub: string): McpServer {
+  const server = new McpServer(
+    { name: 'notes', title: 'Notes', version: '1.0.0' },
+    { instructions: INSTRUCTIONS, capabilities: { tools: {} } },
+  );
+  registerTools(server, sub);
+  return server;
+}
