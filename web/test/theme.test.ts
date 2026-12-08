@@ -48,18 +48,25 @@ function target(): ThemeTarget & {
 }
 
 describe('theme preferences', () => {
-  it('defaults to system, petrol (#1f5d77) and medium text', () => {
-    expect(DEFAULT_THEME).toEqual({ mode: 'system', accent: 'petrol', fontSize: 'M' });
-    expect(ACCENTS).toHaveLength(6);
-    expect(ACCENTS.find((a) => a.id === 'petrol')?.light).toBe('#1f5d77');
+  it('defaults to system, teal (#1F5D77) and medium text', () => {
+    expect(DEFAULT_THEME).toEqual({ mode: 'system', accent: 'teal', fontSize: 'M' });
+    // Shared with the Flutter app: same names, order and colours.
+    expect(ACCENTS.map((a) => [a.label, a.light])).toEqual([
+      ['Teal', '#1F5D77'],
+      ['Blue', '#2563EB'],
+      ['Green', '#2F7D4F'],
+      ['Purple', '#7C3AED'],
+      ['Rose', '#BE185D'],
+      ['Amber', '#B45309'],
+    ]);
     expect(loadTheme(memory())).toEqual(DEFAULT_THEME);
   });
 
   it('round-trips through notes.theme and ignores junk', () => {
     const s = memory();
-    saveTheme(s, { mode: 'dark', accent: 'plum', fontSize: 'L' });
+    saveTheme(s, { mode: 'dark', accent: 'purple', fontSize: 'L' });
     expect(THEME_KEY).toBe('notes.theme');
-    expect(loadTheme(s)).toEqual({ mode: 'dark', accent: 'plum', fontSize: 'L' });
+    expect(loadTheme(s)).toEqual({ mode: 'dark', accent: 'purple', fontSize: 'L' });
     expect(loadTheme(memory({ [THEME_KEY]: '{"mode":"neon","accent":"x","fontSize":9}' }))).toEqual(
       DEFAULT_THEME,
     );
@@ -78,24 +85,24 @@ describe('applyTheme', () => {
     const t = target();
     applyTheme(t, DEFAULT_THEME);
     expect(t.attrs.has('data-theme')).toBe(false);
-    expect(t.props.get('--accent-l')).toBe('#1f5d77');
+    expect(t.props.get('--accent-l')).toBe('#1F5D77');
     expect(t.props.get('--editor-font-size')).toBe('1.1875rem');
     expect(t.metas.map((m) => m.content)).toEqual(['#f5f6f2', '#1a2023']);
   });
 
   it('dark: data-theme=dark, both metas dark, accent and size applied', () => {
     const t = target();
-    const forest = ACCENTS.find((a) => a.id === 'forest');
-    applyTheme(t, { mode: 'dark', accent: 'forest', fontSize: 'S' });
+    const green = ACCENTS.find((a) => a.id === 'green');
+    applyTheme(t, { mode: 'dark', accent: 'green', fontSize: 'S' });
     expect(t.attrs.get('data-theme')).toBe('dark');
-    expect(t.props.get('--accent-d')).toBe(forest?.dark);
+    expect(t.props.get('--accent-d')).toBe(green?.dark);
     expect(t.props.get('--editor-font-size')).toBe('1.0625rem');
     expect(t.metas.map((m) => m.content)).toEqual(['#1a2023', '#1a2023']);
   });
 
   it('light: both metas light', () => {
     const t = target();
-    applyTheme(t, { mode: 'light', accent: 'petrol', fontSize: 'L' });
+    applyTheme(t, { mode: 'light', accent: 'teal', fontSize: 'L' });
     expect(t.attrs.get('data-theme')).toBe('light');
     expect(t.metas.map((m) => m.content)).toEqual(['#f5f6f2', '#f5f6f2']);
   });

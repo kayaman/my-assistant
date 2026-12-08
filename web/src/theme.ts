@@ -10,14 +10,17 @@ export type FontSize = 'S' | 'M' | 'L';
 export type Accent = { id: string; label: string; light: string; dark: string };
 export type ThemePrefs = { mode: ThemeMode; accent: string; fontSize: FontSize };
 
-/** Shared with the Flutter app (same ids and colours). `light` is used on paper, `dark` at night. */
+/**
+ * Shared with the Flutter app: same names, order and colours (`light`). `dark` is a lighter
+ * tint of the same hue for use on the dark paper (web only).
+ */
 export const ACCENTS: readonly Accent[] = [
-  { id: 'petrol', label: 'Petrol', light: '#1f5d77', dark: '#86bfd1' },
-  { id: 'forest', label: 'Forest', light: '#2f6b47', dark: '#8fcca5' },
-  { id: 'indigo', label: 'Indigo', light: '#3b4fa0', dark: '#a3b1ec' },
-  { id: 'plum', label: 'Plum', light: '#6d3f74', dark: '#cfa2d6' },
-  { id: 'rust', label: 'Rust', light: '#9a4a1f', dark: '#e5a27a' },
-  { id: 'graphite', label: 'Graphite', light: '#44555b', dark: '#b0bcbb' },
+  { id: 'teal', label: 'Teal', light: '#1F5D77', dark: '#86BFD1' },
+  { id: 'blue', label: 'Blue', light: '#2563EB', dark: '#93B4F5' },
+  { id: 'green', label: 'Green', light: '#2F7D4F', dark: '#8FCCA5' },
+  { id: 'purple', label: 'Purple', light: '#7C3AED', dark: '#C4A5F7' },
+  { id: 'rose', label: 'Rose', light: '#BE185D', dark: '#F19BC4' },
+  { id: 'amber', label: 'Amber', light: '#B45309', dark: '#E8B27A' },
 ];
 
 export const FONT_SIZES: Record<FontSize, { label: string; rem: string }> = {
@@ -30,7 +33,7 @@ export const FONT_SIZES: Record<FontSize, { label: string; rem: string }> = {
 const PAPER = { light: '#f5f6f2', dark: '#1a2023' } as const;
 
 export const THEME_KEY = 'notes.theme';
-export const DEFAULT_THEME: ThemePrefs = { mode: 'system', accent: 'petrol', fontSize: 'M' };
+export const DEFAULT_THEME: ThemePrefs = { mode: 'system', accent: 'teal', fontSize: 'M' };
 
 type KV = Pick<Storage, 'getItem' | 'setItem'>;
 

@@ -22,7 +22,7 @@ describe('Appearance', () => {
     expect(html.match(/name="accent"/g)).toHaveLength(6);
     expect(checked(html, 'dark')).toBe(true);
     expect(checked(html, 'system')).toBe(false);
-    expect(checked(html, 'petrol')).toBe(true);
+    expect(checked(html, 'teal')).toBe(true);
     expect(checked(html, 'M')).toBe(true);
   });
 });

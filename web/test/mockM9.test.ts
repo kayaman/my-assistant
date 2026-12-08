@@ -135,6 +135,13 @@ describe('mock vault settings', () => {
     });
   });
 
+  it("dailyTemplate '' clears the template", async () => {
+    const v = await newVault('Settings 2');
+    await api.renameVault(v, { settings: { dailyTemplate: 'Templates/Daily.md' } });
+    const s = await api.renameVault(v, { settings: { dailyTemplate: '' } });
+    expect(s.settings.dailyTemplate).toBeUndefined();
+  });
+
   it('an editor cannot', async () => {
     await expect(
       api.renameVault('team', { settings: { dailyFolder: 'x' } }),

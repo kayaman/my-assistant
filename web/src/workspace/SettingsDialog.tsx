@@ -156,7 +156,8 @@ export function VaultSettingsForm({
         <select
           id={ids.tpl}
           value={s.dailyTemplate ?? ''}
-          onChange={(e) => set({ dailyTemplate: e.target.value || undefined })}
+          // '' clears the template on the server (undefined would be dropped from the JSON).
+          onChange={(e) => set({ dailyTemplate: e.target.value })}
         >
           <option value="">No template</option>
           {templates.map((t) => (
