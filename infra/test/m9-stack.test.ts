@@ -62,6 +62,13 @@ const M9_ROUTES = [
   `GET ${v}/jobs/{jobId}`,
 ];
 const PUBLIC_ROUTES = ['GET /api/public/{token}', 'GET /api/public/{token}/files/{name}'];
+const MCP_ROUTES = [
+  'POST /mcp',
+  'GET /mcp',
+  'DELETE /mcp',
+  'GET /.well-known/oauth-protected-resource',
+  'GET /.well-known/oauth-protected-resource/mcp',
+];
 
 describe('M9 routes', () => {
   it('every new vault route is on the notes API Lambda behind the JWT authorizer', () => {
@@ -73,7 +80,7 @@ describe('M9 routes', () => {
     }
   });
 
-  it('the public routes have NO authorizer and go to PublicFn; every other route keeps JWT', () => {
+  it('the public routes have NO authorizer and go to PublicFn; every non-MCP route keeps JWT', () => {
     const [publicId] = byLogicalId('AWS::Lambda::Function', 'PublicFn');
     for (const key of PUBLIC_ROUTES) {
       const r = route(key);
@@ -84,7 +91,12 @@ describe('M9 routes', () => {
       const integration = t.findResources('AWS::ApiGatewayV2::Integration')[integrationId]!;
       expect(JSON.stringify(integration.Properties.IntegrationUri)).toContain(publicId);
     }
-    const others = routes().filter((r) => !PUBLIC_ROUTES.includes(r.Properties.RouteKey));
+    // The MCP routes validate their own tokens (McpFn, see mcp-stack.test.ts).
+    const others = routes().filter(
+      (r) =>
+        !PUBLIC_ROUTES.includes(r.Properties.RouteKey) &&
+        !MCP_ROUTES.includes(r.Properties.RouteKey),
+    );
     expect(others.length).toBeGreaterThan(30);
     for (const r of others) {
       expect(r.Properties.AuthorizationType, r.Properties.RouteKey).toBe('JWT');

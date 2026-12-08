@@ -4,6 +4,7 @@ import { templatesIn } from '../daily';
 import { OFFLINE_HINT } from '../offline/ui';
 import { ACCENTS, FONT_SIZES, type FontSize, type ThemeMode, type ThemePrefs } from '../theme';
 import { Modal } from '../ui/Modal';
+import { ConnectClaude, type McpConfig, mcpConfig } from './ConnectClaude';
 
 const MODES: { id: ThemeMode; label: string }[] = [
   { id: 'system', label: 'System' },
@@ -209,6 +210,7 @@ export function SettingsDialog({
   notes,
   onSaveVault,
   offline = false,
+  mcp = mcpConfig(import.meta.env),
   onClose,
 }: {
   prefs: ThemePrefs;
@@ -218,11 +220,14 @@ export function SettingsDialog({
   notes: readonly NoteMeta[];
   onSaveVault: (settings: VaultSettings) => Promise<string | undefined>;
   offline?: boolean;
+  /** The MCP server for Claude; defaults to the build env, hidden when it isn't set. */
+  mcp?: McpConfig;
   onClose: () => void;
 }) {
   return (
     <Modal title="Settings" onClose={onClose} className="settings-dialog">
       <AppearanceSection prefs={prefs} onChange={onTheme} />
+      {mcp && <ConnectClaude config={mcp} />}
       {vault && (
         <VaultSettingsForm vault={vault} notes={notes} offline={offline} onSave={onSaveVault} />
       )}

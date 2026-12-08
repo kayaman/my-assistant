@@ -31,10 +31,16 @@ export const manifest: Partial<ManifestOptions> = {
 };
 
 /**
- * The OAuth callback and the API must always hit the network. /share (share target) and
- * /p/<token> (public notes) are app routes, so they stay with the SPA fallback.
+ * The OAuth callback and the API must always hit the network, as must the MCP server for Claude
+ * and its OAuth metadata. /share (share target) and /p/<token> (public notes) are app routes, so
+ * they stay with the SPA fallback.
  */
-export const navigateFallbackDenylist = [/^\/api\//, /^\/callback/];
+export const navigateFallbackDenylist = [
+  /^\/api\//,
+  /^\/callback/,
+  /^\/mcp([/?]|$)/,
+  /^\/\.well-known\//,
+];
 
 type RuntimeCaching = NonNullable<NonNullable<VitePWAOptions['workbox']>['runtimeCaching']>;
 

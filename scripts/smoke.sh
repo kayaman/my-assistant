@@ -76,6 +76,32 @@ else
   fail "GET /api/public/<random> without auth" "expected 404 JSON, got $CODE $CTYPE"
 fi
 
+# MCP server (Claude): its protected resource metadata is public JSON naming the authorization
+# server, and an unauthenticated call is a 401 that points MCP clients at that metadata.
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+PRM_URL="https://${DOMAIN}/.well-known/oauth-protected-resource/mcp"
+if ! PRM="$(curl -sS --max-time 20 -o "$TMP/prm" -w '%{http_code} %{content_type}' "$PRM_URL")"; then
+  fail "GET /.well-known/oauth-protected-resource/mcp" "curl error"
+elif [[ "${PRM%% *}" == "200" && "${PRM#* }" == application/json* ]] &&
+  grep -q '"authorization_servers"' "$TMP/prm"; then
+  pass "GET /.well-known/oauth-protected-resource/mcp" "$PRM"
+else
+  fail "GET /.well-known/oauth-protected-resource/mcp" \
+    "expected 200 JSON with authorization_servers, got $PRM"
+fi
+
+if ! MCP_CODE="$(curl -sS --max-time 20 -o /dev/null -D "$TMP/mcp-headers" -w '%{http_code}' \
+  -X POST -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"ping"}' "https://${DOMAIN}/mcp")"; then
+  fail "POST /mcp without token" "curl error"
+elif [[ "$MCP_CODE" == "401" ]] &&
+  grep -i '^www-authenticate:' "$TMP/mcp-headers" | grep -q 'resource_metadata'; then
+  pass "POST /mcp without token" "$MCP_CODE + WWW-Authenticate resource_metadata"
+else
+  fail "POST /mcp without token" "expected 401 with WWW-Authenticate resource_metadata, got $MCP_CODE"
+fi
+
 # Hosted UI: any HTTP response proves DNS + TLS work.
 AUTH_URL="https://auth.${DOMAIN}/login?client_id=x&response_type=code&redirect_uri=https://${DOMAIN}/callback"
 if fetch "$AUTH_URL"; then
