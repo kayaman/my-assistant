@@ -72,12 +72,18 @@ describe('tools/list', () => {
     const writes = ['create_note', 'update_note', 'append_to_note', 'set_task', 'open_daily_note'];
     expect([...byName.keys()].sort()).toEqual([...reads, ...writes].sort());
     for (const r of reads) expect(byName.get(r)?.annotations?.readOnlyHint).toBe(true);
-    for (const w of writes) {
+    for (const w of writes.filter((w) => w !== 'update_note')) {
       expect(byName.get(w)?.annotations).toMatchObject({
         readOnlyHint: false,
         destructiveHint: false,
       });
     }
+    // update_note replaces the whole body; a retry with the same version conflicts.
+    expect(byName.get('update_note')?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+    });
   });
 });
 

@@ -146,6 +146,13 @@ const noteArg = z
 
 const READ = { readOnlyHint: true, openWorldHint: false } as const;
 const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
+/** update_note replaces the whole body, and a repeat with the same version is a conflict. */
+const REPLACE = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: false,
+} as const;
 
 export function registerTools(server: McpServer, sub: string): void {
   // ───────────────────────────── reads ─────────────────────────────
@@ -363,7 +370,7 @@ export function registerTools(server: McpServer, sub: string): void {
           .min(1)
           .describe('The version from your last read_note of this note.'),
       }),
-      annotations: WRITE,
+      annotations: REPLACE,
     },
     ({ vault, note, body, expected_version }) =>
       run('update_note', async () => {
