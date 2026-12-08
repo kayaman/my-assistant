@@ -14,6 +14,8 @@ type Props = {
   canCreate: boolean;
   /** 'fulltext' (Ctrl/⌘-Shift-F) lists only note-text hits. */
   mode?: PaletteMode;
+  /** M10: full-text search needs the server; offline, titles only. */
+  offline?: boolean;
   /** The vault was written to moments ago, so full-text hits may not reflect it yet. */
   mayLag?: boolean;
   /** M9: recently opened note ids, listed first while the query is empty. */
@@ -83,7 +85,8 @@ export function QuickSwitcher({
   vaultId,
   notes,
   canCreate,
-  mode = 'title',
+  mode: requestedMode = 'title',
+  offline = false,
   mayLag,
   recent = [],
   templatesFolder = 'Templates',
@@ -96,8 +99,9 @@ export function QuickSwitcher({
   const [active, setActive] = useState(0);
   const listId = useId();
   const sectionId = useId();
+  const mode: PaletteMode = offline ? 'title' : requestedMode;
   const command = mode === 'title' && isCommandQuery(query);
-  const server = useFullTextSearch(vaultId, command ? '' : query);
+  const server = useFullTextSearch(vaultId, command || offline ? '' : query);
   const q = command ? '' : query.trim();
 
   const { titleOptions, hitOptions } = useMemo(
@@ -231,7 +235,12 @@ export function QuickSwitcher({
           </p>
         )}
         {fulltext && !q && <p className="palette-empty">Type to search the text of every note.</p>}
-        {q && (
+        {offline && (
+          <p className="palette-empty" role="status">
+            Offline: searching note titles only.
+          </p>
+        )}
+        {q && !offline && (
           // biome-ignore lint/a11y/useSemanticElements: an option group inside a listbox, not a form
           <div role="group" aria-labelledby={sectionId}>
             <div className="palette-section" id={sectionId} role="presentation">
@@ -260,8 +269,12 @@ export function QuickSwitcher({
         <kbd>↓</kbd> to choose, <kbd>Enter</kbd> to open, <kbd>Esc</kbd> to close
         {!fulltext && (
           <>
-            {' '}
-            · <kbd>{isMac ? '⌘⇧F' : 'Ctrl Shift F'}</kbd> searches note text only
+            {!offline && (
+              <>
+                {' '}
+                · <kbd>{isMac ? '⌘⇧F' : 'Ctrl Shift F'}</kbd> searches note text only
+              </>
+            )}
             {canCreate && onTemplate && (
               <>
                 {' '}

@@ -1,5 +1,6 @@
 import type { NoteMeta, Tree, VaultSummary } from '@notes/core';
 import { type ReactNode, useMemo, useState } from 'react';
+import { OFFLINE_HINT, onlineOnly } from '../offline/ui';
 import type { View } from '../route';
 import { SharedBadge } from '../sharing/SharedBadge';
 import { buildTree, type TreeNode } from '../tree';
@@ -16,6 +17,8 @@ type Props = {
   currentNoteId: string | undefined;
   currentPath: string | undefined;
   canEdit: boolean;
+  /** M10: online-only actions are disabled (with a tooltip) while offline. */
+  offline?: boolean;
   onSwitchVault: (id: string) => void;
   onNewVault: () => void;
   onRenameVault: () => void;
@@ -67,6 +70,8 @@ function useExpanded(vaultId: string | undefined, currentPath: string | undefine
 
 export function Sidebar(props: Props) {
   const { vault, tree, tagFilter } = props;
+  const offline = !!props.offline;
+  const offlineAttrs = offline ? { disabled: true, title: OFFLINE_HINT } : {};
   const nodes = useMemo(
     () => (tree ? buildTree(tree.folders, tree.notes, tagFilter) : []),
     [tree, tagFilter],
@@ -86,14 +91,20 @@ export function Sidebar(props: Props) {
       onSelect: () => props.onSwitchVault(v.id),
     })),
     { separator: true },
-    ...(vault && props.onShare ? [{ label: 'Share…', onSelect: props.onShare }] : []),
-    { label: 'New vault…', onSelect: props.onNewVault },
+    ...(vault && props.onShare
+      ? [onlineOnly({ label: 'Share…', onSelect: props.onShare }, offline)]
+      : []),
+    onlineOnly({ label: 'New vault…', onSelect: props.onNewVault }, offline),
     ...(vault?.role === 'owner'
-      ? [{ label: `Rename “${vault.name}”…`, onSelect: props.onRenameVault }]
+      ? [onlineOnly({ label: `Rename “${vault.name}”…`, onSelect: props.onRenameVault }, offline)]
       : []),
     ...(vault && (props.onExport || props.onImport) ? [{ separator: true as const }] : []),
-    ...(vault && props.onExport ? [{ label: 'Export as .zip…', onSelect: props.onExport }] : []),
-    ...(vault && props.onImport ? [{ label: 'Import a .zip…', onSelect: props.onImport }] : []),
+    ...(vault && props.onExport
+      ? [onlineOnly({ label: 'Export as .zip…', onSelect: props.onExport }, offline)]
+      : []),
+    ...(vault && props.onImport
+      ? [onlineOnly({ label: 'Import a .zip…', onSelect: props.onImport }, offline)]
+      : []),
   ];
   const [pinsOpen, setPinsOpen] = useState(true);
   const [recentOpen, setRecentOpen] = useState(true);
@@ -138,6 +149,7 @@ export function Sidebar(props: Props) {
             onClick={() => props.onNewFolder(currentFolder)}
             aria-label="New folder"
             title="New folder"
+            {...offlineAttrs}
           >
             <Icon name="folderPlus" />
           </button>
@@ -160,6 +172,7 @@ export function Sidebar(props: Props) {
                   type="button"
                   className="nav-row"
                   aria-current={props.view === 'tasks' ? 'page' : undefined}
+                  {...offlineAttrs}
                   onClick={() => props.onView?.('tasks')}
                 >
                   <Icon name="check" /> Tasks
@@ -170,6 +183,7 @@ export function Sidebar(props: Props) {
                   type="button"
                   className="nav-row"
                   aria-current={props.view === 'trash' ? 'page' : undefined}
+                  {...offlineAttrs}
                   onClick={() => props.onView?.('trash')}
                 >
                   <Icon name="trash" /> Trash
@@ -242,6 +256,7 @@ export function Sidebar(props: Props) {
                 toggle={toggle}
                 currentNoteId={props.currentNoteId}
                 canEdit={props.canEdit}
+                offline={offline}
                 onOpenNote={props.onOpenNote}
                 onNewNote={props.onNewNote}
                 onDeleteFolder={props.onDeleteFolder}
@@ -347,6 +362,7 @@ function TreeItem({
   toggle,
   currentNoteId,
   canEdit,
+  offline,
   onOpenNote,
   onNewNote,
   onDeleteFolder,
@@ -357,6 +373,7 @@ function TreeItem({
   toggle: (path: string, open: boolean) => void;
   currentNoteId: string | undefined;
   canEdit: boolean;
+  offline: boolean;
   onOpenNote: (id: string) => void;
   onNewNote: (folder: string) => void;
   onDeleteFolder: (path: string) => void;
@@ -413,7 +430,8 @@ function TreeItem({
                 type="button"
                 className="icon-btn"
                 aria-label={`Delete empty folder ${node.name}`}
-                title="Delete folder"
+                title={offline ? OFFLINE_HINT : 'Delete folder'}
+                disabled={offline}
                 onClick={() => onDeleteFolder(node.path)}
               >
                 <Icon name="trash" size={14} />
@@ -433,6 +451,7 @@ function TreeItem({
               toggle={toggle}
               currentNoteId={currentNoteId}
               canEdit={canEdit}
+              offline={offline}
               onOpenNote={onOpenNote}
               onNewNote={onNewNote}
               onDeleteFolder={onDeleteFolder}

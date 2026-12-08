@@ -245,6 +245,7 @@ export class SyncEngine {
         ? [this.active, ...this.vaults.filter((v) => v !== this.active)]
         : this.vaults;
       for (const v of order) {
+        if (this.disposed) return;
         try {
           await this.pullVault(v);
         } catch (e) {
@@ -300,6 +301,7 @@ export class SyncEngine {
 
   /** Bring one vault's local copy up to date with the server. */
   async pullVault(vaultId: string): Promise<void> {
+    if (this.disposed) return;
     const { store, api } = this.deps;
     const stored = await store.getTree(vaultId);
     const res = await api.treeIfChanged(vaultId, stored?.etag);
@@ -313,7 +315,7 @@ export class SyncEngine {
     const gone = new Set<string>();
 
     let queue = tree.notes.filter(isNewer).map((n) => n.id);
-    while (queue.length) {
+    while (queue.length && !this.disposed) {
       const batch = await api.notesBatch(vaultId, queue.slice(0, MAX_BATCH_NOTES));
       local = await store.noteVersions(vaultId); // own saves may have landed meanwhile
       const fresh = batch.notes.filter(isNewer);
@@ -343,7 +345,7 @@ export class SyncEngine {
 
   /** Send queued writes in order; stops (throws) at a dropped connection or server trouble. */
   async replay(): Promise<void> {
-    for (;;) {
+    while (!this.disposed) {
       const item = (await this.deps.store.outbox()).find((i) => !this.stuck.has(i.seq));
       if (!item) break;
       if (item.entry.kind === 'save') await this.replaySave(item, item.entry);

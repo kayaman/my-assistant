@@ -9,6 +9,8 @@ import type { LinkContext } from '../editor/livePreview';
 import { FilesSection } from '../files/FilesSection';
 import { useAttachments } from '../files/useAttachments';
 import { newNotePathFor, resolveWikilink } from '../links';
+import { onlineOnly, treeQueryFn } from '../offline/ui';
+import { useSyncEngine, useSyncStatus } from '../offline/useSync';
 import { outline } from '../outline';
 import { liveNotes, loadRecent, pushRecent, togglePin } from '../recent';
 import type { PaletteMode } from '../search/fullText';
@@ -48,7 +50,9 @@ type Dialog =
   | { kind: 'fromTemplate'; template: NoteMeta }
   | { kind: 'publish' }
   | { kind: 'export' }
-  | { kind: 'import' };
+  | { kind: 'import' }
+  /** M10: signing out would discard changes not synced yet. */
+  | { kind: 'signOut'; pending: number };
 
 const NARROW = '(max-width: 860px)';
 const isNarrow = () => matchMedia(NARROW).matches;
@@ -94,6 +98,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const vaultId = vault?.id;
   const canEdit = !!vault && roleAtLeast(vault.role, 'editor');
 
+  // M10: local copy + outbox, synced in the background.
+  const vaultIds = useMemo(() => me.vaults.map((v) => v.id), [me.vaults]);
+  const engine = useSyncEngine(me.user.id, vaultIds, vaultId);
+  const syncStatus = useSyncStatus(engine);
+  const offline = !syncStatus.online;
+
   const view = route.view;
   // No vault in the URL (or an unknown one): open the first. The share target picks its own.
   useEffect(() => {
@@ -104,13 +114,21 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
 
   const treeQ = useQuery({
     queryKey: ['tree', vaultId],
-    queryFn: () => api.tree(vaultId ?? ''),
-    enabled: !!vaultId,
+    queryFn: engine ? treeQueryFn(engine, vaultId ?? '', api.tree) : () => api.tree(vaultId ?? ''),
+    enabled: !!vaultId && !!engine,
   });
+  // The local copy shows at once; the query's network refresh replaces it.
+  useEffect(() => {
+    if (!engine || !vaultId) return;
+    void engine.readTree(vaultId).then((t) => {
+      if (t && !qc.getQueryData(['tree', vaultId])) qc.setQueryData(['tree', vaultId], t);
+    });
+  }, [engine, vaultId, qc]);
+  useEffect(() => engine?.onTree((v, t) => qc.setQueryData(['tree', v], t)), [engine, qc]);
   const tagsQ = useQuery({
     queryKey: ['tags', vaultId],
     queryFn: () => api.tags(vaultId ?? ''),
-    enabled: !!vaultId,
+    enabled: !!vaultId && !offline,
   });
   const notes = treeQ.data?.notes ?? [];
   const noteId = route.noteId;
@@ -136,7 +154,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const backlinksQ = useQuery({
     queryKey: ['backlinks', vaultId, noteId],
     queryFn: () => api.backlinks(vaultId ?? '', noteId ?? ''),
-    enabled: !!vaultId && !!noteId,
+    enabled: !!vaultId && !!noteId && !offline && !noteId.startsWith('tmp-'),
   });
 
   const [panes, setPanes] = usePanes();
@@ -185,8 +203,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     [qc, vaultId],
   );
 
-  /** Creates `path`, or `name 2.md`, `name 3.md`, … when it is taken. */
+  /**
+   * Creates `path`, or `name 2.md`, `name 3.md`, … when it is taken. M10: through the sync
+   * engine, so it also works offline (a temp id until the outbox sends it).
+   */
   async function createUnique(inVault: string, path: string, body: string): Promise<Note> {
+    if (engine) return engine.create(inVault, path, body);
     let p = path;
     for (let i = 2; ; i++) {
       try {
@@ -366,7 +388,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     try {
       const fresh = await qc.fetchQuery({
         queryKey: ['tree', vaultId],
-        queryFn: () => api.tree(vaultId),
+        queryFn: engine ? treeQueryFn(engine, vaultId, api.tree) : () => api.tree(vaultId),
         staleTime: 0,
       });
       const now = new Date();
@@ -382,17 +404,43 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       const tpl = plan.templatePath
         ? fresh.notes.find((n) => n.path.toLowerCase() === plan.templatePath?.toLowerCase())
         : undefined;
-      const template = tpl ? (await api.getNote(vaultId, tpl.id)).body : undefined;
+      const template = tpl ? await loadBody(vaultId, tpl.id) : undefined;
       await createNoteAt(plan.path, bodyFromTemplate(template, plan.path, now));
     } catch (e) {
       alertError(e);
     }
   };
+  /** A note's text, local first (M10). */
+  async function loadBody(inVault: string, id: string): Promise<string> {
+    if (engine) return (await engine.loadNote(inVault, id)).note.body;
+    return (await api.getNote(inVault, id)).body;
+  }
   const dailyRef = useRef(openDaily);
   dailyRef.current = openDaily;
 
   // M5 attachments: file list, editor embeds + paste/drop upload, Attach file.
-  const files = useAttachments({ vaultId, canEdit, notify: setToast });
+  const files = useAttachments({ vaultId, canEdit, offline, notify: setToast });
+
+  // M10: a note created offline got its real id: follow it. Refusals and conflicts on notes
+  // that aren't open are told here (the open one shows its own conflict).
+  const routeRef = useRef({ vaultId, noteId });
+  routeRef.current = { vaultId, noteId };
+  useEffect(
+    () =>
+      engine?.onNote((e) => {
+        const cur = routeRef.current;
+        if (e.kind === 'created' && cur.vaultId === e.vaultId && cur.noteId === e.tempId) {
+          navigate({ vaultId: e.vaultId, noteId: e.note.id }, { replace: true });
+        } else if (e.kind === 'failed') {
+          setToast(`Some offline changes couldn’t be synced. ${e.message}`);
+        } else if (e.kind === 'conflict' && cur.noteId !== e.noteId) {
+          setToast(
+            `“${e.current.title}” changed on another device. Your offline edits are kept: open it to choose.`,
+          );
+        }
+      }),
+    [engine, navigate],
+  );
 
   // Wikilinks: resolve against the tree; clicking a missing one creates it. The editor keeps
   // one LinkContext for its lifetime, so it reads the latest state through this ref.
@@ -477,34 +525,55 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     );
   const publishedToken = currentMeta?.publicToken;
 
+  // M10: a note created offline exists only here until the outbox sends it.
+  const localOnly = offline || !!noteId?.startsWith('tmp-');
   const noteActions = noteId
     ? [
         ...(canEdit
-          ? [{ label: 'Move or rename…', onSelect: () => setDialog({ kind: 'move' }) }]
-          : []),
-        ...(canEdit ? [{ label: 'Attach file…', onSelect: files.attach }] : []),
-        ...(canEdit || publishedToken
           ? [
-              {
-                label: publishedToken ? 'Published link…' : 'Publish to web…',
-                onSelect: () => setDialog({ kind: 'publish' }),
-              },
+              onlineOnly(
+                { label: 'Move or rename…', onSelect: () => setDialog({ kind: 'move' }) },
+                localOnly,
+              ),
             ]
           : []),
-        {
-          label: pins.includes(noteId) ? 'Unpin' : 'Pin to sidebar',
-          onSelect: () => void togglePinned(noteId),
-        },
+        ...(canEdit
+          ? [onlineOnly({ label: 'Attach file…', onSelect: files.attach }, localOnly)]
+          : []),
+        ...(canEdit || publishedToken
+          ? [
+              onlineOnly(
+                {
+                  label: publishedToken ? 'Published link…' : 'Publish to web…',
+                  onSelect: () => setDialog({ kind: 'publish' }),
+                },
+                localOnly,
+              ),
+            ]
+          : []),
+        onlineOnly(
+          {
+            label: pins.includes(noteId) ? 'Unpin' : 'Pin to sidebar',
+            onSelect: () => void togglePinned(noteId),
+          },
+          localOnly,
+        ),
         { label: 'Share…', onSelect: () => void shareCurrent().catch(alertError) },
-        { label: 'Version history', onSelect: () => setDialog({ kind: 'history' }) },
+        onlineOnly(
+          { label: 'Version history', onSelect: () => setDialog({ kind: 'history' }) },
+          localOnly,
+        ),
         ...(canEdit
           ? [
               { separator: true as const },
-              {
-                label: 'Move to trash',
-                danger: true,
-                onSelect: () => void trashNote().catch(alertError),
-              },
+              onlineOnly(
+                {
+                  label: 'Move to trash',
+                  danger: true,
+                  onSelect: () => void trashNote().catch(alertError),
+                },
+                localOnly,
+              ),
             ]
           : []),
       ]
@@ -524,6 +593,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         vaultName={vault?.name}
         path={path}
         status={noteId ? status : undefined}
+        sync={syncStatus}
         published={!!noteId && !!publishedToken}
         onPublished={() => setDialog({ kind: 'publish' })}
         leftOpen={panes.left}
@@ -538,7 +608,11 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         onSearch={() => setDialog({ kind: 'switcher' })}
         onRetrySave={() => void ctl.current?.flush()}
         onFolder={() => setPanes({ ...panes, left: true })}
-        onSignOut={onSignOut}
+        onSignOut={() =>
+          syncStatus.pending > 0
+            ? setDialog({ kind: 'signOut', pending: syncStatus.pending })
+            : onSignOut()
+        }
         onSettings={() => setDialog({ kind: 'settings' })}
         onDeleteAccount={() => {
           void meQ.refetch(); // list the vaults the user owns right now, not 15 s ago
@@ -566,6 +640,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           currentNoteId={noteId}
           currentPath={path}
           canEdit={canEdit}
+          offline={offline}
           onSwitchVault={(id) => navigate({ vaultId: id })}
           onNewVault={() => setDialog({ kind: 'newVault' })}
           onRenameVault={() => setDialog({ kind: 'renameVault' })}
@@ -591,7 +666,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           <FilesSection
             files={files.files}
             error={files.filesError}
-            canEdit={canEdit}
+            canEdit={canEdit && !offline}
             onOpen={(f) => void files.open(f, false)}
             onDelete={trashFile}
           />
@@ -649,13 +724,15 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               openNote(id);
             }}
           />
-        ) : noteId ? (
+        ) : noteId && engine ? (
           <NotePane
             initialLine={pendingLine?.noteId === noteId ? pendingLine.line : undefined}
             key={`${vaultId}/${noteId}`}
             vaultId={vaultId}
             noteId={noteId}
             readOnly={!canEdit}
+            sync={engine}
+            offline={localOnly}
             links={links}
             linksKey={linksKey}
             focusTitle={focusTitleFor === noteId}
@@ -696,6 +773,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         <RightPanel
           hasNote={!!noteId}
           backlinks={backlinksQ.data?.notes}
+          offline={offline}
           backlinksError={backlinksQ.error}
           headings={headings}
           onOpenNote={openNote}
@@ -731,6 +809,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           key={dialog.mode ?? 'title'}
           vaultId={vaultId}
           mode={dialog.mode}
+          offline={offline}
           mayLag={Date.now() - lastWriteAt.current < 30_000}
           notes={notes}
           recent={recentIds.vaultId === vaultId ? recentIds.ids : []}
@@ -751,8 +830,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           onClose={close}
           onSubmit={async (raw) => {
             const p = newNotePathFor(raw.replace(/^\/+|\/+$/g, ''));
-            const tpl = await api.getNote(vaultId, dialog.template.id);
-            await createNoteAt(p, bodyFromTemplate(tpl.body, p, new Date()));
+            const tpl = await loadBody(vaultId, dialog.template.id);
+            await createNoteAt(p, bodyFromTemplate(tpl, p, new Date()));
             close();
             return undefined;
           }}
@@ -869,6 +948,22 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         />
       )}
       {dialog?.kind === 'deleteAccount' && <DeleteAccountDialog me={me} onClose={close} />}
+      {dialog?.kind === 'signOut' && (
+        <ConfirmDialog
+          title="Sign out with changes not synced?"
+          message={
+            <p>
+              {dialog.pending === 1 ? '1 change' : `${dialog.pending} changes`} made offline haven’t
+              reached the server yet. Signing out removes this device’s copy of your notes, and
+              those changes with it.
+            </p>
+          }
+          confirmLabel="Sign out anyway"
+          danger
+          onClose={close}
+          onConfirm={async () => onSignOut()}
+        />
+      )}
       {dialog?.kind === 'export' && vault && (
         <ExportDialog vaultId={vault.id} vaultName={vault.name} onClose={close} />
       )}
@@ -910,6 +1005,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           }}
           vault={vault?.role === 'owner' ? vault : undefined}
           notes={notes}
+          offline={offline}
           onSaveVault={async (settings) => {
             if (!vault) return 'No vault is open.';
             try {

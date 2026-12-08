@@ -1,6 +1,7 @@
 import type { Me } from '@notes/core';
-import { useEffect, useState } from 'react';
 import type { AutosaveStatus } from '../autosave';
+import type { SyncStatus } from '../offline/sync';
+import { onlineOnly, syncLabel } from '../offline/ui';
 import { Icon } from '../ui/Icon';
 import { Menu, type MenuItem } from '../ui/Menu';
 
@@ -9,6 +10,8 @@ type Props = {
   vaultName: string | undefined;
   path: string | undefined;
   status: AutosaveStatus | 'loading' | undefined;
+  /** M10: connection and outbox state, for the status chip. */
+  sync: SyncStatus;
   /** M9: the open note is published at /p/<token>. */
   published?: boolean;
   onPublished?: () => void;
@@ -25,25 +28,10 @@ type Props = {
   onSettings: () => void;
 };
 
-function useOnline() {
-  const [online, setOnline] = useState(() => navigator.onLine);
-  useEffect(() => {
-    const on = () => setOnline(true);
-    const off = () => setOnline(false);
-    addEventListener('online', on);
-    addEventListener('offline', off);
-    return () => {
-      removeEventListener('online', on);
-      removeEventListener('offline', off);
-    };
-  }, []);
-  return online;
-}
-
-const isMac = typeof navigator !== 'undefined' && /Mac|iP(hone|ad)/.test(navigator.platform);
+const isMac = typeof navigator !== 'undefined' && /Mac|iP(hone|ad)/.test(navigator.platform ?? '');
 
 export function Header(props: Props) {
-  const online = useOnline();
+  const online = props.sync.online;
   const parts = props.path?.replace(/\.md$/, '').split('/') ?? [];
   const initials = props.user.name
     .split(/\s+/)
@@ -103,6 +91,7 @@ export function Header(props: Props) {
       )}
 
       <SaveStatus status={props.status} online={online} onRetry={props.onRetrySave} />
+      <SyncChip status={props.sync} />
 
       <div className="topbar-actions">
         <button
@@ -144,7 +133,10 @@ export function Header(props: Props) {
             { label: 'Settings…', onSelect: props.onSettings },
             { label: 'Sign out', onSelect: props.onSignOut },
             { separator: true },
-            { label: 'Delete account…', onSelect: props.onDeleteAccount, danger: true },
+            onlineOnly(
+              { label: 'Delete account…', onSelect: props.onDeleteAccount, danger: true },
+              !online,
+            ),
           ]}
         />
       </div>
@@ -164,7 +156,8 @@ function SaveStatus({
   if (!status || status === 'loading') return <span className="save-status" aria-live="polite" />;
   let label: string;
   let tone: 'ok' | 'busy' | 'bad';
-  if (status === 'saved') [label, tone] = [online ? 'Saved' : 'Saved (offline)', 'ok'];
+  if (status === 'saved') [label, tone] = ['Saved', 'ok'];
+  else if (status === 'queued') [label, tone] = ['Saved on this device', 'ok'];
   else if (status === 'dirty' || status === 'saving') [label, tone] = ['Saving…', 'busy'];
   else if (status === 'conflict') [label, tone] = ['Conflict', 'bad'];
   else [label, tone] = [online ? 'Couldn’t save' : 'Offline, not saved', 'bad'];
@@ -177,6 +170,23 @@ function SaveStatus({
           Retry
         </button>
       )}
+    </span>
+  );
+}
+
+/** M10: "Offline · 3 changes waiting" / "Syncing…" / "Synced". */
+function SyncChip({ status }: { status: SyncStatus }) {
+  const { text, tone } = syncLabel(status);
+  const title =
+    tone === 'offline'
+      ? 'You’re offline. Edits and new notes are kept on this device and sync when you’re back.'
+      : status.lastSyncedAt
+        ? `Last synced ${new Date(status.lastSyncedAt).toLocaleTimeString()}`
+        : undefined;
+  return (
+    <span className={`sync-chip ${tone}`} role="status" title={title}>
+      <i aria-hidden="true" />
+      {text}
     </span>
   );
 }

@@ -17,10 +17,13 @@ import './files.css';
 export function useAttachments({
   vaultId,
   canEdit,
+  offline = false,
   notify,
 }: {
   vaultId: string | undefined;
   canEdit: boolean;
+  /** M10: uploads need the server. */
+  offline?: boolean;
   notify: (message: string) => void;
 }) {
   const qc = useQueryClient();
@@ -68,10 +71,13 @@ export function useAttachments({
   }
 
   const views = useRef(new Set<EditorView>()).current;
+  const offlineRef = useRef(offline);
+  offlineRef.current = offline;
 
   /** Upload one file, then refresh the list so the new embed resolves. */
   async function upload(file: File, name: string, onProgress: (f: number) => void) {
     if (!vaultId) throw new Error('No vault is open.');
+    if (offlineRef.current) throw new Error('Uploads aren’t available offline.');
     const stored = await uploadFile(api, vaultId, file, { name, onProgress });
     qc.setQueryData<FilesRes>(['files', vaultId], (r) =>
       r ? { files: [...r.files.filter((f) => f.id !== stored.id), stored] } : r,
@@ -103,7 +109,7 @@ export function useAttachments({
   /** "Attach file…": pick files and insert them at the cursor of the open note. */
   function attach() {
     const view = [...views].at(-1);
-    if (!view || !canEdit) return;
+    if (!view || !canEdit || offline) return;
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;

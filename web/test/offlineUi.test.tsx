@@ -1,0 +1,216 @@
+import type { Note, NoteMeta } from '@notes/core';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { OFFLINE_HINT, onlineOnly, remoteUpdate, syncLabel, treeQueryFn } from '../src/offline/ui';
+import { Header } from '../src/workspace/Header';
+import { QuickSwitcher } from '../src/workspace/QuickSwitcher';
+import { VaultSettingsForm } from '../src/workspace/SettingsDialog';
+import { Sidebar } from '../src/workspace/Sidebar';
+import { vs } from './fixtures';
+
+const noop = () => {};
+
+describe('sync status chip', () => {
+  it('says offline, with the number of changes waiting', () => {
+    expect(syncLabel({ online: false, syncing: false, pending: 0 })).toEqual({
+      text: 'Offline',
+      tone: 'offline',
+    });
+    expect(syncLabel({ online: false, syncing: false, pending: 1 }).text).toBe(
+      'Offline · 1 change waiting',
+    );
+    expect(syncLabel({ online: false, syncing: true, pending: 3 }).text).toBe(
+      'Offline · 3 changes waiting',
+    );
+  });
+
+  it('says syncing while changes are on their way, and synced once there are none', () => {
+    expect(syncLabel({ online: true, syncing: true, pending: 2 })).toEqual({
+      text: 'Syncing…',
+      tone: 'busy',
+    });
+    expect(syncLabel({ online: true, syncing: false, pending: 2 }).text).toBe('Syncing…');
+    expect(syncLabel({ online: true, syncing: false, pending: 0, lastSyncedAt: 1 })).toEqual({
+      text: 'Synced',
+      tone: 'ok',
+    });
+    // The background poll every 30 s doesn't flash "Syncing…".
+    expect(syncLabel({ online: true, syncing: true, pending: 0, lastSyncedAt: 1 }).text).toBe(
+      'Synced',
+    );
+  });
+
+  it('is shown in the header, and a queued save reads as saved on this device', () => {
+    const html = renderToStaticMarkup(
+      <Header
+        user={{ id: 'u', email: 'a@b.c', name: 'A B' }}
+        vaultName="V"
+        path="Plan.md"
+        status="queued"
+        sync={{ online: false, syncing: false, pending: 2 }}
+        leftOpen
+        rightOpen
+        noteActions={undefined}
+        onToggleLeft={noop}
+        onToggleRight={noop}
+        onSearch={noop}
+        onRetrySave={noop}
+        onFolder={noop}
+        onSignOut={noop}
+        onDeleteAccount={noop}
+        onSettings={noop}
+      />,
+    );
+    expect(html).toContain('Offline · 2 changes waiting');
+    expect(html).toContain('Saved on this device');
+  });
+});
+
+describe('online-only actions', () => {
+  it('are disabled offline with a tooltip, and untouched online', () => {
+    const item = { label: 'Move to trash', onSelect: noop };
+    expect(onlineOnly(item, false)).toBe(item);
+    expect(onlineOnly(item, true)).toEqual({ ...item, disabled: true, hint: OFFLINE_HINT });
+  });
+
+  const n = (id: string, path: string): NoteMeta => ({
+    id,
+    path,
+    title: path,
+    tags: [],
+    version: 1,
+    updatedAt: '',
+    updatedBy: '',
+  });
+
+  function sidebar(offline: boolean) {
+    const vault = vs('v', 'Personal', 'owner');
+    return renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <Sidebar
+          vaults={[vault]}
+          vault={vault}
+          tree={{ folders: ['Empty'], notes: [n('a', 'A.md')] }}
+          treeError={null}
+          tags={[]}
+          tagFilter={undefined}
+          currentNoteId={undefined}
+          currentPath={undefined}
+          canEdit
+          offline={offline}
+          onDaily={noop}
+          onView={noop}
+          onSwitchVault={noop}
+          onNewVault={noop}
+          onRenameVault={noop}
+          onNewNote={noop}
+          onNewFolder={noop}
+          onDeleteFolder={noop}
+          onOpenNote={noop}
+          onTag={noop}
+          onClose={noop}
+        />
+      </QueryClientProvider>,
+    );
+  }
+  const tag = (html: string, needle: string) =>
+    [...html.matchAll(/<button[^>]*>/g)].map((m) => m[0]).find((b) => b.includes(needle)) ?? '';
+
+  it('sidebar: folders, tasks and trash are disabled offline; new notes and today’s note are not', () => {
+    const off = sidebar(true);
+    expect(tag(off, 'aria-label="New folder"')).toContain('disabled');
+    expect(tag(off, 'aria-label="New folder"')).toContain(`title="${OFFLINE_HINT}"`);
+    expect(off).toMatch(/<button[^>]*disabled=""[^>]*title="Not available offline"[^>]*>.*?Tasks/);
+    expect(off).toMatch(/<button[^>]*disabled=""[^>]*title="Not available offline"[^>]*>.*?Trash/);
+    expect(tag(off, 'aria-label="Delete empty folder Empty"')).toContain('disabled');
+    expect(off).toMatch(/<button[^>]*class="btn btn-quiet"[^>]*>(?:(?!disabled).)*New note/);
+
+    const on = sidebar(false);
+    expect(tag(on, 'aria-label="New folder"')).not.toContain('disabled');
+  });
+
+  it('vault settings can’t be saved offline (appearance stays local)', () => {
+    const html = renderToStaticMarkup(
+      <VaultSettingsForm
+        vault={vs('v', 'Personal', 'owner')}
+        notes={[]}
+        offline
+        onSave={async () => undefined}
+      />,
+    );
+    expect(tag(html, 'type="submit"')).toContain('disabled');
+    expect(html).toContain(OFFLINE_HINT);
+  });
+
+  it('search falls back to titles only, without asking the server', () => {
+    const html = renderToStaticMarkup(
+      <QuickSwitcher
+        vaultId="v"
+        notes={[n('a', 'Alpha.md')]}
+        canCreate
+        offline
+        onOpen={noop}
+        onCreate={noop}
+        onClose={noop}
+      />,
+    );
+    expect(html).toContain('Offline: searching note titles only.');
+    expect(html).not.toContain('searches note text only');
+  });
+});
+
+describe('another device edits the open note', () => {
+  const note = (version: number, body = 'theirs'): Note => ({
+    id: 'n',
+    path: 'n.md',
+    title: 'n',
+    tags: [],
+    version,
+    updatedAt: '',
+    updatedBy: 'other',
+    body,
+  });
+
+  it('updates the editor in place when it holds no local changes', () => {
+    expect(remoteUpdate({ hasLocalChanges: false, version: 3, text: 'mine' }, note(4))).toBe(
+      'replace',
+    );
+  });
+  it('leaves unsaved local changes alone (the save will 409 into the conflict flow)', () => {
+    expect(remoteUpdate({ hasLocalChanges: true, version: 3, text: 'mine' }, note(4))).toBe(
+      'ignore',
+    );
+  });
+  it('ignores versions the editor already has (its own saves, renames, restores)', () => {
+    expect(remoteUpdate({ hasLocalChanges: false, version: 4, text: 'x' }, note(4))).toBe('ignore');
+    expect(
+      remoteUpdate({ hasLocalChanges: false, version: 3, text: 'same' }, note(4, 'same')),
+    ).toBe('adopt');
+  });
+});
+
+describe('vault tree, local first', () => {
+  const tree = { folders: [], notes: [] };
+  it('syncs when online, then reads the local copy', async () => {
+    const calls: string[] = [];
+    const engine = {
+      online: true,
+      sync: async () => void calls.push('sync'),
+      readTree: async () => {
+        calls.push('read');
+        return tree;
+      },
+    };
+    expect(await treeQueryFn(engine, 'v', async () => tree)()).toBe(tree);
+    expect(calls).toEqual(['sync', 'read']);
+  });
+  it('offline: the local copy, or the network error when there is none', async () => {
+    const engine = { online: false, sync: async () => {}, readTree: async () => undefined };
+    await expect(
+      treeQueryFn(engine, 'v', async () => {
+        throw new TypeError('Failed to fetch');
+      })(),
+    ).rejects.toBeInstanceOf(TypeError);
+  });
+});

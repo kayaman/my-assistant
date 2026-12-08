@@ -6,6 +6,8 @@ type Props = {
   hasNote: boolean;
   backlinks: NoteMeta[] | undefined;
   backlinksError: unknown;
+  /** M10: backlinks come from the server. */
+  offline?: boolean;
   headings: Heading[];
   onOpenNote: (id: string) => void;
   onHeading: (line: number) => void;
@@ -24,6 +26,8 @@ export function RightPanel(props: Props) {
         <h2 id="bl-h">Linked from</h2>
         {!props.hasNote ? (
           <p className="panel-note">Open a note to see what links to it.</p>
+        ) : props.offline && !props.backlinks ? (
+          <p className="panel-note">Backlinks show up when you’re online.</p>
         ) : props.backlinksError ? (
           <p className="panel-note" role="alert">
             Couldn't load backlinks.

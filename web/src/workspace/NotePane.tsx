@@ -8,6 +8,8 @@ import { resolveConflict } from '../conflict';
 import { clearDraft, type Draft, draftOnOpen, stashDraft, takeDraft } from '../drafts';
 import { Editor, type EditorHandle } from '../editor/Editor';
 import type { LinkContext } from '../editor/livePreview';
+import { NotAvailableOffline, type SyncEngine } from '../offline/sync';
+import { OFFLINE_HINT, remoteUpdate } from '../offline/ui';
 import { dirname } from '../tree';
 import { Modal } from '../ui/Modal';
 
@@ -26,6 +28,10 @@ type Props = {
   vaultId: string;
   noteId: string;
   readOnly: boolean;
+  /** M10: reads local-first, saves through the outbox when offline. */
+  sync: SyncEngine;
+  /** M10: renaming needs the server. */
+  offline: boolean;
   links: LinkContext;
   linksKey: unknown;
   focusTitle: boolean;
@@ -41,20 +47,29 @@ type Props = {
   initialLine?: number;
 };
 
-/** `recovered`: unsaved text from an earlier visit, offered against `note` as a conflict. */
-type Session = { note: Note; key: number; forceSave?: boolean; recovered?: Draft };
+/**
+ * `recovered`: unsaved text from an earlier visit, offered against `note` as a conflict.
+ * `queued`: the note's text is still waiting in the offline outbox (M10).
+ */
+type Session = {
+  note: Note;
+  key: number;
+  forceSave?: boolean;
+  recovered?: Draft;
+  queued?: boolean;
+};
 
 export function NotePane(props: Props) {
-  const { vaultId, noteId, readOnly } = props;
+  const { vaultId, noteId, readOnly, sync } = props;
   const latest = useRef(props);
   latest.current = props;
 
   const q = useQuery({
     queryKey: ['note', vaultId, noteId],
-    queryFn: () => api.getNote(vaultId, noteId),
+    queryFn: () => sync.loadNote(vaultId, noteId),
     gcTime: 0,
     staleTime: Number.POSITIVE_INFINITY,
-    retry: (n, e) => !(e instanceof NotFoundError) && n < 2,
+    retry: (n, e) => !(e instanceof NotFoundError) && !(e instanceof NotAvailableOffline) && n < 2,
   });
 
   const [session, setSession] = useState<Session | null>(null);
@@ -68,14 +83,16 @@ export function NotePane(props: Props) {
 
   useEffect(() => {
     if (q.data && !session) {
+      const { note, pending } = q.data;
       // Text left unsaved last time (409, offline, tab closed) is offered back, never dropped.
       const stored = latest.current.readOnly ? undefined : takeDraft(vaultId, noteId);
-      const open = draftOnOpen(stored, q.data);
-      if (open.kind === 'drop') clearDraft(vaultId, noteId);
+      const open = draftOnOpen(stored, note);
+      // While the outbox still holds this text, its draft stays as the safety net.
+      if (open.kind === 'drop' && !pending) clearDraft(vaultId, noteId);
       const recovered = open.kind === 'offer' ? open.draft : undefined;
-      setSession({ note: q.data, key: 1, recovered });
-      setPath(q.data.path);
-      latest.current.onText(recovered?.body ?? q.data.body);
+      setSession({ note, key: 1, recovered, queued: pending });
+      setPath(note.path);
+      latest.current.onText(recovered?.body ?? note.body);
     }
   }, [q.data, session, vaultId, noteId]);
 
@@ -85,8 +102,10 @@ export function NotePane(props: Props) {
     const saver = new Autosaver({
       body: session.note.body,
       version: session.note.version,
+      queued: !!session.queued && !session.recovered && !session.forceSave,
       save: async (body, version) => {
-        const r = await api.saveNote(vaultId, noteId, version, { body });
+        const r = await latest.current.sync.save(vaultId, noteId, version, body);
+        if (r.kind === 'queued') return { kind: 'queued' };
         if (r.kind === 'conflict') return { kind: 'conflict', current: r.conflict.current };
         latest.current.onMeta(r.meta);
         return { kind: 'saved', version: r.meta.version };
@@ -118,6 +137,39 @@ export function NotePane(props: Props) {
   useEffect(() => {
     if (q.error instanceof NotFoundError) latest.current.onMissing();
   }, [q.error]);
+
+  // M10: what the sync engine learns about this note while it is open.
+  useEffect(
+    () =>
+      sync.onNote((e) => {
+        if (e.vaultId !== vaultId) return;
+        const saver = saverRef.current;
+        const id = sync.resolve(vaultId, noteId);
+        if (!saver) return;
+        if (e.kind === 'saved' && e.noteId === id) saver.acked(e.version, e.body);
+        else if (e.kind === 'conflict' && e.noteId === id) saver.recover(saver.text, e.current);
+        else if (e.kind === 'remote' && e.note.id === id) {
+          const action = remoteUpdate(
+            {
+              hasLocalChanges: saver.hasLocalChanges,
+              version: saver.state.version,
+              text: saver.text,
+            },
+            e.note,
+          );
+          if (action === 'ignore') return;
+          saver.setVersion(e.note.version, e.note.body);
+          setPath(e.note.path);
+          if (action === 'replace') {
+            editorRef.current?.replaceDoc(e.note.body);
+            latest.current.onText(e.note.body);
+          }
+        } else if (e.kind === 'gone' && e.noteId === id && !saver.hasLocalChanges) {
+          latest.current.onMissing();
+        }
+      }),
+    [sync, vaultId, noteId],
+  );
 
   // A 409 from autosave: let the owner's policy decide, or ask.
   // biome-ignore lint/correctness/useExhaustiveDependencies: replaceWith only calls state setters
@@ -170,8 +222,12 @@ export function NotePane(props: Props) {
   async function moveTo(newPath: string): Promise<string | undefined> {
     const saver = saverRef.current;
     if (!saver) return 'The note is still loading.';
+    if (latest.current.offline) return `${OFFLINE_HINT}: renaming needs a connection.`;
     await saver.flush();
     if (saver.state.status === 'conflict') return 'Resolve the save conflict first.';
+    if (saver.state.status === 'queued') {
+      return 'Your offline changes haven’t synced yet. Try again in a moment.';
+    }
     const body = saver.text;
     try {
       const r = await api.saveNote(vaultId, noteId, saver.state.version, { body, path: newPath });
@@ -219,17 +275,8 @@ export function NotePane(props: Props) {
     const saver = saverRef.current;
     if (!saver || !conflict) return;
     const base = path.replace(/\.md$/, '');
-    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '.');
-    let created: Note;
-    try {
-      created = await api.createNote(vaultId, { path: `${base} (my copy).md`, body: saver.text });
-    } catch (e) {
-      if (!(e instanceof PathTakenError)) throw e;
-      created = await api.createNote(vaultId, {
-        path: `${base} (my copy ${stamp}).md`,
-        body: saver.text,
-      });
-    }
+    // Through the sync engine: a free name ("… (my copy) 2.md"), and it works offline too.
+    const created = await sync.create(vaultId, `${base} (my copy).md`, saver.text);
     latest.current.onMeta(created);
     replaceWith(conflict);
     latest.current.onOpenNote(created.id);
@@ -240,10 +287,15 @@ export function NotePane(props: Props) {
     session?.recovered && conflict === session.note ? session.recovered.savedAt : undefined;
 
   if (q.isError && !(q.error instanceof NotFoundError)) {
+    const offlineMiss = q.error instanceof NotAvailableOffline;
     return (
       <div className="pane-message" role="alert">
-        <h2>Couldn't open this note</h2>
-        <p>{String(q.error)}</p>
+        <h2>{offlineMiss ? 'Not available offline yet' : "Couldn't open this note"}</h2>
+        <p>
+          {offlineMiss
+            ? 'This note hasn’t been downloaded to this device. It will be once you’re back online.'
+            : String(q.error)}
+        </p>
         <button type="button" className="btn" onClick={() => q.refetch()}>
           Try again
         </button>
@@ -264,6 +316,7 @@ export function NotePane(props: Props) {
         key={`${session.key}:${path}`}
         path={path}
         readOnly={readOnly}
+        locked={props.offline ? OFFLINE_HINT : undefined}
         autoFocus={props.focusTitle}
         onCommit={(title) => moveTo(dirname(path) ? `${dirname(path)}/${title}.md` : `${title}.md`)}
       />
@@ -319,11 +372,14 @@ export function NotePane(props: Props) {
 function TitleField({
   path,
   readOnly,
+  locked,
   autoFocus,
   onCommit,
 }: {
   path: string;
   readOnly: boolean;
+  /** Shown as a tooltip; the title can't be edited meanwhile (M10: offline). */
+  locked?: string | undefined;
   autoFocus: boolean;
   onCommit: (title: string) => Promise<string | undefined>;
 }) {
@@ -371,6 +427,8 @@ function TitleField({
         ref={ref}
         className="note-title"
         value={draft}
+        readOnly={!!locked}
+        title={locked}
         aria-label="Note title"
         aria-invalid={!!error}
         aria-describedby={error ? errId : undefined}
