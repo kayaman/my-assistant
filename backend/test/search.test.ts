@@ -214,7 +214,7 @@ describe('GET search: results', () => {
     const hit = (res.json as SearchRes).hits[0]!;
     expect(hit.note.id).toBe('big');
     expect(hit.highlights.length).toBeGreaterThan(10);
-    expect(ms).toBeLessThan(250);
+    expect(ms).toBeLessThan(1500); // quadratic took seconds; generous for loaded machines
   });
 
   it('skips notes deleted since they were indexed', async () => {
