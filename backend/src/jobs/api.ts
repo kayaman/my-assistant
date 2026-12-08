@@ -14,9 +14,9 @@ import type { JobEvent } from './run';
 import {
   createJob,
   exportObjectKey,
+  importObjectKey,
   type JobItem,
   type JobKind,
-  importObjectKey,
   markStarted,
   requireJob,
   toJob,

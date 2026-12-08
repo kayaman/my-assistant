@@ -115,7 +115,7 @@ describe('ExportFn', () => {
   it('a large export streams as a multipart upload', async () => {
     job();
     file('f1', 'big.bin');
-    const big = randomBytes(7 * 1024 * 1024).toString('base64'); // ~9.3 MB of text
+    const big = randomBytes(4.5 * 1024 * 1024).toString('base64'); // 6 MB: two parts
     objects.set('vaults/v1/files/f1@', big);
     const parts = new Map<number, Buffer>();
     s3.on(CreateMultipartUploadCommand).resolves({ UploadId: 'up1' });

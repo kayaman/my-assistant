@@ -15,14 +15,16 @@ import { queryAll } from '../db/batch';
 import { isVaultLive } from '../db/guards';
 import { fileObjectKey, noteObjectKey } from '../db/keys';
 import { BUCKET, s3 } from '../db/s3';
-import { checkAborted, type JobEvent, JobError, runJob } from './run';
+import { checkAborted, JobError, type JobEvent, runJob } from './run';
 import { exportObjectKey, type JobStats } from './store';
 
 export const ATTACHMENTS_DIR = 'attachments';
 
 type Entry = { path: string; key: string; versionId?: string; compress: boolean };
 
-async function plan(v: string): Promise<{ entries: Entry[]; notes: number; files: number; skipped: number }> {
+async function plan(
+  v: string,
+): Promise<{ entries: Entry[]; notes: number; files: number; skipped: number }> {
   const [notes, files] = await Promise.all([
     queryAll({
       KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
@@ -63,7 +65,13 @@ async function plan(v: string): Promise<{ entries: Entry[]; notes: number; files
   for (const i of files.sort((a, b) => String(a.name).localeCompare(String(b.name)))) {
     if (i.status !== 'ready' || typeof i.name !== 'string') continue;
     // Most attachments (images, pdfs, media) are compressed already.
-    if (add({ path: `${ATTACHMENTS_DIR}/${i.name}`, key: fileObjectKey(v, i.id as string), compress: false }))
+    if (
+      add({
+        path: `${ATTACHMENTS_DIR}/${i.name}`,
+        key: fileObjectKey(v, i.id as string),
+        compress: false,
+      })
+    )
       f++;
   }
   return { entries, notes: n, files: f, skipped };

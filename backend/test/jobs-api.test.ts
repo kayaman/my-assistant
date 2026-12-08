@@ -116,7 +116,10 @@ describe('POST /export', () => {
 
 describe('POST /import', () => {
   it('editor+: 201 with a presigned POST pinned to imports/{v}/{job}.zip, zip type, size range', async () => {
-    const res = await call('POST /api/vaults/{vaultId}/import', { sub: 'ed', body: { size: 1234 } });
+    const res = await call('POST /api/vaults/{vaultId}/import', {
+      sub: 'ed',
+      body: { size: 1234 },
+    });
     expect(res.status).toBe(201);
     const { job, upload } = res.json;
     expect(job).toMatchObject({ kind: 'import', status: 'queued' });
