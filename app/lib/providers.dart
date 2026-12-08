@@ -72,8 +72,30 @@ extension SyncLive on WidgetRef {
 
 /// Vault tree; invalidate after any create/rename/move/delete. Auto-disposed, so opening a
 /// vault again fetches it fresh; the workspace also refreshes it on app resume.
-final treeProvider =
-    FutureProvider.autoDispose.family<Tree, String>((ref, vaultId) => ref.watch(apiProvider).tree(vaultId));
+///
+/// With a sync engine (M10) it is local first: the held tree at once (plus notes created
+/// offline) while a sync runs in the background, whose results arrive as new states.
+/// Invalidating it starts another sync.
+final treeProvider = AsyncNotifierProvider.autoDispose.family<TreeNotifier, Tree, String>(TreeNotifier.new);
+
+class TreeNotifier extends AsyncNotifier<Tree> {
+  TreeNotifier(this.vaultId);
+  final String vaultId;
+
+  @override
+  Future<Tree> build() async {
+    final sync = ref.watch(vaultSyncProvider(vaultId));
+    if (sync == null) return ref.watch(apiProvider).tree(vaultId);
+    final sub = sync.trees.listen((t) => state = AsyncData(t));
+    ref.onDispose(sub.cancel);
+    await sync.open();
+    final held = sync.tree;
+    if (held == null) return sync.localTree();
+    // Offline, the engine's retry timer finds the way back; don't add failing requests.
+    if (sync.status.online) unawaited(sync.syncNow());
+    return held;
+  }
+}
 
 /// A vault's attachments, shared by the Files screen and note embeds (`![[name]]`), so an
 /// upload or delete refreshes both; invalidate after either.

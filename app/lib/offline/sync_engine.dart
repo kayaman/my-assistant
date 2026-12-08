@@ -33,6 +33,7 @@ class SyncStatus {
     this.online = true,
     this.syncing = false,
     this.pending = 0,
+    this.conflicts = 0,
     this.lastSynced,
     this.error,
   });
@@ -45,6 +46,9 @@ class SyncStatus {
 
   /// Outbox entries, including conflicts waiting for the user.
   final int pending;
+
+  /// Of [pending], the conflicts waiting for the user (not replayed until resolved).
+  final int conflicts;
   final DateTime? lastSynced;
 
   /// The last non-network failure (server error, a refused replay), if any.
@@ -150,6 +154,7 @@ class VaultSync {
         online: _online,
         syncing: _syncing,
         pending: _outbox.length,
+        conflicts: _outbox.where((e) => e is SaveEntry && e.conflict != null).length,
         lastSynced: _lastSynced,
         error: _error,
       );
@@ -417,6 +422,13 @@ class VaultSync {
     _timer = Timer(delay, () => unawaited(syncNow()));
   }
 
+  /// A request got an answer: the server is reachable (shown at once, mid-run).
+  void _markOnline() {
+    if (_online) return;
+    _online = true;
+    _emitStatus();
+  }
+
   /// A request outside a sync run found no network: go offline and retry with backoff.
   void _wentOffline() {
     final was = _online;
@@ -460,6 +472,7 @@ class VaultSync {
     final WriteResult r;
     try {
       r = await api.saveNote(vaultId, entry.noteId, entry.baseVersion, entry.body);
+      _markOnline();
     } on NotFoundException {
       // Deleted on the server while edited here: keep the text as a new note at its last
       // known path rather than lose it.
@@ -515,6 +528,7 @@ class VaultSync {
       final path = n == 1 ? entry.path : numberedPath(entry.path, n);
       try {
         made = await api.createNote(vaultId, path, body: entry.body);
+        _markOnline();
       } on PathTakenException {
         if (n >= _maxCreateAttempts) rethrow;
       }

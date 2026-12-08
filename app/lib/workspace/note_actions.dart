@@ -1,5 +1,6 @@
 // The per-note actions menu, shared by the tree rows and the open note's header. Viewers
 // only get what doesn't write to the vault: pin (pins are per user), share, copy link.
+// Offline (M10) only share and copy link stay enabled.
 import 'package:flutter/material.dart';
 
 import '../api/models.dart';
@@ -13,11 +14,15 @@ class NoteActionsMenu extends StatelessWidget {
     required this.canEdit,
     required this.pinned,
     required this.onSelected,
+    this.online = true,
   });
 
   final NoteMeta note;
   final bool canEdit;
   final bool pinned;
+
+  /// False disables what needs the server (pins, rename/move, publish, trash).
+  final bool online;
   final void Function(NoteAction action) onSelected;
 
   @override
@@ -28,19 +33,19 @@ class NoteActionsMenu extends StatelessWidget {
       onSelected: onSelected,
       itemBuilder: (_) => [
         if (pinned)
-          const PopupMenuItem(value: NoteAction.unpin, child: Text('Unpin'))
+          PopupMenuItem(value: NoteAction.unpin, enabled: online, child: const Text('Unpin'))
         else
-          const PopupMenuItem(value: NoteAction.pin, child: Text('Pin')),
+          PopupMenuItem(value: NoteAction.pin, enabled: online, child: const Text('Pin')),
         const PopupMenuItem(value: NoteAction.share, child: Text('Share…')),
         if (published) const PopupMenuItem(value: NoteAction.copyLink, child: Text('Copy public link')),
         if (canEdit) ...[
           const PopupMenuDivider(),
-          const PopupMenuItem(value: NoteAction.rename, child: Text('Rename or move')),
+          PopupMenuItem(value: NoteAction.rename, enabled: online, child: const Text('Rename or move')),
           if (published)
-            const PopupMenuItem(value: NoteAction.unpublish, child: Text('Stop publishing'))
+            PopupMenuItem(value: NoteAction.unpublish, enabled: online, child: const Text('Stop publishing'))
           else
-            const PopupMenuItem(value: NoteAction.publish, child: Text('Publish to the web')),
-          const PopupMenuItem(value: NoteAction.trash, child: Text('Move to trash')),
+            PopupMenuItem(value: NoteAction.publish, enabled: online, child: const Text('Publish to the web')),
+          PopupMenuItem(value: NoteAction.trash, enabled: online, child: const Text('Move to trash')),
         ],
       ],
     );

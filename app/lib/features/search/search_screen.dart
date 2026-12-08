@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/models.dart';
+import '../../offline/sync_engine.dart' show isNetworkError;
 import '../../providers.dart';
 
 const searchDebounce = Duration(milliseconds: 250);
@@ -100,6 +101,21 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   List<SearchHit> _hits = const [];
   Object? _error;
 
+  /// M10: the hits are a title search of the local copy (offline).
+  bool _titlesOnly = false;
+
+  /// Offline fallback: notes of the local tree whose title contains every word of [q].
+  List<SearchHit>? _titleHits(String q) {
+    final notes = ref.read(treeProvider(widget.vault.id)).value?.notes;
+    if (notes == null) return null;
+    final words = q.toLowerCase().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    return [
+      for (final n in notes)
+        if (words.every(n.title.toLowerCase().contains))
+          SearchHit(note: n, snippet: '', highlights: const [], score: 0),
+    ]..sort((a, b) => a.note.title.toLowerCase().compareTo(b.note.title.toLowerCase()));
+  }
+
   @override
   void dispose() {
     _debounce?.cancel();
@@ -129,15 +145,24 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       _status = _Status.loading;
       _error = null;
     });
+    void show(List<SearchHit> hits, {required bool titlesOnly}) => setState(() {
+          _status = _Status.done;
+          _hits = hits;
+          _titlesOnly = titlesOnly;
+        });
+    final online = ref.read(syncStatusProvider(widget.vault.id)).value?.online ?? true;
+    if (!online) {
+      final local = _titleHits(q);
+      if (local != null) return show(local, titlesOnly: true);
+    }
     try {
       final hits = await ref.read(apiProvider).search(widget.vault.id, q, limit: searchLimit);
       if (!mounted || seq != _seq) return;
-      setState(() {
-        _status = _Status.done;
-        _hits = hits;
-      });
+      show(hits, titlesOnly: false);
     } catch (e) {
       if (!mounted || seq != _seq) return;
+      final local = isNetworkError(e) ? _titleHits(q) : null;
+      if (local != null) return show(local, titlesOnly: true);
       setState(() {
         _status = _Status.error;
         _error = e;
@@ -197,7 +222,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           Padding(
             padding: const EdgeInsets.all(8),
             child: Text(
-              'Results can lag recent edits by a few seconds.',
+              _titlesOnly
+                  ? 'Offline: searching titles only. Full-text search needs a connection.'
+                  : 'Results can lag recent edits by a few seconds.',
               style: theme.textTheme.bodySmall,
             ),
           ),

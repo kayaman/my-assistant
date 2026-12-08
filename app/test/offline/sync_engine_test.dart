@@ -465,6 +465,34 @@ void main() {
       });
     });
 
+    test('a replayed save that gets through means online at once, mid-run', () {
+      fakeAsync((async) {
+        setServer([note('n1', version: 3), note('n2', version: 1)]);
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', any(), any(), any())).thenThrow(offline);
+        unawaited(e.save('n1', 3, 'a'));
+        async.flushMicrotasks();
+        unawaited(e.save('n2', 1, 'b'));
+        async.flushMicrotasks();
+        expect(e.status.online, isFalse);
+        final slow = Completer<WriteResult>();
+        when(() => api.saveNote('v1', 'n1', 3, 'a')).thenAnswer((_) async => Saved(meta('n1', version: 4)));
+        when(() => api.saveNote('v1', 'n2', 1, 'b')).thenAnswer((_) => slow.future);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        expect(e.status.online, isTrue);
+        expect(e.status.syncing, isTrue);
+        expect(e.status.pending, 1);
+        slow.complete(Saved(meta('n2', version: 2)));
+        async.flushMicrotasks();
+        expect(e.status.pending, 0);
+        e.dispose();
+      });
+    });
+
     test('a 409 on replay becomes a waiting conflict; it is never overwritten or replayed', () {
       fakeAsync((async) {
         when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(offline);
@@ -484,6 +512,7 @@ void main() {
         expect(e.conflictFor('n1')!.local, 'mine');
         expect(e.conflictFor('n1')!.server.body, 'theirs');
         expect(e.status.pending, 1);
+        expect(e.status.conflicts, 1);
         clearInteractions(api);
         unawaited(e.syncNow());
         async.flushMicrotasks();
