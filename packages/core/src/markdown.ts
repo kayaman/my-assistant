@@ -56,6 +56,33 @@ function frontmatterTags(front: string[]): string[] {
   return out;
 }
 
+/**
+ * For each line, whether it belongs to a fenced code block (fence lines included). An unclosed
+ * fence runs to the end of the note. Same rules as stripFences, but keeps line positions.
+ */
+export function fenceMask(lines: string[]): boolean[] {
+  const mask: boolean[] = [];
+  let fence: { ch: string; len: number } | undefined;
+  for (const line of lines) {
+    if (fence) {
+      mask.push(true);
+      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      const run = close?.[1] ?? '';
+      if (run[0] === fence.ch && run.length >= fence.len) fence = undefined;
+      continue;
+    }
+    const open = FENCE_OPEN.exec(line);
+    const run = open?.[1];
+    if (run && !(run[0] === '`' && (open?.[2] ?? '').includes('`'))) {
+      fence = { ch: run[0] ?? '`', len: run.length };
+      mask.push(true);
+      continue;
+    }
+    mask.push(false);
+  }
+  return mask;
+}
+
 /** Drop fenced code blocks (an unclosed fence runs to the end of the note). */
 function stripFences(lines: string[]): string[] {
   const out: string[] = [];
@@ -78,8 +105,11 @@ function stripFences(lines: string[]): string[] {
   return out;
 }
 
-/** Blank out inline code spans: a backtick run closed by a run of equal length. */
-function stripInlineCode(line: string): string {
+/**
+ * Blank out inline code spans (a backtick run closed by a run of equal length) with spaces,
+ * keeping the line's length so match offsets still index the original line.
+ */
+export function maskInlineCode(line: string): string {
   let out = '';
   let i = 0;
   while (i < line.length) {
@@ -107,7 +137,7 @@ function stripInlineCode(line: string): string {
       out += run; // no closer: literal backticks
       i = j;
     } else {
-      out += ' ';
+      out += ' '.repeat(end - i);
       i = end;
     }
   }
@@ -132,7 +162,7 @@ export function parseNote(md: string): ParsedNote {
   const links: NoteLink[] = [];
   const seenLinks = new Set<string>();
 
-  for (const line of stripFences(body).map(stripInlineCode)) {
+  for (const line of stripFences(body).map(maskInlineCode)) {
     for (const m of line.matchAll(WIKILINK)) {
       const [targetPart = '', ...aliasParts] = (m[1] ?? '').split('|');
       const alias = aliasParts.join('|').trim();

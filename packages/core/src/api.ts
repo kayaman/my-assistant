@@ -31,7 +31,15 @@
  */
 import type { Role } from './roles';
 
-export type VaultSummary = { id: string; name: string; role: Role };
+export type VaultSummary = {
+  id: string;
+  name: string;
+  role: Role;
+  /** M9: vault-wide settings (defaults applied when unset). */
+  settings: VaultSettings;
+  /** M9: the caller's pinned note ids in this vault, in pin order. */
+  pins: string[];
+};
 export type Me = { user: { id: string; email: string; name: string }; vaults: VaultSummary[] };
 
 export type NoteMeta = {
@@ -44,13 +52,16 @@ export type NoteMeta = {
   version: number;
   updatedAt: string;
   updatedBy: string;
+  /** M9: set while the note is published at /p/<publicToken>. */
+  publicToken?: string;
 };
 export type Note = NoteMeta & { body: string };
 
 export type Tree = { folders: string[]; notes: NoteMeta[] };
 
 export type CreateVaultReq = { name: string };
-export type RenameVaultReq = { name: string };
+/** PATCH /api/vaults/{id}: rename and/or change settings (owner). At least one field. */
+export type RenameVaultReq = { name?: string; settings?: Partial<VaultSettings> };
 export type CreateFolderReq = { path: string };
 export type CreateNoteReq = { path: string; body?: string };
 export type SaveNoteReq = { body: string; path?: string };
@@ -85,7 +96,12 @@ export type ErrorCode =
   | 'invalid_email'
   | 'member_not_found'
   | 'confirm_mismatch'
-  | 'account_deleted';
+  | 'account_deleted'
+  | 'trash_not_found'
+  | 'too_many_pins'
+  | 'job_not_found'
+  | 'import_too_large'
+  | 'invalid_archive';
 export type ApiError = { error: ErrorCode | (string & {}) };
 
 /** Max note body size accepted by PUT/POST (bytes, UTF-8). */
@@ -183,3 +199,113 @@ export type ChangeRoleReq = { role: Exclude<Role, 'owner'> };
  */
 export type DeleteAccountReq = { confirm: string };
 export type DeleteAccountRes = { deletedVaults: string[] };
+
+/* ─────────────────────────────── M9: power features ───────────────────────────────
+ * Vault settings (daily notes, templates)
+ *   PATCH  /api/vaults/{vaultId}       RenameVaultReq      -> 200 VaultSummary          (owner)
+ *          settings fields are validated: folders are normalized paths ('' = vault root),
+ *          dailyFormat uses formatDate tokens and must yield a valid file name.
+ *
+ * Trash (30 days; expired items are purged automatically)
+ *   DELETE /api/vaults/{vaultId}/notes/{noteId}  [If-Match]   -> 204  now MOVES TO TRASH (editor)
+ *   DELETE /api/vaults/{vaultId}/files/{fileId}              -> 204  now MOVES TO TRASH (editor)
+ *          Trashing frees the path/name, drops tags/links/search entries and unpublishes.
+ *   GET    /api/vaults/{vaultId}/trash                         -> TrashRes              (viewer)
+ *   POST   /api/vaults/{vaultId}/trash/notes/{noteId}/restore  -> 200 NoteMeta          (editor)
+ *   POST   /api/vaults/{vaultId}/trash/files/{fileId}/restore  -> 200 FileMeta          (editor)
+ *          If the old path/name is taken, restores as '<name> (restored)[ n].<ext>'.
+ *   DELETE /api/vaults/{vaultId}/trash/notes/{noteId}          -> 204 purge one         (editor)
+ *   DELETE /api/vaults/{vaultId}/trash/files/{fileId}          -> 204 purge one         (editor)
+ *   DELETE /api/vaults/{vaultId}/trash                         -> 204 empty trash       (editor)
+ *          404 'trash_not_found' for an unknown/expired trash item.
+ *
+ * Rename relinks: a PUT that changes a note's path answers as before; the server then
+ * asynchronously rewrites [[links]] in the notes linking to it (rewriteWikilinks), saving them as
+ * new versions by the renaming user. Clients may see those notes change a few seconds later.
+ *
+ * Tasks
+ *   GET    /api/vaults/{vaultId}/tasks?status=open|done|all (default open) -> TasksRes (viewer)
+ *          Eventually consistent like search. Toggling is client-side: GET the note,
+ *          toggleTaskLine(body, line, text) and PUT with If-Match (undefined = list is stale).
+ *
+ * Pins (per user, per vault; recent notes are tracked client-side per device)
+ *   PUT    /api/vaults/{vaultId}/pins        PinsReq           -> 200 PinsRes          (viewer)
+ *          Max MAX_PINS ids (400 'too_many_pins'); unknown ids are dropped.
+ *
+ * Public links (read-only, no sign-in)
+ *   POST   /api/vaults/{vaultId}/notes/{noteId}/publish       -> 200 PublishRes        (editor)
+ *          Idempotent: returns the existing token if already published.
+ *   DELETE /api/vaults/{vaultId}/notes/{noteId}/publish       -> 204                   (editor)
+ *   GET    /api/public/{token}                 NO AUTH        -> PublicNote | 404 not_found
+ *   GET    /api/public/{token}/files/{name}    NO AUTH        -> 302 to a short-lived presigned
+ *          GET of the attachment named `name` (case-insensitive) in that note's vault, only if
+ *          the note's current body embeds it (![[name]]); else 404.
+ *          Both public routes send 'X-Robots-Tag: noindex' and are rate limited.
+ *          The page URL is https://<domain>/p/<token>.
+ *
+ * Export / import (asynchronous jobs)
+ *   POST   /api/vaults/{vaultId}/export                       -> 202 JobRes            (viewer)
+ *          Zip of all notes (current versions, at their paths) + attachments under
+ *          'attachments/<name>'.
+ *   POST   /api/vaults/{vaultId}/import          ImportReq    -> 201 ImportStartRes    (editor)
+ *          Presigned POST for a .zip of at most MAX_IMPORT_BYTES ('import_too_large').
+ *   POST   /api/vaults/{vaultId}/import/{jobId}/start         -> 202 JobRes            (editor)
+ *          .md -> notes at their paths ('<name> (imported).md' on conflict); other files ->
+ *          attachments (renamed on conflict, embeds rewritten); .obsidian/, .trash/ and dotfiles
+ *          skipped. 'invalid_archive' in Job.error for a bad zip.
+ *   GET    /api/vaults/{vaultId}/jobs/{jobId}                 -> 200 Job | 404 job_not_found
+ *          Jobs are kept 7 days; export zips 1 day.
+ */
+export type VaultSettings = {
+  /** Folder for daily notes; '' = vault root. */
+  dailyFolder: string;
+  /** formatDate pattern for the daily note's file name (may contain '/'). */
+  dailyFormat: string;
+  /** Note path used as the daily note template, if any. */
+  dailyTemplate?: string;
+  /** Folder whose notes are offered as templates. */
+  templatesFolder: string;
+};
+export const DEFAULT_VAULT_SETTINGS: VaultSettings = {
+  dailyFolder: 'Journal',
+  dailyFormat: 'YYYY-MM-DD',
+  templatesFolder: 'Templates',
+};
+
+export type TrashedNote = NoteMeta & { deletedAt: string; deletedBy: string; expiresAt: string };
+export type TrashedFile = FileMeta & { deletedAt: string; deletedBy: string; expiresAt: string };
+export type TrashRes = { notes: TrashedNote[]; files: TrashedFile[] };
+
+export type VaultTask = {
+  noteId: string;
+  path: string;
+  title: string;
+  /** 1-based line in the note body. */
+  line: number;
+  text: string;
+  done: boolean;
+};
+export type TasksRes = { tasks: VaultTask[] };
+
+export const MAX_PINS = 50;
+export type PinsReq = { noteIds: string[] };
+export type PinsRes = { noteIds: string[] };
+
+export type PublishRes = { token: string; url: string };
+export type PublicNote = { title: string; body: string; updatedAt: string };
+
+export const MAX_IMPORT_BYTES = 500 * 1024 * 1024;
+export type ImportReq = { size: number };
+export type JobStatus = 'queued' | 'running' | 'done' | 'failed';
+export type Job = {
+  id: string;
+  kind: 'export' | 'import';
+  status: JobStatus;
+  createdAt: string;
+  /** Export: presigned download URL once done (expires with the zip). */
+  url?: string;
+  error?: ErrorCode | (string & {});
+  stats?: { notes: number; files: number; skipped: number; renamed: number };
+};
+export type JobRes = { job: Job };
+export type ImportStartRes = { job: Job; upload: { url: string; fields: Record<string, string> } };
