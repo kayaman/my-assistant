@@ -1,6 +1,7 @@
 /** Applying queued note changes to a vault's index, or rebuilding it from scratch. */
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb, TABLE } from '../db/client';
+import { isVaultLive } from '../db/guards';
 import { keys, noteObjectKey } from '../db/keys';
 import { getBody } from '../db/s3';
 import { listNoteItems } from '../repo/notes';
@@ -74,8 +75,17 @@ export async function rebuildIndex(v: string): Promise<SearchIndex> {
  * Applies one vault's messages (in queue order) to its index and saves it once. A missing,
  * unreadable or outdated index, or a `rebuild` message, means a full rebuild instead, which
  * already reflects every message in the batch.
+ *
+ * A vault that is being deleted (META marked `deleting`) or already purged (no META) is
+ * skipped and its messages acknowledged: writing its index would recreate an object under the
+ * prefix the purge is emptying. META is checked before the work and again right before the
+ * save, so only a save already in flight when the purge starts can slip through.
  */
 export async function indexVault(v: string, msgs: readonly IndexMessage[]): Promise<void> {
+  if (!(await isVaultLive(v))) {
+    console.info(`search: vault ${v} is deleted or being deleted; skipping its index`);
+    return;
+  }
   const loaded = msgs.some((m) => m.op === 'rebuild') ? undefined : await loadIndex(v);
   let ms: SearchIndex;
   if (loaded?.kind === 'ok') {
@@ -99,6 +109,10 @@ export async function indexVault(v: string, msgs: readonly IndexMessage[]): Prom
     if (loaded?.kind === 'corrupt')
       console.warn(`index of ${v} unreadable; rebuilding`, loaded.error);
     ms = await rebuildIndex(v);
+  }
+  if (!(await isVaultLive(v))) {
+    console.info(`search: vault ${v} started deleting during indexing; not saving`);
+    return;
   }
   await saveIndex(v, ms);
 }
