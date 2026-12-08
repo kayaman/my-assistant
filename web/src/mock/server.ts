@@ -227,6 +227,12 @@ for (const s of seed) {
   for (const [path, body, by, daysAgo] of s.trashed ?? []) {
     trashNote(v, insertNote(v, path, body, by), by, Date.now() - daysAgo * 86_400_000);
   }
+  for (const [path, token] of s.published ?? []) {
+    const n = [...v.notes.values()].find((x) => x.path === path);
+    if (!n) continue;
+    n.publicToken = token;
+    published.set(token, { vaultId: v.id, noteId: n.id });
+  }
   v.pins = (s.pins ?? []).flatMap((p) => [...v.notes.values()].find((n) => n.path === p)?.id ?? []);
   vaults.set(v.id, v);
 }

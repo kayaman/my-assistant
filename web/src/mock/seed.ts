@@ -10,6 +10,8 @@ export type SeedVault = {
   settings?: Partial<VaultSettings>;
   pins?: string[];
   trashed?: [path: string, body: string, deletedBy: string, daysAgo: number][];
+  /** Notes published at /p/<token> from the start (try /p/demo-notes-app). */
+  published?: [path: string, token: string][];
 };
 
 export const seed: SeedVault[] = [
@@ -20,6 +22,7 @@ export const seed: SeedVault[] = [
     folders: ['Journal', 'Projects', 'Projects/Notes app', 'Reading', 'Templates'],
     settings: { dailyTemplate: 'Templates/Daily.md' },
     pins: ['Projects/Notes app.md'],
+    published: [['Projects/Notes app.md', 'demo-notes-app']],
     trashed: [
       ['Old ideas.md', 'Things I no longer need.\n\n- [ ] Learn the banjo', 'u-ana', 3],
       ['Projects/Draft plan.md', 'A first draft, replaced by [[Notes app]].', 'u-dev', 27],
