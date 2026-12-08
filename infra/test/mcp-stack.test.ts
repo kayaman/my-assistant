@@ -96,14 +96,15 @@ describe('MCP auth (Cognito)', () => {
     expect(scopes).toContain('https://notes.magj.dev/mcp/notes');
   }, 60_000);
 
-  it('McpClient: public, code grant only, openid/email/profile + the MCP scope', () => {
+  // McpFn only uses sub: email/profile would just widen what an MCP token carries.
+  it('McpClient: public, code grant only, openid + the MCP scope (no email/profile)', () => {
     const [, c] = mcpClient();
     const p = c.Properties;
     expect(p.GenerateSecret).toBe(false);
     expect(p.AllowedOAuthFlows).toEqual(['code']);
     expect(p.AllowedOAuthFlowsUserPoolClient).toBe(true);
     expect(p.AllowedOAuthScopes.map((s: unknown) => scopeName(t, s)).sort()).toEqual(
-      ['email', 'openid', 'profile', SCOPE].sort(),
+      ['openid', SCOPE].sort(),
     );
   });
 
@@ -164,6 +165,11 @@ describe('McpFn', () => {
     expect(fn.Properties.Architectures).toEqual(['arm64']);
     expect(fn.Properties.MemorySize).toBe(512);
     expect(fn.Properties.Timeout).toBe(29);
+  });
+
+  it('has a reserved concurrency, so MCP traffic cannot starve ApiFn (like the job functions)', () => {
+    const [, fn] = byLogicalId(t, 'AWS::Lambda::Function', 'McpFn');
+    expect(fn.Properties.ReservedConcurrentExecutions).toBe(10);
   });
 
   it('env: the data env of ApiFn plus the pool, MCP client, scope and resource', () => {
@@ -251,12 +257,14 @@ describe('MCP routes', () => {
     }
   });
 
-  it('are throttled at 10 rps, burst 20, after the routes exist', () => {
+  // A route's throttle is one stage-wide bucket shared by every caller: 10/20 let a single
+  // anonymous client lock everyone out.
+  it('are throttled at 50 rps, burst 100, after the routes exist', () => {
     const [, stage] = byLogicalId(t, 'AWS::ApiGatewayV2::Stage', 'ApiDefaultStage');
     for (const key of MCP_ROUTES) {
       expect(stage.Properties.RouteSettings[key], key).toEqual({
-        ThrottlingRateLimit: 10,
-        ThrottlingBurstLimit: 20,
+        ThrottlingRateLimit: 50,
+        ThrottlingBurstLimit: 100,
       });
     }
     const ids = Object.entries(t.findResources('AWS::ApiGatewayV2::Route'))

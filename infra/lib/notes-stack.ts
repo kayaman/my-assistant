@@ -44,9 +44,14 @@ const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 /** Per-route throttling of the unauthenticated public-link routes (requests/s, burst). */
 const PUBLIC_RATE = 20;
 const PUBLIC_BURST = 40;
-/** Per-route throttling of the MCP routes (they validate tokens in McpFn, not API Gateway). */
-const MCP_RATE = 10;
-const MCP_BURST = 20;
+/**
+ * Per-route throttling of the MCP routes (they validate tokens in McpFn, not API Gateway). It is
+ * one stage-wide bucket shared by every caller, so it must leave room for all users at once.
+ */
+const MCP_RATE = 50;
+const MCP_BURST = 100;
+/** McpFn's reserved concurrency: caps its cost and keeps it from starving ApiFn. */
+const MCP_CONCURRENCY = 10;
 /** Claude Code's fixed OAuth loopback port (`claude mcp add ... --callback-port 33418`). */
 const CLAUDE_CODE_CALLBACK_PORT = 33418;
 
@@ -210,10 +215,9 @@ export class NotesStack extends Stack {
       ],
       oAuth: {
         flows: { authorizationCodeGrant: true },
+        // McpFn identifies the caller by sub only: no email/profile in MCP tokens.
         scopes: [
           cognito.OAuthScope.OPENID,
-          cognito.OAuthScope.EMAIL,
-          cognito.OAuthScope.PROFILE,
           cognito.OAuthScope.resourceServer(mcpResourceServer, mcpNotesScope),
         ],
         callbackUrls: [
@@ -677,6 +681,7 @@ export class NotesStack extends Stack {
       architecture: lambda.Architecture.ARM_64,
       memorySize: 512,
       timeout: Duration.seconds(29),
+      reservedConcurrentExecutions: MCP_CONCURRENCY,
       projectRoot: here('../..'),
       depsLockFilePath: here('../../pnpm-lock.yaml'),
       bundling: { format: OutputFormat.ESM, minify: true, sourceMap: true },

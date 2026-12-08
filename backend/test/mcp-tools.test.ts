@@ -72,12 +72,18 @@ describe('tools/list', () => {
     const writes = ['create_note', 'update_note', 'append_to_note', 'set_task', 'open_daily_note'];
     expect([...byName.keys()].sort()).toEqual([...reads, ...writes].sort());
     for (const r of reads) expect(byName.get(r)?.annotations?.readOnlyHint).toBe(true);
-    for (const w of writes) {
+    for (const w of writes.filter((w) => w !== 'update_note')) {
       expect(byName.get(w)?.annotations).toMatchObject({
         readOnlyHint: false,
         destructiveHint: false,
       });
     }
+    // update_note replaces the whole body; a retry with the same version conflicts.
+    expect(byName.get('update_note')?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+    });
   });
 });
 
@@ -324,6 +330,80 @@ describe('update_note', () => {
     expect((await body(n.id)).body).toBe('two');
   });
 
+  it('expected_id: a note replaced at the same path since the read is refused', async () => {
+    const old = await mkNote('a.md', 'one');
+    await call('DELETE /api/vaults/{vaultId}/notes/{noteId}', { params: { noteId: old.id } });
+    const fresh = await mkNote('a.md', 'someone else');
+    expect(fresh.id).not.toBe(old.id);
+    const res = await tool('update_note', {
+      vault: 'v1',
+      note: 'a.md',
+      body: 'mine',
+      expected_version: 1,
+      expected_id: old.id,
+    });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/replaced since you read it; re-read it/);
+    expect((await body(fresh.id)).body).toBe('someone else');
+  });
+
+  it('expected_id: the matching id saves', async () => {
+    const n = await mkNote('a.md', 'one');
+    const res = await tool('update_note', {
+      vault: 'v1',
+      note: 'a',
+      body: 'two',
+      expected_version: 1,
+      expected_id: n.id,
+    });
+    expect(res.isError).toBe(false);
+    expect((await body(n.id)).body).toBe('two');
+  });
+
+  it('expected_id is in the schema; the description and instructions ask for it', async () => {
+    const list = await rpc('tools/list');
+    const upd = (
+      list.json.result as {
+        tools: { name: string; description: string; inputSchema: { properties: object } }[];
+      }
+    ).tools.find((t) => t.name === 'update_note');
+    expect(upd?.inputSchema.properties).toHaveProperty('expected_id');
+    expect(upd?.description).toMatch(/expected_id/);
+    const init = await rpc('initialize', {
+      protocolVersion: '2025-11-25',
+      capabilities: {},
+      clientInfo: { name: 'test', version: '1' },
+    });
+    expect((init.json.result as { instructions: string }).instructions).toMatch(/expected_id/);
+  });
+
+  it('a note longer than read_note shows is refused (its body was cut), nothing saved', async () => {
+    const big = 'x'.repeat(100_001);
+    const n = await mkNote('big.md', big);
+    const res = await tool('update_note', {
+      vault: 'v1',
+      note: n.id,
+      body: 'x'.repeat(100_000),
+      expected_version: 1,
+    });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/append_to_note/);
+    expect(res.text).toMatch(/set_task/);
+    expect(await body(n.id)).toEqual(expect.objectContaining({ body: big, version: 1 }));
+  });
+
+  it('a note of exactly the read_note cap can still be replaced', async () => {
+    const n = await mkNote('edge.md', 'x'.repeat(100_000));
+    const res = await tool('update_note', {
+      vault: 'v1',
+      note: n.id,
+      body: 'short',
+      expected_version: 1,
+    });
+    expect(res.isError).toBe(false);
+    expect((await body(n.id)).body).toBe('short');
+  });
+
   it('viewers cannot write', async () => {
     const n = await mkNote('a.md', 'one');
     const res = await tool(
@@ -462,6 +542,16 @@ describe('open_daily_note', () => {
     );
     const bad = await tool('open_daily_note', { vault: 'v1', date: '31/01/2026' });
     expect(bad.isError).toBe(true);
+  });
+
+  it('years before 1000 are refused, not read as 19xx', async () => {
+    for (const date of ['0099-01-31', '0026-12-08', '0999-12-31']) {
+      const res = await tool('open_daily_note', { vault: 'v1', date });
+      expect(res.isError).toBe(true);
+      expect(res.text).toMatch(/Invalid date/);
+    }
+    const ok = await tool('open_daily_note', { vault: 'v1', date: '1000-01-01' });
+    expect(ok.json).toEqual(expect.objectContaining({ path: 'Journal/1000-01-01.md' }));
   });
 
   it('a viewer can open an existing daily note but not create one', async () => {

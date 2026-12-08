@@ -43,7 +43,7 @@ export function token(over: Record<string, unknown> = {}): string {
     iss: ISSUER,
     client_id: CLIENT,
     token_use: 'access',
-    scope: `openid email ${SCOPE}`,
+    scope: `openid ${SCOPE}`,
     auth_time: now - 10,
     iat: now - 10,
     exp: now + 3600,
