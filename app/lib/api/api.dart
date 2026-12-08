@@ -148,7 +148,9 @@ abstract interface class NotesApi {
   Future<PublishRes> publish(String vaultId, String noteId);
   Future<void> unpublish(String vaultId, String noteId);
 
-  Future<Job> startExport(String vaultId);
+  /// The whole vault, or with [folder] only the notes under it (paths relative to it) plus
+  /// the attachments those notes embed.
+  Future<Job> startExport(String vaultId, {String? folder});
 
   /// Asks for a presigned POST for a zip of [size] bytes (at most [maxImportBytes]), streams
   /// [read] to S3, then starts the import job.

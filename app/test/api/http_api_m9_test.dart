@@ -217,6 +217,22 @@ void main() {
       expect(done.url, 'https://s3.test/z.zip');
     });
 
+    test('a vault export sends no body', () async {
+      final a = api((r) async => json({'job': job('queued')}, 202));
+      await a.startExport('v1');
+      expect((requests.single as http.Request).body, isEmpty);
+    });
+
+    test('folder export: the same route with { folder }', () async {
+      final a = api((r) async => json({'job': job('queued')}, 202));
+      final j = await a.startExport('v1', folder: 'Projects/Client A');
+      expect(j.status, JobStatus.queued);
+      final r = requests.single as http.Request;
+      expect(r.method, 'POST');
+      expect(url(0), 'https://api.test/api/vaults/v1/export');
+      expect(jsonDecode(r.body), {'folder': 'Projects/Client A'});
+    });
+
     test('job stats and error', () {
       final j = Job.fromJson(job('failed', kind: 'import', extra: {
         'error': 'invalid_archive',

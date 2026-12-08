@@ -392,7 +392,13 @@ class HttpNotesApi implements NotesApi {
   static Job _job(Map<String, dynamic> j) => Job.fromJson((j['job'] as Map<String, dynamic>?) ?? j);
 
   @override
-  Future<Job> startExport(String vaultId) async => _job(_json(await _send('POST', '${_vault(vaultId)}/export')));
+  Future<Job> startExport(String vaultId, {String? folder}) async {
+    final path = '${_vault(vaultId)}/export';
+    if (folder == null) return _job(_json(await _send('POST', path)));
+    // Folder export: the export start request plus `folder` (packages/core/src/api.ts, added
+    // alongside the backend's folder filter). The whole folder contract lives here.
+    return _job(await _write('POST', path, {'folder': folder}));
+  }
 
   @override
   Future<Job> job(String vaultId, String jobId) async => _job(await _get('${_vault(vaultId)}/jobs/${_enc(jobId)}'));
