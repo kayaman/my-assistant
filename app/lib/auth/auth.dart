@@ -2,7 +2,8 @@
 // system browser (Google blocks embedded webviews). Registered callbacks (infra):
 //   mobile  : notes://callback        logout notes://signout
 //   desktop : http://127.0.0.1:8765/callback  (loopback listener on that fixed port)
-// Tokens persist in flutter_secure_storage; the access token is the API Bearer.
+// Tokens persist in a 0600 JSON file in the app support dir (lib/auth/token_store.dart:
+// flutter_secure_storage needs libsecret to build on Linux); the access token is the API Bearer.
 
 /// Build-time config, from --dart-define (see app/run.sh).
 class AppConfig {
@@ -18,7 +19,8 @@ class AppConfig {
   static const fromEnvironment = AppConfig(
     apiBase: String.fromEnvironment('API_BASE', defaultValue: 'https://notes.magj.dev'),
     authDomain: String.fromEnvironment('AUTH_DOMAIN', defaultValue: 'auth.notes.magj.dev'),
-    clientId: String.fromEnvironment('CLIENT_ID'),
+    // Public client id (no secret), not sensitive. Default: prod.
+    clientId: String.fromEnvironment('CLIENT_ID', defaultValue: '5mfpaf9h9stuhvnviuga3vstv2'),
   );
 }
 

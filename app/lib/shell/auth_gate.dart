@@ -1,0 +1,67 @@
+// Root of the app: restores the session, then shows sign-in or the vault home depending on
+// AuthService.states. Any transition to SignedOut (explicit sign-out, a failed refresh, or
+// the API giving up after a 401) pops everything back to this route.
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../auth/auth.dart';
+import '../providers.dart';
+import 'home.dart';
+import 'sign_in_screen.dart';
+
+class AuthGate extends ConsumerStatefulWidget {
+  const AuthGate({super.key});
+
+  @override
+  ConsumerState<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends ConsumerState<AuthGate> {
+  late final AuthService _auth;
+  late final StreamSubscription<AuthState> _sub;
+  late AuthState _state;
+  bool _restoring = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _auth = ref.read(authProvider);
+    _state = _auth.current;
+    _sub = _auth.states.listen(_onState);
+    _auth.restore().catchError((Object _) {}).whenComplete(() {
+      if (!mounted) return;
+      setState(() {
+        _restoring = false;
+        _state = _auth.current;
+      });
+    });
+  }
+
+  void _onState(AuthState s) {
+    if (!mounted) return;
+    if (s.runtimeType == _state.runtimeType && s is SignedOut) return;
+    if (s is SignedOut) Navigator.of(context).popUntil((r) => r.isFirst);
+    // Reload /me on entering SignedIn, so a new user never sees the previous user's
+    // vaults. (Invalidating on sign-out instead would refetch while HomeScreen is still
+    // mounted, and a 401 there would sign out again in a loop.)
+    if (s is SignedIn && _state is! SignedIn) ref.invalidate(meProvider);
+    setState(() => _state = s);
+  }
+
+  @override
+  void dispose() {
+    _sub.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_restoring) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    return switch (_state) {
+      SignedIn() => const HomeScreen(),
+      SignedOut() => const SignInScreen(),
+    };
+  }
+}

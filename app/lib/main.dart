@@ -1,5 +1,47 @@
-// STUB — owned by slice A (auth + api + shell). Wires real AuthService/NotesApi into
-// providers, shows sign-in when signed out, a vault picker, then WorkspaceScreen.
-import 'package:flutter/material.dart';
+// Wires the real AuthService and NotesApi into the providers and starts the app.
+// Config comes from --dart-define (see run.sh).
+import 'dart:io';
 
-void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: Text('notes')))));
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import 'api/api.dart';
+import 'api/http_api.dart';
+import 'app.dart';
+import 'auth/auth.dart';
+import 'auth/desktop_auth.dart';
+import 'auth/mobile_auth.dart';
+import 'auth/token_store.dart';
+import 'providers.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  const config = AppConfig.fromEnvironment;
+  final client = http.Client();
+  final store = FileTokenStore(getApplicationSupportDirectory);
+  final AuthService auth = Platform.isAndroid || Platform.isIOS
+      ? MobileAuthService(config: config, client: client, store: store)
+      : DesktopAuthService(
+          config: config,
+          client: client,
+          store: store,
+          launch: (u) => launchUrl(u, mode: LaunchMode.externalApplication),
+        );
+  final api = HttpNotesApi(config, client, auth);
+
+  runApp(ProviderScope(
+    overrides: [authProvider.overrideWithValue(auth), apiProvider.overrideWithValue(api)],
+    retry: _retry,
+    child: const NotesApp(),
+  ));
+}
+
+/// Providers retry transient failures (network, 5xx) a few times; client errors are final.
+Duration? _retry(int count, Object error) {
+  if (count >= 3) return null;
+  if (error is ApiException && error.status < 500) return null;
+  return Duration(milliseconds: 500 * (1 << count));
+}
