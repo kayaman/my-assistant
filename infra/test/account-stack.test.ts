@@ -58,12 +58,9 @@ describe('account deletion infra', () => {
     expect(target('DELETE /api/me')).toBe(target('GET /api/me'));
   });
 
-  it('MeFn may AdminDeleteUser + AdminUserGlobalSignOut on this pool only, and invoke PurgeFn', () => {
+  it('only PurgeFn (the worker) may AdminDeleteUser + AdminUserGlobalSignOut, on this pool', () => {
     const [poolId] = byLogicalId(t, 'AWS::Cognito::UserPool', 'Users');
-    const cognito = statementsOf('MeFn').filter((s) =>
-      [s.Action].flat().some((a) => a.startsWith('cognito-idp:')),
-    );
-    const deleting = cognito.filter((s) =>
+    const deleting = statementsOf('PurgeFn').filter((s) =>
       [s.Action].flat().some((a) => a === 'cognito-idp:AdminDeleteUser'),
     );
     expect(deleting).toHaveLength(1);
@@ -72,22 +69,61 @@ describe('account deletion infra', () => {
       'cognito-idp:AdminUserGlobalSignOut',
     ]);
     expect(deleting[0]!.Resource).toEqual({ 'Fn::GetAtt': [poolId, 'Arn'] });
-    // No other function can delete users.
-    for (const fn of ['ApiFn', 'IndexerFn', 'PurgeFn']) {
+    // MeFn only reads the user (first login, confirm fallback); nobody else touches Cognito.
+    expect(actionsOf('MeFn').filter((a) => a.startsWith('cognito-idp:'))).toEqual([
+      'cognito-idp:AdminGetUser',
+    ]);
+    for (const fn of ['ApiFn', 'IndexerFn']) {
       expect(actionsOf(fn).filter((a) => a.startsWith('cognito-idp:'))).toEqual([]);
     }
+  });
+
+  it('MeFn hands the deletion to PurgeFn (invoke permission + function name)', () => {
     const [purgeId] = byLogicalId(t, 'AWS::Lambda::Function', 'PurgeFn');
+    const [, me] = byLogicalId(t, 'AWS::Lambda::Function', 'MeFn');
+    expect(me.Properties.Environment.Variables.PURGE_FUNCTION_NAME).toEqual({ Ref: purgeId });
     const invoke = statementsOf('MeFn').find((s) =>
       [s.Action].flat().includes('lambda:InvokeFunction'),
     );
     expect(JSON.stringify(invoke?.Resource)).toContain(purgeId);
   });
 
-  it('MeFn knows the purge function and has time for a large account', () => {
-    const [purgeId] = byLogicalId(t, 'AWS::Lambda::Function', 'PurgeFn');
-    const [, me] = byLogicalId(t, 'AWS::Lambda::Function', 'MeFn');
-    expect(me.Properties.Environment.Variables.PURGE_FUNCTION_NAME).toEqual({ Ref: purgeId });
-    expect(me.Properties.Timeout).toBe(29);
+  it('PurgeFn knows the user pool and the delayed queue, which feeds it one record at a time', () => {
+    const [poolId] = byLogicalId(t, 'AWS::Cognito::UserPool', 'Users');
+    const [purgeId, fn] = byLogicalId(t, 'AWS::Lambda::Function', 'PurgeFn');
+    const [qId, q] = byLogicalId(t, 'AWS::SQS::Queue', 'PurgeQueue');
+    const [failId] = byLogicalId(t, 'AWS::SQS::Queue', 'PurgeFailures');
+    const env = fn.Properties.Environment.Variables;
+    expect(env.USER_POOL_ID).toEqual({ Ref: poolId });
+    expect(env.PURGE_QUEUE_URL).toEqual({ Ref: qId });
+    t.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
+      FunctionName: { Ref: purgeId },
+      EventSourceArn: { 'Fn::GetAtt': [qId, 'Arn'] },
+      BatchSize: 1,
+    });
+    // Standard queue; failed records end up next to failed async events.
+    expect(q.Properties.FifoQueue).toBeUndefined();
+    expect(q.Properties.VisibilityTimeout).toBeGreaterThanOrEqual(900);
+    expect(q.Properties.RedrivePolicy).toEqual({
+      deadLetterTargetArn: { 'Fn::GetAtt': [failId, 'Arn'] },
+      maxReceiveCount: 3,
+    });
+    const send = statementsOf('PurgeFn').filter((s) =>
+      [s.Action].flat().includes('sqs:SendMessage'),
+    );
+    expect(send.some((s) => JSON.stringify(s.Resource).includes(qId))).toBe(true);
+  });
+
+  it('an alarm fires as soon as anything lands in PurgeFailures', () => {
+    const [failId] = byLogicalId(t, 'AWS::SQS::Queue', 'PurgeFailures');
+    t.hasResourceProperties('AWS::CloudWatch::Alarm', {
+      Namespace: 'AWS/SQS',
+      MetricName: 'ApproximateNumberOfMessagesVisible',
+      Dimensions: [{ Name: 'QueueName', Value: { 'Fn::GetAtt': [failId, 'QueueName'] } }],
+      ComparisonOperator: 'GreaterThanThreshold',
+      Threshold: 0,
+      EvaluationPeriods: 1,
+    });
   });
 
   it('PurgeFn: 15 min, table + bucket env, deletes versions under vaults/* only', () => {

@@ -36,6 +36,24 @@ export function claims(event: APIGatewayProxyEventV2WithJWTAuthorizer): {
   return { sub: String(c.sub), username: String(c.username) };
 }
 
+/**
+ * Claims of a Cognito ACCESS token with a username, for routes that act on the Cognito user
+ * (DELETE /api/me). The JWT authorizer also accepts ID tokens (same audience); those carry
+ * `cognito:username` instead of `username`, and an absent claim must never become the
+ * username "undefined". Anything else is 401 'unauthorized'. Web (oidc-client-ts) and the
+ * Flutter app both send the access token.
+ */
+export function accessTokenClaims(event: APIGatewayProxyEventV2WithJWTAuthorizer): {
+  sub: string;
+  username: string;
+} {
+  const c = event.requestContext.authorizer.jwt.claims;
+  const username = typeof c.username === 'string' ? c.username.trim() : '';
+  const sub = typeof c.sub === 'string' ? c.sub : '';
+  if (c.token_use !== 'access' || !username || !sub) throw new HttpError(401, 'unauthorized');
+  return { sub, username };
+}
+
 /** JSON object request body; 400 when missing, malformed or not an object. */
 export function readJson(event: APIGatewayProxyEventV2WithJWTAuthorizer): Record<string, unknown> {
   if (!event.body) throw new HttpError(400, 'invalid_json');

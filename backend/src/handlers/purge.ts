@@ -1,13 +1,21 @@
 /**
- * PurgeFn: deletes everything a vault left behind once its owner deleted their account
- * (repo/account.ts invokes it asynchronously, one event `{ vaultId }` per vault).
+ * PurgeFn: the asynchronous half of account deletion (events: repo/purgeEvents.ts). An event
+ * `{ kind: 'account', sub }` runs the account-deletion worker (repo/account.ts); an event
+ * `{ vaultId }` (one per owned vault, sent by that worker) deletes everything the vault left
+ * behind. Events arrive as async invocations or, when delayed, as SQS records (batch size 1).
+ *
+ * Vault purge:
  *
  *   1. Every item in partition VAULT#v (Query + BatchWriteItem, unprocessed items retried with
  *      backoff; GSI entries go with their base items). An invite mirror takes its Invite
  *      (INVITE#email / VAULT#v) with it, in one transaction.
  *   2. Every object version and delete marker under vaults/{v}/ in DATA_BUCKET
  *      (ListObjectVersions + DeleteObjects, up to 1000 keys per call).
- *   3. META last, so `deleting` stays visible (write guards, indexer) until the end.
+ *   3. META last, so `deleting` stays visible (write guards, indexer) until the end, and only
+ *      once FINAL_SWEEP_AFTER_MS have passed since META.deletingAt: a presigned upload issued
+ *      before the deletion stays valid for UPLOAD_TTL, and an indexer run that read the vault
+ *      before it was marked can still save its index. Until then the sweep schedules itself
+ *      again on the delayed queue; that final sweep re-lists every item and object version.
  *
  * Idempotent: every step only deletes, so a Lambda retry or a duplicate event starts over and
  * finishes. A vault whose META exists without `deleting` is never purged. When the remaining
@@ -19,20 +27,28 @@
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { DeleteObjectsCommand, ListObjectVersionsCommand } from '@aws-sdk/client-s3';
 import { DeleteCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
-import type { Context } from 'aws-lambda';
+import type { Context, SQSEvent } from 'aws-lambda';
 import { batchDelete } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
 import { type Key, keys, vaultPrefix } from '../db/keys';
 import { BUCKET, s3 } from '../db/s3';
 import { type TxItem, transact } from '../db/tx';
+import { type AccountResult, runAccountDeletion } from '../repo/account';
+import { UPLOAD_TTL } from '../repo/files';
+import { type PurgeFnEvent, sendDelayed, type VaultPurgeEvent } from '../repo/purgeEvents';
 
-export type PurgeEvent = { vaultId: string; hop?: number };
+export type PurgeEvent = VaultPurgeEvent;
 export type PurgeResult = {
   vaultId: string;
   done: boolean;
   continued?: boolean;
+  /** Swept, but too soon after the deletion to finish: a final sweep is queued. */
+  scheduled?: boolean;
   skipped?: 'vault_live';
 };
+
+/** META is deleted only this long after the vault was marked: upload TTL + 5 min margin. */
+export const FINAL_SWEEP_AFTER_MS = (UPLOAD_TTL + 5 * 60) * 1000;
 
 export const purgeLimits = {
   /** Stop and continue in a fresh invocation when less than this is left (ms). */
@@ -133,7 +149,7 @@ async function continueLater(event: PurgeEvent, hop: number, clock: Clock): Prom
   return { vaultId: event.vaultId, done: false, continued: true };
 }
 
-export async function handler(event: PurgeEvent, clock: Clock): Promise<PurgeResult> {
+async function purgeVault(event: PurgeEvent, clock: Clock): Promise<PurgeResult> {
   const v = event?.vaultId;
   if (typeof v !== 'string' || !VAULT_ID.test(v)) {
     throw new Error(`purge: invalid vaultId ${JSON.stringify(v)}`);
@@ -155,7 +171,43 @@ export async function handler(event: PurgeEvent, clock: Clock): Promise<PurgeRes
   const outOfTime = () => clock.getRemainingTimeInMillis() < purgeLimits.reserveMs;
   if (!(await purgeItems(v, outOfTime))) return continueLater(event, hop, clock);
   if (!(await purgeObjects(v, outOfTime))) return continueLater(event, hop, clock);
+  if (meta) {
+    const markedAt =
+      typeof meta.deletingAt === 'number' ? meta.deletingAt : Date.parse(String(meta.deleting));
+    const waitMs =
+      (Number.isNaN(markedAt) ? Date.now() : markedAt) + FINAL_SWEEP_AFTER_MS - Date.now();
+    if (waitMs > 0) {
+      await sendDelayed({ vaultId: v }, waitMs / 1000 + 5);
+      console.info(`purge of ${v}: swept, final sweep in ${Math.ceil(waitMs / 1000)} s`);
+      return { vaultId: v, done: false, scheduled: true };
+    }
+  }
   await ddb.send(new DeleteCommand({ TableName: TABLE, Key: keys.vault(v) }));
   console.info(`purge of ${v}: done`);
   return { vaultId: v, done: true };
+}
+
+const SUB = /^[A-Za-z0-9-]{1,128}$/;
+
+function dispatch(event: PurgeFnEvent, clock: Clock): Promise<PurgeResult | AccountResult> {
+  if (event && 'kind' in event && event.kind === 'account') {
+    if (typeof event.sub !== 'string' || !SUB.test(event.sub)) {
+      throw new Error(`purge: invalid sub ${JSON.stringify(event.sub)}`);
+    }
+    return runAccountDeletion(event, clock.invokedFunctionArn);
+  }
+  return purgeVault(event as PurgeEvent, clock);
+}
+
+/** Direct (async) invocation, or the delayed queue (batch size 1: a throw retries the record). */
+export async function handler(
+  event: PurgeFnEvent | SQSEvent,
+  clock: Clock,
+): Promise<PurgeResult | AccountResult | (PurgeResult | AccountResult)[]> {
+  if (event && 'Records' in event) {
+    const out: (PurgeResult | AccountResult)[] = [];
+    for (const r of event.Records) out.push(await dispatch(JSON.parse(r.body), clock));
+    return out;
+  }
+  return dispatch(event, clock);
 }
