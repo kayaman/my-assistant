@@ -21,6 +21,8 @@ import '../features/sharing/members_screen.dart';
 import '../features/tasks/tasks_screen.dart';
 import '../features/transfer/transfer.dart';
 import '../features/trash/trash_screen.dart';
+import '../offline/outbox.dart' show isTempId;
+import '../offline/sync_engine.dart';
 import '../providers.dart';
 import '../settings/app_settings.dart';
 import 'dialogs.dart';
@@ -73,6 +75,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   VaultSummary get _vault => widget.vault;
   bool get _canEdit => _vault.role.atLeast(Role.editor);
   NotesApi get _api => ref.read(apiProvider);
+
+  /// M10: the vault's sync engine; null = online only (no local copy).
+  VaultSync? get _sync => ref.read(vaultSyncProvider(_vault.id));
+  bool get _online => ref.read(syncStatusProvider(_vault.id)).value?.online ?? true;
   NotePaneState? get _pane => _paneKey.currentState;
   List<NoteMeta> get _notes => ref.read(treeProvider(_vault.id)).value?.notes ?? const [];
   VaultSettings get _settings => ref.read(vaultSettingsOverrideProvider(_vault.id)) ?? _vault.settings;
@@ -87,10 +93,58 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     ref.invalidate(tagsProvider(_vault.id));
   }
 
+  /// The app is in the foreground: the sync engine polls only then.
+  bool _resumed = true;
+
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onResume: _refreshTree);
+    final state = WidgetsBinding.instance.lifecycleState;
+    _resumed = state == null || state == AppLifecycleState.resumed;
+    _lifecycle = AppLifecycleListener(
+      onResume: _onResume,
+      onShow: () => _sync?.setActive(true),
+      onHide: () => _sync?.setActive(false),
+      onPause: () => _sync?.setActive(false),
+    );
+    // Keeps the engine alive while the workspace is open, and polling while resumed.
+    ref.listenManual<VaultSync?>(vaultSyncProvider(_vault.id), (prev, next) {
+      prev?.setActive(false);
+      next?.setActive(_resumed);
+    }, fireImmediately: true);
+  }
+
+  /// Back in the foreground: others may have changed the vault meanwhile.
+  void _onResume() {
+    _resumed = true;
+    final sync = _sync;
+    if (sync == null) return _refreshTree();
+    sync.setActive(true); // syncs at once, then polls
+  }
+
+  /// Through the sync engine when there is one (works offline), else straight to the API.
+  Future<Note> _createNote(String path, {String? body}) =>
+      _sync?.create(path, body: body) ?? _api.createNote(_vault.id, path, body: body);
+
+  Future<Note> _readNote(String id) => _sync?.readNote(id) ?? _api.getNote(_vault.id, id);
+
+  /// The tree as fresh as can be: synced first (offline: the local copy).
+  Future<Tree> _freshTree() async {
+    final sync = _sync;
+    if (sync == null) return ref.refresh(treeProvider(_vault.id).future);
+    if (sync.status.online) await sync.syncNow();
+    return sync.localTree();
+  }
+
+  /// A note created offline reached the server under its real id.
+  void _onRemapped(String oldId, Note note) {
+    if (!mounted) return;
+    if (_openId == oldId) setState(() => _openId = note.id);
+    final settings = ref.read(settingsProvider.notifier);
+    if (ref.read(settingsProvider).recentIn(_vault.id).contains(oldId)) {
+      settings.forgetRecent(_vault.id, oldId);
+      settings.recordRecent(_vault.id, note.id);
+    }
   }
 
   @override
@@ -99,8 +153,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     super.dispose();
   }
 
-  Future<void> _pullToRefresh() =>
-      ref.refresh(treeProvider(_vault.id).future).then((_) {}, onError: (_) {});
+  Future<void> _pullToRefresh() {
+    final sync = _sync;
+    if (sync != null) return sync.syncNow();
+    return ref.refresh(treeProvider(_vault.id).future).then((_) {}, onError: (_) {});
+  }
 
   void _toast(String text) {
     if (!mounted) return;
@@ -144,12 +201,12 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     if (hit != null) return _open(hit.id);
     if (!_canEdit) return _toast('That note doesn’t exist, and this vault is read-only for you.');
     try {
-      final note = await _api.createNote(_vault.id, newNotePathFor(raw));
+      final note = await _createNote(newNotePathFor(raw));
       _refreshTree();
       _open(note.id);
     } on PathTakenException {
       // The tree was stale: the note exists now. Look again.
-      final tree = await ref.refresh(treeProvider(_vault.id).future);
+      final tree = await _freshTree();
       final again = resolveNoteLink(raw, tree.notes, _fromPath());
       if (again != null) {
         _open(again.id);
@@ -206,7 +263,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         }
         final body = template == null ? null : applyTemplate(template.body, now: DateTime.now(), title: name);
         try {
-          final note = await _api.createNote(_vault.id, path, body: body);
+          final note = await _createNote(path, body: body);
           _refreshTree();
           createdId = note.id;
           return null;
@@ -265,7 +322,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     if (picked == null || !mounted) return;
     final Note tpl;
     try {
-      tpl = await _api.getNote(_vault.id, picked.id);
+      tpl = await _readNote(picked.id);
     } catch (e) {
       return _toast('Couldn’t read the template: $e');
     }
@@ -288,7 +345,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     if (existing == null) {
       // The tree may be stale (created on another device).
       try {
-        final tree = await ref.refresh(treeProvider(_vault.id).future);
+        final tree = await _freshTree();
         existing = tree.notes.where((n) => pathKey(n.path) == pathKey(path)).firstOrNull;
       } catch (_) {
         // offline: try to create; a taken path is handled below
@@ -304,18 +361,18 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         _toast('The daily template “$tplPath” doesn’t exist, so today’s note starts empty.');
       } else {
         try {
-          body = applyTemplate((await _api.getNote(_vault.id, tpl.id)).body, now: now, title: titleFromPath(path));
+          body = applyTemplate((await _readNote(tpl.id)).body, now: now, title: titleFromPath(path));
         } catch (e) {
           _toast('Couldn’t read the daily template: $e');
         }
       }
     }
     try {
-      final note = await _api.createNote(_vault.id, path, body: body);
+      final note = await _createNote(path, body: body);
       _refreshTree();
       await _open(note.id);
     } on PathTakenException {
-      final tree = await ref.refresh(treeProvider(_vault.id).future);
+      final tree = await _freshTree();
       final again = tree.notes.where((n) => pathKey(n.path) == pathKey(path)).firstOrNull;
       if (again != null) await _open(again.id);
     } catch (e) {
@@ -536,16 +593,19 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       }
       final pane = _pane;
       final text = meta.id == _openId && pane != null ? pane.text : null;
-      await share(text ?? (await _api.getNote(_vault.id, meta.id)).body, subject: meta.title);
+      await share(text ?? (await _readNote(meta.id)).body, subject: meta.title);
     } catch (e) {
       _toast('Couldn’t share “${meta.title}”: ${e is ApiException ? e.code : e}');
     }
   }
 
+  /// Online-only actions are off while offline, and for notes made offline until they
+  /// reach the server.
   Widget _noteMenu(NoteMeta meta, List<String> pins) => NoteActionsMenu(
         note: meta,
         canEdit: _canEdit,
         pinned: pins.contains(meta.id),
+        online: _online && !isTempId(meta.id),
         onSelected: (a) => _onNoteAction(meta, a),
       );
 
@@ -561,10 +621,18 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   }
 
   /// Narrow screens also get Files and Members here instead of app bar icons.
-  Widget _vaultMenu(bool wide) {
+  Widget _vaultMenu(bool wide, bool online) {
+    // Everything here needs the server.
     PopupMenuItem<_VaultAction> item(_VaultAction v, IconData icon, String label) => PopupMenuItem(
           value: v,
-          child: ListTile(contentPadding: EdgeInsets.zero, leading: Icon(icon), title: Text(label)),
+          enabled: online,
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            enabled: online,
+            leading: Icon(icon),
+            title: Text(label),
+            subtitle: online ? null : const Text(onlineOnlyHint),
+          ),
         );
     return PopupMenuButton<_VaultAction>(
       tooltip: 'Vault menu',
@@ -658,7 +726,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   /* ── layout ── */
 
-  Widget _sidebar() {
+  Widget _sidebar(bool online) {
     final treeAsync = ref.watch(treeProvider(_vault.id));
     final pins = ref.pins(_vault);
     final recentIds = ref.watch(settingsProvider.select((s) => s.recentIn(_vault.id)));
@@ -681,6 +749,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             onNewNote: _newNote,
             onNewFolder: _newFolder,
             onDeleteFolder: _deleteFolder,
+            online: online,
             noteMenu: (n) => _noteMenu(n, pins),
             header: tag != null
                 ? const []
@@ -739,9 +808,9 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
               ),
               IconButton(
                 key: const Key('new-folder'),
-                tooltip: 'New folder',
+                tooltip: online ? 'New folder' : 'New folder ($onlineOnlyHint)',
                 icon: const Icon(Icons.create_new_folder_outlined),
-                onPressed: () => _newFolder(''),
+                onPressed: online ? () => _newFolder('') : null,
               ),
             ],
           ]),
@@ -805,6 +874,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       onLinksChanged: _onLinksChanged,
       onMissing: _onMissing,
       onStaleTask: () => _toast('That task moved while you were editing. Try again.'),
+      onRemapped: _onRemapped,
       headerActions: [
         if (meta?.publicToken != null) const Padding(padding: EdgeInsets.all(8), child: PublishedBadge()),
         if (meta != null) KeyedSubtree(key: const Key('open-note-menu'), child: _noteMenu(meta, pins)),
@@ -827,28 +897,36 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     // Keep the (auto-disposed) tree alive while the workspace is open, even when the narrow
     // layout's drawer isn't built: wikilink resolution reads it.
     ref.watch(treeProvider(_vault.id));
+    final sync = ref.watch(syncStatusProvider(_vault.id)).value;
+    final online = sync?.online ?? true;
+    String hint(String label) => online ? label : '$label ($onlineOnlyHint)';
     final wide = MediaQuery.sizeOf(context).width >= wideLayoutBreakpoint;
+    final strip = !wide && sync != null && describeSync(sync) != null;
     final appBar = AppBar(
       title: Text(_vault.name),
+      bottom: strip
+          ? PreferredSize(preferredSize: const Size.fromHeight(28), child: SyncStatusChip(status: sync, banner: true))
+          : null,
       actions: [
+        if (wide && sync != null) SyncStatusChip(status: sync),
         IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: _openSearch),
         if (_canEdit) IconButton(tooltip: 'Today’s note', icon: const Icon(Icons.today), onPressed: _openDaily),
         if (wide) ...[
           IconButton(
-            tooltip: 'Files',
+            tooltip: hint('Files'),
             icon: const Icon(Icons.attach_file),
-            onPressed: () => _push((_) => FilesScreen(vault: _vault)),
+            onPressed: online ? () => _push((_) => FilesScreen(vault: _vault)) : null,
           ),
           IconButton(
-            tooltip: 'Members',
+            tooltip: hint('Members'),
             icon: const Icon(Icons.group_outlined),
-            onPressed: () => _push((_) => MembersScreen(vault: _vault)),
+            onPressed: online ? () => _push((_) => MembersScreen(vault: _vault)) : null,
           ),
         ],
         IconButton(
-          tooltip: 'History',
+          tooltip: hint('History'),
           icon: const Icon(Icons.history),
-          onPressed: _openId == null ? null : _openHistory,
+          onPressed: _openId == null || !online || isTempId(_openId!) ? null : _openHistory,
         ),
         if (!wide)
           IconButton(
@@ -856,7 +934,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             icon: const Icon(Icons.link),
             onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
           ),
-        _vaultMenu(wide),
+        _vaultMenu(wide, online),
         ...widget.trailingActions,
       ],
     );
@@ -867,7 +945,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         body: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(width: _sideWidth, child: _sidebar()),
+            SizedBox(width: _sideWidth, child: _sidebar(online)),
             const VerticalDivider(width: 1),
             Expanded(child: _editor()),
             const VerticalDivider(width: 1),
@@ -879,9 +957,78 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     return Scaffold(
       key: _scaffoldKey,
       appBar: appBar,
-      drawer: Drawer(child: SafeArea(child: _sidebar())),
+      drawer: Drawer(child: SafeArea(child: _sidebar(online))),
       endDrawer: Drawer(child: SafeArea(child: _backlinks())),
       body: _editor(),
+    );
+  }
+}
+
+/// What the sync status says: (icon, label, tooltip), or null when there is nothing to
+/// say (online, nothing waiting).
+(IconData, String, String)? describeSync(SyncStatus s) {
+  final waiting = s.pending - s.conflicts;
+  if (!s.online) {
+    return (
+      Icons.cloud_off,
+      s.pending == 0 ? 'Offline' : 'Offline · ${s.pending} waiting',
+      'No connection. Notes open from this device; edits and new notes are kept here '
+          'and sent when you are back online.',
+    );
+  }
+  if (waiting > 0) return (Icons.sync, 'Syncing…', 'Sending changes made offline.');
+  if (s.conflicts > 0) {
+    return (
+      Icons.warning_amber,
+      s.conflicts == 1 ? '1 conflict' : '${s.conflicts} conflicts',
+      'Changes made offline met newer versions. Open the note to choose.',
+    );
+  }
+  return null;
+}
+
+/// The vault's sync status (M10): a chip in the app bar on wide screens, a strip under it
+/// ([banner]) on phones, where the app bar has no room left. Nothing while online with
+/// nothing waiting.
+class SyncStatusChip extends StatelessWidget {
+  const SyncStatusChip({super.key, required this.status, this.banner = false});
+  final SyncStatus status;
+  final bool banner;
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = describeSync(status);
+    if (shown == null) return const SizedBox.shrink();
+    final (icon, label, tip) = shown;
+    final scheme = Theme.of(context).colorScheme;
+    final color = status.online ? scheme.primary : scheme.error;
+    if (banner) {
+      return Tooltip(
+        message: tip,
+        child: Container(
+          key: const Key('sync-status'),
+          height: 28,
+          color: scheme.surfaceContainerHighest,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(children: [
+            Icon(icon, size: 16, color: color),
+            const SizedBox(width: 8),
+            Expanded(child: Text(label, overflow: TextOverflow.ellipsis)),
+          ]),
+        ),
+      );
+    }
+    return Tooltip(
+      message: tip,
+      child: Padding(
+        key: const Key('sync-status'),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Chip(
+          avatar: Icon(icon, size: 16, color: color),
+          label: Text(label),
+          visualDensity: VisualDensity.compact,
+        ),
+      ),
     );
   }
 }

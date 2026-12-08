@@ -20,6 +20,7 @@ class NoteTreeView extends StatelessWidget {
     required this.noteMenu,
     this.header = const [],
     this.expandAll = false,
+    this.online = true,
   });
 
   final List<TreeNode> nodes;
@@ -38,6 +39,9 @@ class NoteTreeView extends StatelessWidget {
 
   /// Open every folder (used while a tag filter is on).
   final bool expandAll;
+
+  /// False disables the folder actions that need the server (new folder, delete).
+  final bool online;
 
   @override
   Widget build(BuildContext context) {
@@ -74,10 +78,10 @@ class NoteTreeView extends StatelessWidget {
                     _FolderAction.newFolder => onNewFolder(node.path),
                     _FolderAction.delete => onDeleteFolder(node.path),
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: _FolderAction.newNote, child: Text('New note here')),
-                    PopupMenuItem(value: _FolderAction.newFolder, child: Text('New folder here')),
-                    PopupMenuItem(value: _FolderAction.delete, child: Text('Delete folder')),
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: _FolderAction.newNote, child: Text('New note here')),
+                    PopupMenuItem(value: _FolderAction.newFolder, enabled: online, child: const Text('New folder here')),
+                    PopupMenuItem(value: _FolderAction.delete, enabled: online, child: const Text('Delete folder')),
                   ],
                 )
               : null,

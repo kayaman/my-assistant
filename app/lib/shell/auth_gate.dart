@@ -33,6 +33,9 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     _sub = _auth.states.listen(_onState);
     _auth.restore().catchError((Object _) {}).whenComplete(() {
       if (!mounted) return;
+      // Nobody is signed in: offline copies left behind (a crash between sign-out and the
+      // wipe) go now.
+      if (_auth.current is SignedOut) _wipeOffline();
       setState(() {
         _restoring = false;
         _state = _auth.current;
@@ -49,6 +52,8 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       Navigator.of(context).popUntil((r) => r.isFirst);
       // Recents and the share vault belong to the account; a deleted account keeps nothing.
       unawaited(ref.read(settingsProvider.notifier).signedOut(accountDeleted: s.accountDeleted));
+      // Local vault copies and unsent offline writes belong to the account too.
+      _wipeOffline();
     }
     // Reload /me on entering SignedIn, so a new user never sees the previous user's
     // vaults. (Invalidating on sign-out instead would refetch while HomeScreen is still
@@ -60,6 +65,12 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       ref.invalidate(pinsOverrideProvider);
     }
     setState(() => _state = s);
+  }
+
+  void _wipeOffline() {
+    final offline = ref.read(offlineStorageProvider);
+    if (offline == null) return;
+    unawaited(offline.wipe().catchError((Object e) => debugPrint('could not wipe the offline copy: $e')));
   }
 
   @override

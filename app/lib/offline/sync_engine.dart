@@ -1,0 +1,730 @@
+// The offline sync engine for one vault (M10; rules in the "M10" section of
+// packages/core/src/api.ts). Pure Dart, independent of widgets, tested with fakeAsync.
+//
+// - Pull: GET tree with If-None-Match; every note whose version differs from the local copy
+//   (or isn't held) is fetched through notes-batch (in chunks of maxBatchNotes, asking again
+//   for `deferred`); local notes gone from the tree are dropped unless the outbox still has
+//   them. Polls every [VaultSync.pollInterval] while active, at once on activation.
+// - Push: offline writes go to the outbox (saves coalesced per note: first baseVersion,
+//   last body; creates under a temp id). Replayed in order before each pull: a save is a
+//   PUT with If-Match baseVersion, and a 409 leaves the entry waiting for the user (the
+//   conflict flow), never overwriting anything; a create that meets path_taken retries as
+//   "<name> 2.md", "<name> 3.md"..., then the temp id maps to the real one.
+// - Online/offline comes from request failures (no connectivity plugin): a network error
+//   means offline, and the engine retries with backoff (5 s doubling to a minute) until a
+//   request gets through.
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:http/http.dart' as http;
+
+import '../api/api.dart';
+import '../api/models.dart';
+import '../core/paths.dart';
+import 'offline_store.dart';
+import 'outbox.dart';
+
+/// The request never got an answer: no network, DNS, TLS, a dropped connection, a timeout.
+bool isNetworkError(Object e) => e is IOException || e is TimeoutException || e is http.ClientException;
+
+class SyncStatus {
+  const SyncStatus({
+    this.online = true,
+    this.syncing = false,
+    this.pending = 0,
+    this.conflicts = 0,
+    this.lastSynced,
+    this.error,
+  });
+
+  /// False after a request failed for lack of network, until one gets through again.
+  final bool online;
+
+  /// A sync run (replay + pull) is in progress.
+  final bool syncing;
+
+  /// Outbox entries, including conflicts waiting for the user.
+  final int pending;
+
+  /// Of [pending], the conflicts waiting for the user (not replayed until resolved).
+  final int conflicts;
+  final DateTime? lastSynced;
+
+  /// The last non-network failure (server error, a refused replay), if any.
+  final Object? error;
+}
+
+sealed class SyncEvent {
+  const SyncEvent();
+}
+
+/// A newer server copy of a note held locally arrived (another device edited it).
+class NoteChanged extends SyncEvent {
+  const NoteChanged(this.note);
+  final Note note;
+}
+
+/// A queued save reached the server: [meta] is the new version, [body] the text saved.
+class NoteSaved extends SyncEvent {
+  const NoteSaved(this.noteId, this.meta, this.body);
+  final String noteId;
+  final NoteMeta meta;
+  final String body;
+}
+
+/// A queued save met a newer server version. The local text waits in the outbox until the
+/// user resolves it (see [VaultSync.conflictFor]).
+class NoteConflict extends SyncEvent {
+  const NoteConflict(this.noteId, this.local, this.server);
+  final String noteId;
+  final String local;
+  final Note server;
+}
+
+/// A note known under [oldId] (a temp id, or a note deleted on the server while edited
+/// offline) now exists on the server as [note].
+class NoteRemapped extends SyncEvent {
+  const NoteRemapped(this.oldId, this.note);
+  final String oldId;
+  final Note note;
+}
+
+/// A note held locally is no longer in the vault.
+class NoteGone extends SyncEvent {
+  const NoteGone(this.noteId);
+  final String noteId;
+}
+
+const _retryBase = Duration(seconds: 5);
+const _retryMax = Duration(minutes: 1);
+
+/// How many `<name> N.md` names a replayed create tries.
+const _maxCreateAttempts = 50;
+
+/// `<name> N.md` next to [path].
+String numberedPath(String path, int n) {
+  final dot = path.toLowerCase().endsWith('.md') ? path.length - 3 : path.length;
+  return '${path.substring(0, dot)} $n${path.substring(dot)}';
+}
+
+class VaultSync {
+  VaultSync({
+    required this.api,
+    required this.store,
+    required this.vaultId,
+    this.pollInterval = const Duration(seconds: 30),
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
+
+  final NotesApi api;
+  final VaultStore store;
+  final String vaultId;
+  final Duration pollInterval;
+  final DateTime Function() _now;
+
+  final _statuses = StreamController<SyncStatus>.broadcast();
+  final _events = StreamController<SyncEvent>.broadcast();
+  final _trees = StreamController<Tree>.broadcast();
+
+  LocalTree? _local;
+  List<OutboxEntry> _outbox = [];
+
+  /// temp id (or a re-created note's old id) -> the note the server made for it.
+  final _created = <String, Note>{};
+
+  Future<void>? _opened;
+  Future<void>? _running;
+  bool _again = false;
+  Timer? _timer;
+  bool _active = false;
+  bool _stopped = false;
+  bool _disposed = false;
+  int _failures = 0;
+
+  bool _online = true;
+  bool _syncing = false;
+  DateTime? _lastSynced;
+  Object? _error;
+  Object? _lastCycleError;
+  final _random = Random();
+  int _tempSeq = 0;
+
+  SyncStatus get status => SyncStatus(
+        online: _online,
+        syncing: _syncing,
+        pending: _outbox.length,
+        conflicts: _outbox.where((e) => e is SaveEntry && e.conflict != null).length,
+        lastSynced: _lastSynced,
+        error: _error,
+      );
+
+  Stream<SyncStatus> get statuses => _statuses.stream;
+  Stream<SyncEvent> get events => _events.stream;
+
+  /// The local view of the tree changed (pull, create, rename seen in a save).
+  Stream<Tree> get trees => _trees.stream;
+
+  /// The server tree as last seen plus notes created offline; null before anything is held.
+  Tree? get tree {
+    final local = _local?.tree;
+    final creates = [
+      for (final e in _outbox)
+        if (e is CreateEntry && !(local?.notes.any((n) => n.id == e.tempId) ?? false)) _tempMeta(e),
+    ];
+    if (local == null) return creates.isEmpty ? null : Tree(folders: const [], notes: creates);
+    return creates.isEmpty ? local : Tree(folders: local.folders, notes: [...local.notes, ...creates]);
+  }
+
+  /// Load what the store holds. Safe to call more than once.
+  Future<void> open() => _opened ??= _load();
+
+  Future<void> _load() async {
+    _local = await store.readTree();
+    _outbox = [...await store.readOutbox()];
+    _emitStatus();
+    final t = tree;
+    if (t != null) _emitTree(t);
+  }
+
+  /// Poll while [active] (the app is in the foreground); becoming active syncs at once.
+  void setActive(bool active) {
+    if (_disposed) return;
+    _active = active;
+    if (active) {
+      _stopped = false;
+      unawaited(syncNow());
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  void dispose() {
+    _disposed = true;
+    _timer?.cancel();
+    _statuses.close();
+    _events.close();
+    _trees.close();
+  }
+
+  /* ── reads ── */
+
+  /// The tree, from the local copy when one is held; otherwise after a first sync (which
+  /// fails when the server can't be reached).
+  Future<Tree> localTree() async {
+    await open();
+    if (tree == null) await syncNow();
+    final t = tree;
+    if (t != null) return t;
+    throw _lastCycleError ?? StateError('no tree');
+  }
+
+  /// The note's id on the server, once a create or re-create has gone through.
+  String resolveId(String id) => _created[id]?.id ?? id;
+
+  /// Local first: the held copy with any waiting text on top (body, at the waiting
+  /// entry's base version); fetched from the server when not held.
+  Future<Note> readNote(String noteId) async {
+    await open();
+    final id = resolveId(noteId);
+    final create = _createFor(id);
+    if (create != null) return _tempNote(create);
+    var note = await store.readNote(id);
+    if (note == null) {
+      try {
+        note = await api.getNote(vaultId, id);
+      } catch (e) {
+        if (isNetworkError(e)) _wentOffline();
+        rethrow;
+      }
+      await _keep([note]);
+    }
+    final save = _saveFor(id);
+    if (save != null && save.conflict == null) return note.withBody(save.body, version: save.baseVersion);
+    return note;
+  }
+
+  /// A replayed save that met a newer version and waits for the user.
+  ({String local, Note server})? conflictFor(String noteId) {
+    final s = _saveFor(resolveId(noteId));
+    final c = s?.conflict;
+    return s == null || c == null ? null : (local: s.body, server: c);
+  }
+
+  /// The note has text that hasn't reached the server.
+  bool hasPending(String noteId) => _outbox.any((e) => e.noteId == resolveId(noteId));
+
+  /* ── writes ── */
+
+  /// Save [body] over [version]. Online: a PUT (Saved or Conflict). Without a network, or
+  /// while the note already has text waiting, the text joins the outbox and the result is
+  /// [Saved] at the version the waiting entry is based on.
+  Future<WriteResult> save(String noteId, int version, String body) async {
+    await open();
+    final id = resolveId(noteId);
+    final made = _created[noteId];
+    if (made != null && version == 0) version = _local?.have[id] ?? made.version;
+
+    final ci = _outbox.indexWhere((e) => e is CreateEntry && e.tempId == id);
+    if (ci >= 0) {
+      final c = _outbox[ci] as CreateEntry;
+      _outbox[ci] = c.copyWith(body: body);
+      await _persistOutbox();
+      _kick();
+      return Saved(_tempMeta(c));
+    }
+    if (isTempId(id)) throw NotFoundException(404, 'not_found');
+
+    final si = _outbox.indexWhere((e) => e is SaveEntry && e.noteId == id);
+    if (si >= 0) {
+      final s = _outbox[si] as SaveEntry;
+      if (s.conflict == null) {
+        _outbox[si] = s.copyWith(body: body);
+        await _persistOutbox();
+        _kick();
+        return Saved(_metaFor(id, s.baseVersion));
+      }
+      // Saving over a waiting conflict is the user resolving it (keep mine / merge).
+      _outbox.removeAt(si);
+      await _persistOutbox();
+    }
+
+    if (_online) {
+      try {
+        final r = await api.saveNote(vaultId, id, version, body);
+        if (r is Saved) await _keepSaved(r.meta, body);
+        return r;
+      } catch (e) {
+        if (!isNetworkError(e)) rethrow;
+        _wentOffline();
+      }
+    }
+    _outbox.add(SaveEntry(noteId: id, baseVersion: version, body: body));
+    await _persistOutbox();
+    return Saved(_metaFor(id, version));
+  }
+
+  /// Create a note. Online: POST (path_taken is passed on). Without a network it is made
+  /// locally under a temp id and created on the server later.
+  Future<Note> create(String path, {String? body}) async {
+    await open();
+    if (_online) {
+      try {
+        final n = await api.createNote(vaultId, path, body: body);
+        await _keepCreated(n);
+        return n;
+      } catch (e) {
+        if (!isNetworkError(e)) rethrow;
+        _wentOffline();
+      }
+    }
+    if (tree?.notes.any((n) => pathKey(n.path) == pathKey(path)) ?? false) {
+      throw PathTakenException(409, 'path_taken');
+    }
+    final entry = CreateEntry(tempId: _newTempId(), path: path, body: body ?? '');
+    _outbox.add(entry);
+    await _persistOutbox();
+    _emitTree(tree!);
+    return _tempNote(entry);
+  }
+
+  /// Take theirs: forget the local text of a waiting conflict.
+  Future<void> dropConflict(String noteId) async {
+    final id = resolveId(noteId);
+    final before = _outbox.length;
+    _outbox.removeWhere((e) => e is SaveEntry && e.noteId == id && e.conflict != null);
+    if (_outbox.length != before) await _persistOutbox();
+  }
+
+  /* ── sync runs ── */
+
+  /// Replay the outbox, then pull. Calls during a run share it (plus one follow-up run).
+  Future<void> syncNow() {
+    if (_disposed) return Future.value();
+    final running = _running;
+    if (running != null) {
+      _again = true;
+      return running;
+    }
+    final f = _run();
+    _running = f;
+    return f;
+  }
+
+  Future<void> _run() async {
+    try {
+      do {
+        _again = false;
+        await _cycle();
+      } while (_again && !_disposed && _lastCycleError == null);
+    } finally {
+      _running = null;
+      _scheduleNext();
+    }
+  }
+
+  void _kick() {
+    if (_online && !_disposed) unawaited(syncNow());
+  }
+
+  Future<void> _cycle() async {
+    await open();
+    if (_disposed) return;
+    _syncing = true;
+    _emitStatus();
+    try {
+      final replayError = await _replay();
+      final r = await api.treeSince(vaultId, ifNoneMatch: _local?.etag);
+      var changed = false;
+      if (r is TreeChanged) {
+        _local = LocalTree(tree: r.tree, etag: r.etag, have: _local?.have ?? const {});
+        changed = true;
+      }
+      if (_local != null) {
+        await _pullBodies();
+        changed = await _dropGone() || changed;
+        await store.writeTree(_local!);
+      }
+      _online = true;
+      _failures = 0;
+      _lastSynced = _now();
+      _error = replayError;
+      _lastCycleError = null;
+      if (changed && tree != null) _emitTree(tree!);
+    } on UnauthorizedException catch (e) {
+      // The session is gone; the auth flow takes over. No more polling until reactivated.
+      _stopped = true;
+      _lastCycleError = e;
+    } catch (e) {
+      _lastCycleError = e;
+      _failures++;
+      if (isNetworkError(e)) {
+        _online = false;
+      } else {
+        _error = e;
+      }
+    } finally {
+      _syncing = false;
+      _emitStatus();
+    }
+  }
+
+  void _scheduleNext() {
+    _timer?.cancel();
+    _timer = null;
+    if (!_active || _disposed || _stopped) return;
+    var delay = pollInterval;
+    if (_failures > 0) {
+      final backoff = _retryBase * (1 << min(_failures - 1, 10));
+      delay = backoff > _retryMax ? _retryMax : backoff;
+    }
+    _timer = Timer(delay, () => unawaited(syncNow()));
+  }
+
+  /// A request got an answer: the server is reachable (shown at once, mid-run).
+  void _markOnline() {
+    if (_online) return;
+    _online = true;
+    _emitStatus();
+  }
+
+  /// A request outside a sync run found no network: go offline and retry with backoff.
+  void _wentOffline() {
+    final was = _online;
+    _online = false;
+    if (was) {
+      _failures = max(_failures, 1);
+      _emitStatus();
+      if (_running == null) _scheduleNext();
+    }
+  }
+
+  /* ── replay ── */
+
+  /// Sends the outbox in order. Network errors end the run (rethrown); other refusals
+  /// leave that entry waiting, let the rest go, and are returned.
+  Future<Object?> _replay() async {
+    Object? refused;
+    final skip = <String>{};
+    while (!_disposed) {
+      final entry = _outbox
+          .where((e) => !skip.contains(e.noteId) && !(e is SaveEntry && e.conflict != null))
+          .firstOrNull;
+      if (entry == null) break;
+      try {
+        switch (entry) {
+          case SaveEntry():
+            await _replaySave(entry);
+          case CreateEntry():
+            await _replayCreate(entry);
+        }
+      } catch (e) {
+        if (isNetworkError(e) || e is UnauthorizedException) rethrow;
+        refused = e;
+        skip.add(entry.noteId);
+      }
+    }
+    return refused;
+  }
+
+  Future<void> _replaySave(SaveEntry entry) async {
+    final WriteResult r;
+    try {
+      r = await api.saveNote(vaultId, entry.noteId, entry.baseVersion, entry.body);
+      _markOnline();
+    } on NotFoundException {
+      // Deleted on the server while edited here: keep the text as a new note at its last
+      // known path rather than lose it.
+      final i = _outbox.indexWhere((e) => e is SaveEntry && e.noteId == entry.noteId);
+      if (i < 0) return;
+      final cur = _outbox[i] as SaveEntry;
+      final path = (await store.readNote(entry.noteId))?.path ?? _metaFor(entry.noteId, 0).path;
+      _outbox[i] = CreateEntry(
+        tempId: entry.noteId,
+        path: path.isEmpty ? 'Recovered.md' : path,
+        body: cur.body,
+      );
+      await _persistOutbox();
+      return;
+    }
+    final i = _outbox.indexWhere((e) => e is SaveEntry && e.noteId == entry.noteId);
+    final cur = i < 0 ? null : _outbox[i] as SaveEntry;
+    switch (r) {
+      case Saved(:final meta):
+        if (cur != null && cur.conflict == null && cur.body != entry.body) {
+          // Typed meanwhile: the rest goes next, over the version just made.
+          _outbox[i] = cur.copyWith(baseVersion: meta.version);
+        } else if (cur != null) {
+          _outbox.removeAt(i);
+        }
+        await _persistOutbox();
+        await _keepSaved(meta, entry.body);
+        _emit(NoteSaved(entry.noteId, meta, entry.body));
+      case Conflict(:final current):
+        final local = cur?.body ?? entry.body;
+        final waiting = SaveEntry(
+          noteId: entry.noteId,
+          baseVersion: cur?.baseVersion ?? entry.baseVersion,
+          body: local,
+          conflict: current,
+        );
+        if (i >= 0) {
+          _outbox[i] = waiting;
+        } else {
+          _outbox.add(waiting);
+        }
+        await _persistOutbox();
+        await _keep([current]);
+        _emit(NoteConflict(entry.noteId, local, current));
+      case Deleted():
+        throw StateError('save answered Deleted');
+    }
+  }
+
+  Future<void> _replayCreate(CreateEntry entry) async {
+    Note? made;
+    for (var n = 1; made == null; n++) {
+      final path = n == 1 ? entry.path : numberedPath(entry.path, n);
+      try {
+        made = await api.createNote(vaultId, path, body: entry.body);
+        _markOnline();
+      } on PathTakenException {
+        if (n >= _maxCreateAttempts) rethrow;
+      }
+    }
+    final created = made;
+    final i = _outbox.indexWhere((e) => e is CreateEntry && e.tempId == entry.tempId);
+    final cur = i < 0 ? null : _outbox[i] as CreateEntry;
+    if (cur != null && cur.body != entry.body) {
+      // Typed while the POST was out: save the rest over the new note next.
+      _outbox[i] = SaveEntry(noteId: created.id, baseVersion: created.version, body: cur.body);
+    } else if (cur != null) {
+      _outbox.removeAt(i);
+    }
+    _created[entry.tempId] = created;
+    await _persistOutbox();
+    if (!isTempId(entry.tempId)) await _forget([entry.tempId]);
+    await _keepCreated(created);
+    _emit(NoteRemapped(entry.tempId, created));
+  }
+
+  /* ── pull ── */
+
+  Future<void> _pullBodies() async {
+    final local = _local!;
+    final have = Map.of(local.have);
+    var want = [for (final n in local.tree.notes) if (have[n.id] != n.version) n.id];
+    while (want.isNotEmpty && !_disposed) {
+      final chunk = want.take(maxBatchNotes).toList();
+      final res = await api.notesBatch(vaultId, chunk);
+      await store.writeNotes(res.notes);
+      for (final n in res.notes) {
+        final had = have.containsKey(n.id);
+        have[n.id] = n.version;
+        if (had) _emit(NoteChanged(n));
+      }
+      for (final id in res.missing) {
+        have.remove(id);
+      }
+      _local = LocalTree(tree: local.tree, etag: local.etag, have: Map.of(have));
+      await store.writeTree(_local!);
+      final rest = want.skip(chunk.length).toList();
+      final deferred = res.deferred.where(chunk.contains).toList();
+      // No progress at all (shouldn't happen: the server always returns one): stop here
+      // and try again on the next run.
+      if (res.notes.isEmpty && res.missing.isEmpty) break;
+      want = [...deferred, ...rest];
+    }
+  }
+
+  /// Drops held notes that left the tree, unless the outbox still has them.
+  Future<bool> _dropGone() async {
+    final local = _local!;
+    final inTree = {for (final n in local.tree.notes) n.id};
+    final waiting = {for (final e in _outbox) e.noteId};
+    final gone = [for (final id in local.have.keys) if (!inTree.contains(id) && !waiting.contains(id)) id];
+    if (gone.isEmpty) return false;
+    await _forget(gone);
+    for (final id in gone) {
+      _emit(NoteGone(id));
+    }
+    return true;
+  }
+
+  /* ── local copy ── */
+
+  /// Hold [notes] as the server's current copies.
+  Future<void> _keep(List<Note> notes) async {
+    await store.writeNotes(notes);
+    final local = _local;
+    if (local == null) return;
+    _local = LocalTree(
+      tree: local.tree,
+      etag: local.etag,
+      have: {...local.have, for (final n in notes) n.id: n.version},
+    );
+    await store.writeTree(_local!);
+  }
+
+  Future<void> _forget(List<String> ids) async {
+    await store.deleteNotes(ids);
+    final local = _local;
+    if (local == null) return;
+    _local = LocalTree(
+      tree: local.tree,
+      etag: local.etag,
+      have: {...local.have}..removeWhere((k, _) => ids.contains(k)),
+    );
+    await store.writeTree(_local!);
+  }
+
+  /// Our own save went through: hold that text and version, and put the meta in the tree
+  /// so the next pull doesn't fetch it back.
+  Future<void> _keepSaved(NoteMeta meta, String body) async {
+    final note = Note(
+      id: meta.id,
+      path: meta.path,
+      title: meta.title,
+      tags: meta.tags,
+      version: meta.version,
+      updatedAt: meta.updatedAt,
+      updatedBy: meta.updatedBy,
+      publicToken: meta.publicToken,
+      body: body,
+    );
+    await _putInTree(note);
+  }
+
+  Future<void> _keepCreated(Note note) => _putInTree(note);
+
+  Future<void> _putInTree(Note note) async {
+    await store.writeNotes([note]);
+    final local = _local ?? const LocalTree(tree: Tree(folders: [], notes: []), etag: null, have: {});
+    final old = local.tree.notes.where((n) => n.id == note.id).firstOrNull;
+    final meta = NoteMeta(
+      id: note.id,
+      path: note.path,
+      title: note.title,
+      tags: note.tags,
+      version: note.version,
+      updatedAt: note.updatedAt,
+      updatedBy: note.updatedBy,
+      publicToken: note.publicToken,
+    );
+    final notes = old == null
+        ? [...local.tree.notes, meta]
+        : [for (final n in local.tree.notes) n.id == note.id ? meta : n];
+    _local = LocalTree(
+      tree: Tree(folders: local.tree.folders, notes: notes),
+      etag: local.etag,
+      have: {...local.have, note.id: note.version},
+    );
+    await store.writeTree(_local!);
+    final shown = old == null || old.path != meta.path || old.tags.join('\n') != meta.tags.join('\n');
+    if (shown && tree != null) _emitTree(tree!);
+  }
+
+  Future<void> _persistOutbox() async {
+    await store.writeOutbox(List.of(_outbox));
+    _emitStatus();
+  }
+
+  CreateEntry? _createFor(String id) =>
+      _outbox.whereType<CreateEntry>().where((e) => e.tempId == id).firstOrNull;
+
+  SaveEntry? _saveFor(String id) => _outbox.whereType<SaveEntry>().where((e) => e.noteId == id).firstOrNull;
+
+  String _newTempId() =>
+      '$tempIdPrefix${_now().microsecondsSinceEpoch.toRadixString(36)}-${_tempSeq++}-${_random.nextInt(1 << 30).toRadixString(36)}';
+
+  NoteMeta _tempMeta(CreateEntry e) => NoteMeta(
+        id: e.tempId,
+        path: e.path,
+        title: titleFromPath(e.path),
+        tags: const [],
+        version: 0,
+        updatedAt: '',
+        updatedBy: '',
+      );
+
+  Note _tempNote(CreateEntry e) {
+    final m = _tempMeta(e);
+    return Note(
+      id: m.id,
+      path: m.path,
+      title: m.title,
+      tags: m.tags,
+      version: 0,
+      updatedAt: '',
+      updatedBy: '',
+      body: e.body,
+    );
+  }
+
+  NoteMeta _metaFor(String id, int version) {
+    final m = tree?.notes.where((n) => n.id == id).firstOrNull;
+    return NoteMeta(
+      id: id,
+      path: m?.path ?? '',
+      title: m?.title ?? '',
+      tags: m?.tags ?? const [],
+      version: version,
+      updatedAt: m?.updatedAt ?? '',
+      updatedBy: m?.updatedBy ?? '',
+      publicToken: m?.publicToken,
+    );
+  }
+
+  void _emit(SyncEvent e) {
+    if (!_disposed) _events.add(e);
+  }
+
+  void _emitTree(Tree t) {
+    if (!_disposed) _trees.add(t);
+  }
+
+  void _emitStatus() {
+    if (!_disposed) _statuses.add(status);
+  }
+}

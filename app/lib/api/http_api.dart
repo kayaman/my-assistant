@@ -181,6 +181,19 @@ class HttpNotesApi implements NotesApi {
   Future<Tree> tree(String vaultId) async => Tree.fromJson(await _get('${_vault(vaultId)}/tree'));
 
   @override
+  Future<TreeFetch> treeSince(String vaultId, {String? ifNoneMatch}) async {
+    final res = await _raw('GET', '${_vault(vaultId)}/tree',
+        headers: ifNoneMatch == null ? const {} : {'If-None-Match': ifNoneMatch});
+    if (res.statusCode == 304) return const TreeNotModified();
+    if (!_ok(res)) throw _errorFor(res);
+    return TreeChanged(Tree.fromJson(_json(res)), res.headers['etag']);
+  }
+
+  @override
+  Future<NotesBatchRes> notesBatch(String vaultId, List<String> ids) async =>
+      NotesBatchRes.fromJson(await _write('POST', '${_vault(vaultId)}/notes-batch', {'ids': ids}));
+
+  @override
   Future<String> createFolder(String vaultId, String path) async =>
       (await _write('POST', '${_vault(vaultId)}/folders', {'path': path}))['path'] as String;
 
