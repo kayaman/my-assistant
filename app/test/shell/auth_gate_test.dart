@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +9,7 @@ import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
 import 'package:notes_app/app.dart';
 import 'package:notes_app/auth/auth.dart';
+import 'package:notes_app/offline/offline_store.dart';
 import 'package:notes_app/providers.dart';
 import 'package:notes_app/settings/app_settings.dart';
 import 'package:notes_app/workspace/workspace_screen.dart';
@@ -194,6 +196,86 @@ void main() {
       final store = await signedInThen(t, const SignedOut(accountDeleted: true));
       expect(store.cleared, 1);
       expect(find.text('Your account was deleted.'), findsOneWidget);
+    });
+  });
+
+  group('offline copy (M10)', () {
+    late MemoryOfflineStorage offline;
+    setUp(() => offline = MemoryOfflineStorage());
+
+    Widget offlineApp() => ProviderScope(
+          overrides: [
+            authProvider.overrideWithValue(auth),
+            apiProvider.overrideWithValue(api),
+            offlineStorageProvider.overrideWithValue(offline),
+          ],
+          retry: (_, _) => null,
+          child: const NotesApp(),
+        );
+
+    testWidgets('a sign-out wipes it', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(offline.wipes, 0);
+      states.add(const SignedOut());
+      await t.pumpAndSettle();
+      expect(offline.wipes, 1);
+    });
+
+    testWidgets('an account deletion wipes it', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      states.add(const SignedOut(accountDeleted: true));
+      await t.pumpAndSettle();
+      expect(offline.wipes, 1);
+    });
+
+    testWidgets('starting signed out wipes leftovers', (t) async {
+      when(() => auth.current).thenReturn(const SignedOut());
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(offline.wipes, 1);
+    });
+
+    testWidgets('/me is cached, and offline the cached vaults open', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      await offline.writeMe(me([v1, v2]));
+      when(() => api.me()).thenThrow(const SocketException('offline'));
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(find.text('Personal'), findsOneWidget);
+      expect(find.text('Team'), findsOneWidget);
+    });
+
+    testWidgets('a successful /me is written to the cache', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1]));
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect((await offline.readMe())!.vaults.single.id, 'v1');
+    });
+
+    testWidgets('a cached /me of another account is never used', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'bob@x.y', name: 'Bob'));
+      await offline.writeMe(me([v1, v2]));
+      when(() => api.me()).thenThrow(const SocketException('offline'));
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(find.text('Personal'), findsNothing);
+      expect(find.text('Could not load your vaults.'), findsOneWidget);
+    });
+
+    testWidgets('server errors are not hidden behind the cache', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      await offline.writeMe(me([v1, v2]));
+      when(() => api.me()).thenThrow(ApiException(500, 'boom'));
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(find.text('Could not load your vaults.'), findsOneWidget);
     });
   });
 }

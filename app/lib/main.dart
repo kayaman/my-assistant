@@ -16,6 +16,7 @@ import 'auth/desktop_auth.dart';
 import 'auth/mobile_auth.dart';
 import 'auth/token_store.dart';
 import 'features/share_in/incoming_share.dart';
+import 'offline/offline_store.dart';
 import 'providers.dart';
 import 'settings/app_settings.dart';
 
@@ -47,6 +48,8 @@ Future<void> main() async {
       settingsStoreProvider.overrideWithValue(settingsStore),
       initialSettingsProvider.overrideWithValue(settings),
       shareInboxProvider.overrideWithValue(inbox),
+      // M10: vault copies and the outbox under <app support>/offline/<userId>/<vaultId>/.
+      offlineStorageProvider.overrideWithValue(FileOfflineStorage(getApplicationSupportDirectory)),
     ],
     retry: _retry,
   );

@@ -1,10 +1,15 @@
 // App-wide Riverpod providers. main.dart overrides authProvider and apiProvider with the
 // real implementations; tests override them with mocks.
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'api/api.dart';
 import 'api/models.dart';
 import 'auth/auth.dart';
+import 'offline/offline_store.dart';
+import 'offline/sync_engine.dart';
 
 /// Build-time config; main.dart overrides it with AppConfig.fromEnvironment explicitly.
 final configProvider = Provider<AppConfig>((ref) => AppConfig.fromEnvironment);
@@ -12,7 +17,58 @@ final configProvider = Provider<AppConfig>((ref) => AppConfig.fromEnvironment);
 final authProvider = Provider<AuthService>((ref) => throw UnimplementedError('override authProvider'));
 final apiProvider = Provider<NotesApi>((ref) => throw UnimplementedError('override apiProvider'));
 
-final meProvider = FutureProvider<Me>((ref) => ref.watch(apiProvider).me());
+/// The device's offline copies (M10); main.dart overrides it with the file store. Null
+/// (tests that don't care) means online-only: no local copy, no outbox, no sync engine.
+final offlineStorageProvider = Provider<OfflineStorage?>((ref) => null);
+
+/// /me. Each answer is kept on the device, so without a network the app still opens the
+/// signed-in user's vaults from the copy (only that user's: the email must match).
+final meProvider = FutureProvider<Me>((ref) async {
+  final api = ref.watch(apiProvider);
+  final offline = ref.watch(offlineStorageProvider);
+  try {
+    final me = await api.me();
+    if (offline != null) {
+      unawaited(offline.writeMe(me).catchError((Object e) => debugPrint('could not cache /me: $e')));
+    }
+    return me;
+  } catch (e) {
+    if (offline == null || !isNetworkError(e)) rethrow;
+    final cached = await offline.readMe();
+    final who = ref.read(authProvider).current;
+    if (cached != null && who is SignedIn && who.email.toLowerCase() == cached.email.toLowerCase()) return cached;
+    rethrow;
+  }
+});
+
+/// The sync engine of one vault, for the signed-in user; null without offline storage.
+/// Lives while something watches it (the open workspace).
+final vaultSyncProvider = Provider.autoDispose.family<VaultSync?, String>((ref, vaultId) {
+  final offline = ref.watch(offlineStorageProvider);
+  if (offline == null) return null;
+  final userId = ref.watch(meProvider.select((m) => m.value?.userId));
+  if (userId == null) return null;
+  final sync = VaultSync(api: ref.watch(apiProvider), store: offline.vault(userId, vaultId), vaultId: vaultId);
+  ref.onDispose(sync.dispose);
+  unawaited(sync.open());
+  return sync;
+});
+
+/// Online / syncing / waiting count of one vault (always online without a sync engine).
+final syncStatusProvider = StreamProvider.autoDispose.family<SyncStatus, String>((ref, vaultId) async* {
+  final sync = ref.watch(vaultSyncProvider(vaultId));
+  if (sync == null) {
+    yield const SyncStatus();
+    return;
+  }
+  yield sync.status;
+  yield* sync.statuses;
+});
+
+extension SyncLive on WidgetRef {
+  /// False while the vault's sync engine can't reach the server.
+  bool isOnline(String vaultId) => watch(syncStatusProvider(vaultId)).value?.online ?? true;
+}
 
 /// Vault tree; invalidate after any create/rename/move/delete. Auto-disposed, so opening a
 /// vault again fetches it fresh; the workspace also refreshes it on app resume.
