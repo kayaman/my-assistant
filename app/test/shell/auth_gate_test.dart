@@ -335,6 +335,34 @@ void main() {
       expect(await offline.vault('bob', 'v1').readNote('n9'), isNull);
     });
 
+    testWidgets('signing in replays every vault\'s outbox, even with no vault open', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
+      stubVault(online: true);
+      await offline.vault('u', 'v2').writeOutbox(const [unsent]);
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(find.byType(WorkspaceScreen), findsNothing);
+      verify(() => api.saveNote('v2', 'n1', 1, 'written offline')).called(1);
+      verifyNever(() => api.treeSince('v2', ifNoneMatch: any(named: 'ifNoneMatch')));
+      expect(await offline.pendingByVault('u'), isEmpty);
+    });
+
+    testWidgets('changes waiting in other vaults show in the picker and in the open vault\'s status', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
+      stubVault(online: true);
+      when(() => api.saveNote('v2', any(), any(), any(), path: any(named: 'path')))
+          .thenThrow(const SocketException('offline'));
+      await offline.vault('u', 'v2').writeOutbox(const [unsent]);
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(find.text('1 waiting to sync'), findsOneWidget);
+      await t.tap(find.text('Personal'));
+      await t.pumpAndSettle();
+      expect(find.text('1 waiting in other vaults'), findsOneWidget);
+    });
+
     group('sign out from the account menu', () {
       Future<void> openSignOut(WidgetTester t) async {
         when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));

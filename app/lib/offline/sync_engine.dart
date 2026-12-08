@@ -361,6 +361,18 @@ class VaultSync {
 
   /// Replay the outbox, then pull. Calls during a run share it (plus one follow-up run).
   Future<void> syncNow() {
+    _pullWanted = true;
+    return _request();
+  }
+
+  /// Send the outbox only, no pull (a vault that isn't open: only the open one follows
+  /// the server's tree). Shares a run in progress like [syncNow].
+  Future<void> replayNow() => _request();
+
+  /// The next run pulls too.
+  bool _pullWanted = false;
+
+  Future<void> _request() {
     if (_disposed) return Future.value();
     final running = _running;
     if (running != null) {
@@ -372,11 +384,16 @@ class VaultSync {
     return f;
   }
 
+  /// Polling (the open vault, app in the foreground).
+  bool get isActive => _active;
+
   Future<void> _run() async {
     try {
       do {
         _again = false;
-        await _cycle();
+        final pull = _pullWanted;
+        _pullWanted = false;
+        await _cycle(pull: pull);
       } while (_again && !_disposed && _lastCycleError == null);
     } finally {
       _running = null;
@@ -388,27 +405,32 @@ class VaultSync {
     if (_online && !_disposed) unawaited(syncNow());
   }
 
-  Future<void> _cycle() async {
+  Future<void> _cycle({required bool pull}) async {
     await open();
     if (_disposed) return;
     _syncing = true;
     _emitStatus();
     try {
       final replayError = await _replay();
-      final r = await api.treeSince(vaultId, ifNoneMatch: _local?.etag);
       var changed = false;
-      if (r is TreeChanged) {
-        _local = LocalTree(tree: r.tree, etag: r.etag, have: _local?.have ?? const {});
-        changed = true;
+      if (pull) {
+        final r = await api.treeSince(vaultId, ifNoneMatch: _local?.etag);
+        if (r is TreeChanged) {
+          _local = LocalTree(tree: r.tree, etag: r.etag, have: _local?.have ?? const {});
+          changed = true;
+        }
+        if (_local != null) {
+          await _pullBodies();
+          changed = await _dropGone() || changed;
+          await store.writeTree(_local!);
+        }
+        _lastSynced = _now();
       }
-      if (_local != null) {
-        await _pullBodies();
-        changed = await _dropGone() || changed;
-        await store.writeTree(_local!);
+      // A replay that sent nothing proves nothing about the network.
+      if (pull || _online) {
+        _online = true;
+        _failures = 0;
       }
-      _online = true;
-      _failures = 0;
-      _lastSynced = _now();
       _error = replayError;
       _lastCycleError = null;
       if (changed && tree != null) _emitTree(tree!);

@@ -40,10 +40,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     });
   }
 
+  /// M10: back in the foreground, every vault's waiting changes are sent (not only the
+  /// open vault's); in the background, nothing is retried.
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void initState() {
     super.initState();
     _maybeOpenShare();
+    _lifecycle = AppLifecycleListener(
+      onResume: () => ref.read(syncHubProvider)?.setResumed(true),
+      onPause: () => ref.read(syncHubProvider)?.setResumed(false),
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
   }
 
   @override
@@ -55,6 +69,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       }
       if (next.hasValue) _maybeOpenShare();
     });
+    // The session's sync engines start with /me (replaying what other vaults kept), also
+    // when no vault is open.
+    ref.listen(syncHubProvider, (_, _) {});
     ref.listen(pendingShareProvider, (_, next) {
       if (next != null) _maybeOpenShare();
     });

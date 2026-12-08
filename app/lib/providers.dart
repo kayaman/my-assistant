@@ -79,7 +79,20 @@ final syncHubProvider = Provider<SyncHub?>((ref) {
   if (userId == null) return null;
   final hub = SyncHub(api: ref.watch(apiProvider), storage: offline, userId: userId);
   ref.onDispose(hub.dispose);
+  // Signed in: what other vaults kept from before goes out now (HomeScreen adds resume).
+  unawaited(hub.replayAll());
   return hub;
+});
+
+/// vaultId -> offline changes still waiting to be sent, for every vault of the session.
+final pendingByVaultProvider = StreamProvider<Map<String, int>>((ref) async* {
+  final hub = ref.watch(syncHubProvider);
+  if (hub == null) {
+    yield const {};
+    return;
+  }
+  yield hub.pending;
+  yield* hub.pendingCounts;
 });
 
 /// The sync engine of one vault, for the signed-in user; null without offline storage.
