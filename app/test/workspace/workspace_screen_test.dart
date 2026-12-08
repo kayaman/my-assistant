@@ -1,3 +1,5 @@
+import 'dart:ui' show AppExitResponse;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -133,6 +135,40 @@ void main() {
     await openNote(tester, 'Todo');
     verify(() => api.saveNote('v1', 'n1', 3, 'Unsaved text')).called(1);
     expect(find.text('todo body'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('closing the app within the debounce saves pending text before exiting', (tester) async {
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Ideas');
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Last words');
+    await tester.pump(const Duration(milliseconds: 200));
+    final response = tester.binding.handleRequestAppExit();
+    await tester.pumpAndSettle();
+    verify(() => api.saveNote('v1', 'n1', 3, 'Last words')).called(1);
+    expect(find.textContaining('quit anyway?'), findsNothing);
+    expect(await response, AppExitResponse.exit);
+    await unmount(tester);
+  });
+
+  testWidgets('closing the app with a failed save asks before quitting', (tester) async {
+    when(() => api.saveNote('v1', 'n1', 3, 'x')).thenThrow(ApiException(503, 'busy'));
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Ideas');
+    await tester.enterText(find.byKey(const Key('note-editor')), 'x');
+    await tester.pump(const Duration(milliseconds: 200));
+    var response = tester.binding.handleRequestAppExit();
+    await tester.pumpAndSettle();
+    expect(find.text('Unsaved changes — quit anyway?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(await response, AppExitResponse.cancel);
+
+    response = tester.binding.handleRequestAppExit();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Quit'));
+    await tester.pumpAndSettle();
+    expect(await response, AppExitResponse.exit);
     await unmount(tester);
   });
 

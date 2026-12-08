@@ -2,6 +2,7 @@
 // Port of web/src/workspace/NotePane.tsx. One NotePane per open note: the workspace keys it
 // by note id, so switching notes disposes this state, which flushes pending text.
 import 'dart:async';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,7 +14,11 @@ import '../providers.dart';
 import 'autosave.dart';
 import 'conflict_dialog.dart';
 import 'conflict_policy.dart';
+import 'dialogs.dart';
 import 'note_preview.dart';
+
+/// How long closing the app waits for pending text to reach the server before asking.
+const exitFlushTimeout = Duration(seconds: 10);
 
 class NotePane extends ConsumerStatefulWidget {
   const NotePane({
@@ -69,12 +74,21 @@ class NotePaneState extends ConsumerState<NotePane> {
     super.initState();
     _api = ref.read(apiProvider);
     _preview = readOnly;
-    _lifecycle = AppLifecycleListener(onInactive: _flushQuietly, onHide: _flushQuietly, onPause: _flushQuietly);
+    _lifecycle = AppLifecycleListener(
+      onInactive: _flushQuietly,
+      onHide: _flushQuietly,
+      onPause: _flushQuietly,
+      onExitRequested: _onExitRequested,
+    );
     _load();
   }
 
+  /// Set in [dispose]: the final flush must not call setState on this state.
+  bool _disposing = false;
+
   @override
   void dispose() {
+    _disposing = true;
     _lifecycle.dispose();
     final saver = _saver;
     _saver = null;
@@ -85,6 +99,27 @@ class NotePaneState extends ConsumerState<NotePane> {
   }
 
   void _flushQuietly() => unawaited(flush());
+
+  /// Text the server hasn't confirmed: pending, saving, failed or in conflict.
+  bool get hasUnsavedChanges {
+    final s = _saver?.state.status;
+    return s != null && s != AutosaveStatus.saved;
+  }
+
+  /// The desktop window is closing: save what's pending (bounded), and ask before quitting
+  /// if text would still be lost.
+  Future<AppExitResponse> _onExitRequested() async {
+    await flush().timeout(exitFlushTimeout, onTimeout: () {});
+    if (!mounted || !hasUnsavedChanges) return AppExitResponse.exit;
+    final quit = await showConfirmDialog(
+      context,
+      title: 'Unsaved changes — quit anyway?',
+      message: 'Changes to “${titleFromPath(_path)}” haven’t reached the server and will be lost.',
+      confirmLabel: 'Quit',
+      danger: true,
+    );
+    return quit ? AppExitResponse.exit : AppExitResponse.cancel;
+  }
 
   Future<void> _load() async {
     setState(() => _loadError = null);
@@ -129,7 +164,7 @@ class NotePaneState extends ConsumerState<NotePane> {
   }
 
   void _onSaveState(AutosaveState s) {
-    if (!mounted) return;
+    if (!mounted || _disposing) return;
     setState(() => _save = s);
     final server = s.conflict;
     if (s.status == AutosaveStatus.conflict && server != null && !identical(server, _handledConflict)) {
