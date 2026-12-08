@@ -19,6 +19,15 @@ describe('PWA config', () => {
     expect(denied('/callback')).toBe(true);
   });
 
+  it('MCP: the server and its OAuth metadata are never answered with the app shell', () => {
+    const denied = (p: string) => navigateFallbackDenylist.some((re) => re.test(p));
+    expect(denied('/mcp')).toBe(true);
+    expect(denied('/.well-known/oauth-protected-resource')).toBe(true);
+    expect(denied('/.well-known/oauth-protected-resource/mcp')).toBe(true);
+    expect(denied('/mcp?x=1')).toBe(true);
+    expect(denied('/mcpnotes')).toBe(false);
+  });
+
   it('M10: deep links into the app (/v/<vault>/n/<note>) open the cached shell offline', () => {
     const denied = (p: string) => navigateFallbackDenylist.some((re) => re.test(p));
     expect(denied('/v/abc')).toBe(false);
