@@ -1,7 +1,7 @@
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { type HistoryEntry, MAX_NOTE_BYTES, type Note, type NoteMeta } from '@notes/core';
-import { batchDelete, batchGet, queryAll } from '../db/batch';
+import { batchGet, queryAll } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
 import { vaultLive } from '../db/guards';
 import { type Key, keys, noteObjectKey } from '../db/keys';
@@ -68,7 +68,7 @@ export function linkTargetKey(target: string): string {
     .toLowerCase();
 }
 
-function indexOf(body: string): { tags: string[]; links: string[] } {
+export function indexOf(body: string): { tags: string[]; links: string[] } {
   const parsed = parseNote(body);
   const links = parsed.links.map((l) => linkTargetKey(l.target)).filter(Boolean);
   return { tags: [...new Set(parsed.tags)], links: [...new Set(links)] };
@@ -79,7 +79,7 @@ function indexOf(body: string): { tags: string[]; links: string[] } {
  * (deletes first). Returns the tags/links that will actually be indexed afterwards, so the
  * Note item keeps mirroring the Tag/Link items even when capped.
  */
-function indexDiff(
+export function indexDiff(
   v: string,
   id: string,
   old: { tags: string[]; links: string[] },
@@ -241,7 +241,7 @@ export async function readNote(v: string, item: NoteItem): Promise<Note> {
   return { ...toMeta(item), body: await getBody(noteObjectKey(v, item.id), item.s3VersionId) };
 }
 
-async function conflict(v: string, id: string, item?: NoteItem): Promise<HttpError> {
+export async function conflict(v: string, id: string, item?: NoteItem): Promise<HttpError> {
   const current = await readNote(v, item ?? (await getNoteItem(v, id)));
   return new HttpError(409, 'version_conflict', { current });
 }
@@ -442,60 +442,6 @@ export async function saveNote(
     updatedAt: now,
     updatedBy: sub,
   };
-}
-
-/**
- * Deletes the note and its path lock in one transaction. The note delete is conditioned on the
- * version and pathKey we read, and the lock delete on the lock still belonging to this note, so a
- * racing save/rename cancels the delete instead of orphaning (or stealing) a path lock.
- * `expected` (optional If-Match) adds an up-front version check.
- */
-export async function deleteNote(v: string, id: string, expected?: number): Promise<void> {
-  const cur = await getNoteItem(v, id);
-  if (expected !== undefined && cur.version !== expected) throw await conflict(v, id, cur);
-  try {
-    await transact([
-      {
-        Delete: {
-          TableName: TABLE,
-          Key: keys.note(v, id),
-          ConditionExpression: '#version = :v AND #pathKey = :pk',
-          ExpressionAttributeNames: { '#version': 'version', '#pathKey': 'pathKey' },
-          ExpressionAttributeValues: { ':v': cur.version, ':pk': cur.pathKey },
-        },
-      },
-      {
-        Delete: {
-          TableName: TABLE,
-          Key: keys.pathLock(v, cur.pathKey),
-          ConditionExpression: 'noteId = :id',
-          ExpressionAttributeValues: { ':id': id },
-        },
-      },
-    ]);
-  } catch (err) {
-    // Changed under us: re-read. Gone -> 404 (getNoteItem throws), else 409 with the fresh note.
-    if (canceledAt(err, 0) || canceledAt(err, 1)) throw await conflict(v, id);
-    if (isTxConflict(err)) throw busy();
-    throw err;
-  }
-  await enqueueIndex(v, id, 'delete');
-  // The note is gone; its index and history items are now unreachable. Clean them up.
-  const history = await queryAll({
-    KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-    ExpressionAttributeValues: { ':pk': `VAULT#${v}`, ':sk': keys.noteVerPrefix(id) },
-    ProjectionExpression: 'PK, SK',
-  });
-  await batchDelete([
-    ...(cur.tags ?? []).map((t) => keys.tag(v, t, id)),
-    ...(cur.linkTargets ?? []).map((l) => {
-      const { PK, SK } = keys.link(v, id, l);
-      return { PK, SK };
-    }),
-    ...history.map((h) => ({ PK: h.PK as string, SK: h.SK as string })),
-  ]);
-  // Versioned bucket: this only adds a delete marker; earlier versions remain recoverable.
-  await s3.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: noteObjectKey(v, id) }));
 }
 
 // ---- history ----

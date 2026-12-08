@@ -27,7 +27,7 @@ export const UPLOAD_TTL = 600;
 /** Presigned GET lifetime (s); the contract says 5 min. */
 export const URL_TTL = 300;
 
-type FileItem = FileMeta & { nameKey: string };
+export type FileItem = FileMeta & { nameKey: string };
 
 export function toFileMeta(i: Record<string, unknown>): FileMeta {
   return {
@@ -125,7 +125,7 @@ export function downloadHeaders(
 
 // ---- data access ----
 
-async function getFileItem(v: string, id: string): Promise<FileItem> {
+export async function getFileItem(v: string, id: string): Promise<FileItem> {
   const { Item } = await ddb.send(
     new GetCommand({ TableName: TABLE, Key: keys.file(v, id), ConsistentRead: true }),
   );
@@ -134,7 +134,7 @@ async function getFileItem(v: string, id: string): Promise<FileItem> {
 }
 
 /** Deletes every version and delete marker of one object (the bucket is versioned). */
-async function purgeObject(key: string): Promise<void> {
+export async function purgeObject(key: string): Promise<void> {
   let KeyMarker: string | undefined;
   let VersionIdMarker: string | undefined;
   do {
@@ -278,32 +278,4 @@ export async function fileUrl(v: string, id: string, download: boolean): Promise
     { expiresIn: URL_TTL },
   );
   return { url, expiresAt };
-}
-
-export async function deleteFile(v: string, id: string): Promise<void> {
-  const item = await getFileItem(v, id);
-  try {
-    await transact([
-      {
-        Delete: {
-          TableName: TABLE,
-          Key: keys.file(v, id),
-          ConditionExpression: 'attribute_exists(PK)',
-        },
-      },
-      {
-        Delete: {
-          TableName: TABLE,
-          Key: keys.fileName(v, item.nameKey),
-          ConditionExpression: 'fileId = :id',
-          ExpressionAttributeValues: { ':id': id },
-        },
-      },
-    ]);
-  } catch (err) {
-    if (canceledAt(err, 0) || canceledAt(err, 1)) throw new HttpError(404, 'not_found');
-    if (isTxConflict(err)) throw new HttpError(503, 'busy');
-    throw err;
-  }
-  await purgeQuietly(fileObjectKey(v, id));
 }
