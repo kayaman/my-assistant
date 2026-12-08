@@ -3,16 +3,18 @@
  * Enabled with VITE_MOCK_API=1; main.tsx imports it dynamically behind that flag so
  * production bundles never contain it.
  */
-import type {
-  ConflictRes,
-  DeleteAccountRes,
-  HistoryEntry,
-  Me,
-  Note,
-  NoteMeta,
-  Role,
-  Tree,
-  VaultSummary,
+import {
+  type ConflictRes,
+  DEFAULT_VAULT_SETTINGS,
+  type DeleteAccountRes,
+  type HistoryEntry,
+  type Me,
+  type Note,
+  type NoteMeta,
+  type Role,
+  type Tree,
+  type VaultSettings,
+  type VaultSummary,
 } from '@notes/core';
 import type { Fetcher } from '../api';
 import { setUploadTransport } from '../files/upload';
@@ -32,6 +34,9 @@ type Vault = {
   role: Role;
   folders: Set<string>;
   notes: Map<string, StoredNote>;
+  settings: VaultSettings;
+  /** The dev user's pins (per user per vault on the server). */
+  pins: string[];
 };
 
 const me = { id: 'u-dev', email: 'dev@example.test', name: 'Dev User' };
@@ -92,8 +97,27 @@ const validNotePath = (p: unknown): p is string =>
   !p.includes('//') &&
   p.length > 3;
 
+function newVault(id: string, name: string, role: Role): Vault {
+  return {
+    id,
+    name,
+    role,
+    folders: new Set(),
+    notes: new Map(),
+    settings: { ...DEFAULT_VAULT_SETTINGS },
+    pins: [],
+  };
+}
+const summaryOf = (v: Vault): VaultSummary => ({
+  id: v.id,
+  name: v.name,
+  role: v.role,
+  settings: { ...v.settings },
+  pins: v.pins.filter((id) => v.notes.has(id)),
+});
+
 for (const s of seed) {
-  const v: Vault = { id: s.id, name: s.name, role: s.role, folders: new Set(), notes: new Map() };
+  const v = newVault(s.id, s.name, s.role);
   for (const f of s.folders ?? []) v.folders.add(f);
   for (const [path, body] of s.notes) insertNote(v, path, body);
   vaults.set(v.id, v);
@@ -134,7 +158,7 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   if (seg[0] === 'me' && method === 'GET') {
     const out: Me = {
       user: me,
-      vaults: [...vaults.values()].map((v) => ({ id: v.id, name: v.name, role: v.role })),
+      vaults: [...vaults.values()].map(summaryOf),
     };
     return json(200, out);
   }
@@ -142,9 +166,9 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   if (seg.length === 1 && method === 'POST') {
     const name = String(body.name ?? '').trim();
     if (!name) return err(400, 'name_required');
-    const v: Vault = { id: newId('v'), name, role: 'owner', folders: new Set(), notes: new Map() };
+    const v = newVault(newId('v'), name, 'owner');
     vaults.set(v.id, v);
-    return json(201, { id: v.id, name, role: 'owner' } satisfies VaultSummary);
+    return json(201, summaryOf(v));
   }
   const v = vaults.get(seg[1] ?? '');
   if (!v) return err(403, 'not_a_member');
@@ -155,7 +179,7 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     const name = String(body.name ?? '').trim();
     if (!name) return err(400, 'name_required');
     v.name = name;
-    return json(200, { id: v.id, name, role: v.role } satisfies VaultSummary);
+    return json(200, summaryOf(v));
   }
   const res = seg[2];
   if (res === 'members') {
