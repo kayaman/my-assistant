@@ -116,7 +116,8 @@ abstract class OAuthAuthService implements AuthService {
       try {
         await _refreshOnce();
         return true;
-      } catch (_) {
+      } on _Rejected {
+        // The token endpoint refused the refresh token: the session is over.
         await signOut();
         return false;
       } finally {

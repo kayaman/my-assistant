@@ -120,6 +120,52 @@ void main() {
       expect(await auth.accessToken(), isNull);
     });
 
+    test('refresh failing offline keeps the session and throws an ordinary error', () async {
+      final auth = FakeAuth(
+        client: MockClient((_) async => throw const SocketException('offline')),
+        store: store,
+        now: () => now,
+      );
+      store.tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+      await auth.restore();
+      final states = <AuthState>[];
+      final sub = auth.states.listen(states.add);
+      await expectLater(auth.refresh(), throwsA(isA<SocketException>()));
+      expect(auth.current, isA<SignedIn>());
+      expect(store.tokens!.refreshToken, 'r1');
+      // Near expiry, accessToken() fails the same way instead of returning null.
+      now = now.add(const Duration(minutes: 59, seconds: 30));
+      await expectLater(auth.accessToken(), throwsA(isA<SocketException>()));
+      expect(auth.current, isA<SignedIn>());
+      expect(store.tokens, isNotNull);
+      await Future<void>.delayed(Duration.zero);
+      expect(states, isEmpty);
+      await sub.cancel();
+    });
+
+    test('refresh with a 5xx from the token endpoint keeps the session', () async {
+      final auth = FakeAuth(client: tokenEndpoint((_) => http.Response('', 503)), store: store, now: () => now);
+      store.tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+      await auth.restore();
+      await expectLater(auth.refresh(), throwsA(isA<AuthException>()));
+      expect(auth.current, isA<SignedIn>());
+      expect(store.tokens, isNotNull);
+    });
+
+    test('accessToken near expiry with invalid_grant signs out and returns null', () async {
+      final auth = FakeAuth(
+        client: tokenEndpoint((_) => http.Response('{"error":"invalid_grant"}', 400)),
+        store: store,
+        now: () => now,
+      );
+      store.tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+      await auth.restore();
+      now = now.add(const Duration(minutes: 59, seconds: 30));
+      expect(await auth.accessToken(), isNull);
+      expect(auth.current, isA<SignedOut>());
+      expect(store.tokens, isNull);
+    });
+
     test('restore with nothing stored stays signed out', () async {
       final auth = FakeAuth(client: tokenEndpoint((_) => http.Response('', 500)), store: store, now: () => now);
       await auth.restore();

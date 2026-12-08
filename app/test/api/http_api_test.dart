@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -9,8 +10,21 @@ import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/http_api.dart';
 import 'package:notes_app/api/models.dart';
 import 'package:notes_app/auth/auth.dart';
+import 'package:notes_app/auth/oauth.dart';
+import 'package:notes_app/auth/token_store.dart';
+import 'package:notes_app/auth/tokens.dart';
+
+import '../auth/helpers.dart';
 
 class MockAuth extends Mock implements AuthService {}
+
+/// The real token logic (refresh, sign-out rules) without a browser step.
+class _NoBrowserAuth extends OAuthAuthService {
+  _NoBrowserAuth(http.Client client, TokenStore store, DateTime Function() now)
+      : super(config: config, client: client, store: store, now: now);
+  @override
+  Future<Tokens> authorize() => throw const AuthException('no browser in tests');
+}
 
 const config = AppConfig(apiBase: 'https://api.test', authDomain: 'auth.test', clientId: 'cid');
 
@@ -159,6 +173,58 @@ void main() {
       final a = api((r) async => http.Response('', 200));
       await expectLater(a.tree('v1'), throwsA(isA<UnauthorizedException>()));
       expect(requests, isEmpty);
+    });
+
+    test('401 and refresh throws offline -> network error, no sign-out', () async {
+      when(() => auth.refresh()).thenAnswer((_) async => throw const SocketException('offline'));
+      when(() => auth.signOut()).thenAnswer((_) async {});
+      final a = api((r) async => http.Response('', 401));
+      await expectLater(a.tree('v1'), throwsA(isA<SocketException>()));
+      verifyNever(() => auth.signOut());
+    });
+
+    group('with the real OAuth service', () {
+      final idToken = fakeJwt({'email': 'ana@x.y', 'name': 'Ana'});
+      final now = DateTime.utc(2026, 1, 1, 12);
+
+      test('token endpoint offline near expiry -> ordinary error, still signed in', () async {
+        final store = MemoryTokenStore()
+          ..tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+        var t = now;
+        final late = _NoBrowserAuth(MockClient((_) async => throw const SocketException('offline')), store, () => t);
+        await late.restore();
+        t = now.add(const Duration(minutes: 59, seconds: 30));
+        final a = HttpNotesApi(config, MockClient((r) async => json({'folders': <String>[], 'notes': <Object>[]}, 200)), late);
+        final e = await a.tree('v1').then<Object?>((_) => null, onError: (Object e) => e);
+        expect(e, isNotNull);
+        expect(e, isNot(isA<UnauthorizedException>()));
+        expect(late.current, isA<SignedIn>());
+        expect(store.tokens!.refreshToken, 'r1');
+      });
+
+      test('401 then token endpoint offline -> ordinary error, still signed in', () async {
+        final store = MemoryTokenStore()
+          ..tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+        final real = _NoBrowserAuth(MockClient((_) async => throw const SocketException('offline')), store, () => now);
+        await real.restore();
+        final a = HttpNotesApi(config, MockClient((r) async => http.Response('', 401)), real);
+        final e = await a.tree('v1').then<Object?>((_) => null, onError: (Object e) => e);
+        expect(e, isNotNull);
+        expect(e, isNot(isA<UnauthorizedException>()));
+        expect(real.current, isA<SignedIn>());
+        expect(store.tokens, isNotNull);
+      });
+
+      test('401 then invalid_grant -> UnauthorizedException and signed out', () async {
+        final store = MemoryTokenStore()
+          ..tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+        final real = _NoBrowserAuth(MockClient((_) async => http.Response('{"error":"invalid_grant"}', 400)), store, () => now);
+        await real.restore();
+        final a = HttpNotesApi(config, MockClient((r) async => http.Response('', 401)), real);
+        await expectLater(a.tree('v1'), throwsA(isA<UnauthorizedException>()));
+        expect(real.current, isA<SignedOut>());
+        expect(store.tokens, isNull);
+      });
     });
 
     test('retried request resends the body', () async {

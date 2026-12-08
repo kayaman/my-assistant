@@ -26,7 +26,9 @@ class HttpNotesApi implements NotesApi {
   /* ── transport ── */
 
   /// Sends an authenticated request. On 401 refreshes once and retries; a second 401 (or a
-  /// failed refresh, or no session at all) throws [UnauthorizedException].
+  /// rejected refresh token, or no session at all) throws [UnauthorizedException]. A refresh
+  /// that cannot reach the token endpoint propagates its ordinary (retryable) error and
+  /// leaves the session alone.
   Future<http.Response> _raw(String method, String path, {Object? body, Map<String, String> headers = const {}}) async {
     Future<http.Response> attempt() async {
       final token = await auth.accessToken();
