@@ -5,6 +5,7 @@ import type {
   MembersRes,
   Note,
   NoteMeta,
+  PinsRes,
   TagsRes,
   Tree,
   VaultSummary,
@@ -28,7 +29,7 @@ import {
   saveNote,
   tagCounts,
 } from '../repo/notes';
-import { createVault, renameVault } from '../repo/vaults';
+import { createVault, setPins, updateVault } from '../repo/vaults';
 import { parseSearchParams, searchVault } from '../search/query';
 import { fileRoutes } from './files';
 
@@ -48,8 +49,13 @@ export const routes: Record<string, Route> = {
 
   'PATCH /api/vaults/{vaultId}': async (c) => {
     const role = await requireRole(vault(c), c.sub, 'owner');
-    const name = await renameVault(vault(c), readJson(c.event).name);
-    const res: VaultSummary = { id: vault(c), name, role };
+    const res: VaultSummary = await updateVault(vault(c), c.sub, role, readJson(c.event));
+    return json(200, res);
+  },
+
+  'PUT /api/vaults/{vaultId}/pins': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const res: PinsRes = await setPins(vault(c), c.sub, readJson(c.event));
     return json(200, res);
   },
 

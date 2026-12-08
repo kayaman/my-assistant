@@ -1,13 +1,22 @@
 import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
-import { normalizeEmail, type Role } from '@notes/core';
+import {
+  DEFAULT_VAULT_SETTINGS,
+  type Me,
+  normalizeEmail,
+  type Role,
+  type VaultSummary,
+} from '@notes/core';
 import { ddb, TABLE } from '../db/client';
 import { notDeleted, vaultLive } from '../db/guards';
 import { keys } from '../db/keys';
 import { canceledAt, type TxItem, transact } from '../db/tx';
 import { HttpError } from '../http';
+import { settingsOf } from './vaults';
 
-export type VaultSummary = { id: string; name: string; role: Role };
-export type Me = { user: { id: string; email: string; name: string }; vaults: VaultSummary[] };
+export type { Me, VaultSummary };
+
+/** Member-derived summary; settings are filled in from META by `withSettings`. */
+type MemberSummary = Omit<VaultSummary, 'settings'>;
 
 export const DEFAULT_VAULT_NAME = 'My Notes';
 
@@ -26,7 +35,7 @@ export async function getProfile(sub: string): Promise<Profile | null> {
   };
 }
 
-export async function listVaults(sub: string): Promise<VaultSummary[]> {
+export async function listVaults(sub: string): Promise<MemberSummary[]> {
   const { Items = [] } = await ddb.send(
     new QueryCommand({
       TableName: TABLE,
@@ -35,7 +44,12 @@ export async function listVaults(sub: string): Promise<VaultSummary[]> {
       ExpressionAttributeValues: { ':pk': `USER#${sub}`, ':sk': 'VAULT#' },
     }),
   );
-  return Items.map((i) => ({ id: i.vaultId, name: i.vaultName, role: i.role as Role }));
+  return Items.map((i) => ({
+    id: i.vaultId,
+    name: i.vaultName,
+    role: i.role as Role,
+    pins: Array.isArray(i.pins) ? (i.pins as string[]) : [],
+  }));
 }
 
 export function memberPut(vaultId: string, vaultName: string, sub: string, role: Role) {
@@ -86,7 +100,7 @@ async function acceptInvite(
   sub: string,
   email: string,
   inv: Record<string, unknown>,
-): Promise<VaultSummary | null> {
+): Promise<MemberSummary | null> {
   const vaultId = String(inv.vaultId);
   const role = inv.role as Role;
   // The invite's vaultName is a snapshot; a rename since then only updated META.
@@ -103,7 +117,7 @@ async function acceptInvite(
   items.splice(VAULT_AT, 0, vaultLive(vaultId));
   try {
     await transact(items);
-    return { id: vaultId, name: vaultName, role };
+    return { id: vaultId, name: vaultName, role, pins: [] };
   } catch (err) {
     // Changed, downgraded or cancelled by the owner since it was read: the next /me sees that.
     if (canceledAt(err, INVITE_AT)) return null;
@@ -129,7 +143,7 @@ async function acceptInvite(
  * Safe to re-run: an accepted invite is deleted in the same transaction that adds the member.
  * One invite's failure is logged and never fails the caller (/api/me).
  */
-async function acceptInvites(sub: string, email: string): Promise<VaultSummary[]> {
+async function acceptInvites(sub: string, email: string): Promise<MemberSummary[]> {
   const { Items = [] } = await ddb.send(
     new QueryCommand({
       TableName: TABLE,
@@ -139,7 +153,7 @@ async function acceptInvites(sub: string, email: string): Promise<VaultSummary[]
       ConsistentRead: true,
     }),
   );
-  const accepted: VaultSummary[] = [];
+  const accepted: MemberSummary[] = [];
   for (const inv of Items) {
     try {
       const joined = await acceptInvite(sub, email, inv);
@@ -161,10 +175,19 @@ function lostFirstLoginRace(err: unknown): boolean {
   );
 }
 
-function mergeVaults(a: VaultSummary[], b: VaultSummary[]): VaultSummary[] {
+function mergeVaults(a: MemberSummary[], b: MemberSummary[]): MemberSummary[] {
   const seen = new Map(a.map((v) => [v.id, v]));
   for (const v of b) if (!seen.has(v.id)) seen.set(v.id, v);
   return [...seen.values()];
+}
+
+/** M9: each vault's settings (from its META), keeping the member order. */
+async function withSettings(vaults: MemberSummary[]): Promise<VaultSummary[]> {
+  const settings = await settingsOf(vaults.map((v) => v.id));
+  return vaults.map((v) => ({
+    ...v,
+    settings: settings.get(v.id) ?? { ...DEFAULT_VAULT_SETTINGS },
+  }));
 }
 
 /** Returning user: pick up invites that arrived since the last visit, then list vaults. */
@@ -172,7 +195,10 @@ export async function refreshMe(profile: Profile): Promise<Me> {
   const accepted = profile.emailVerified ? await acceptInvites(profile.id, profile.email) : [];
   const { emailVerified: _, ...user } = profile;
   // GSI1 is eventually consistent; merge so a just-accepted vault shows up immediately.
-  return { user, vaults: mergeVaults(await listVaults(profile.id), accepted) };
+  return {
+    user,
+    vaults: await withSettings(mergeVaults(await listVaults(profile.id), accepted)),
+  };
 }
 
 const BOOTSTRAP_TOMBSTONE_AT = 3;
@@ -246,7 +272,16 @@ export async function bootstrapUser(
     return bootstrapUser(p, attempt + 1);
   }
 
-  const vaults: VaultSummary[] = [{ id: vaultId, name: DEFAULT_VAULT_NAME, role: 'owner' }];
-  if (p.emailVerified) vaults.push(...(await acceptInvites(p.sub, email)));
+  const vaults: VaultSummary[] = [
+    {
+      id: vaultId,
+      name: DEFAULT_VAULT_NAME,
+      role: 'owner',
+      settings: { ...DEFAULT_VAULT_SETTINGS },
+      pins: [],
+    },
+  ];
+  const accepted = p.emailVerified ? await acceptInvites(p.sub, email) : [];
+  if (accepted.length) vaults.push(...(await withSettings(accepted)));
   return { user, vaults };
 }

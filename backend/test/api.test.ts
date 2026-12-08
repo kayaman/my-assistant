@@ -8,7 +8,7 @@ import {
   QueryCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { MAX_NOTE_BYTES } from '@notes/core';
+import { DEFAULT_VAULT_SETTINGS, MAX_NOTE_BYTES } from '@notes/core';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer } from 'aws-lambda';
 import { mockClient } from 'aws-sdk-client-mock';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -938,9 +938,18 @@ describe('vaults', () => {
       ],
     });
     ddb.on(TransactWriteCommand).resolves({});
+    ddb.on(GetCommand, { Key: { PK: 'VAULT#v1', SK: 'META' } }).resolves({
+      Item: { PK: 'VAULT#v1', SK: 'META', id: 'v1', name: 'Old' },
+    });
     const res = await call('PATCH /api/vaults/{vaultId}', { body: { name: 'New' } });
     expect(res.status).toBe(200);
-    expect(res.json).toEqual({ id: 'v1', name: 'New', role: 'owner' });
+    expect(res.json).toEqual({
+      id: 'v1',
+      name: 'New',
+      role: 'owner',
+      settings: DEFAULT_VAULT_SETTINGS,
+      pins: [],
+    });
     const items = txItems();
     expect(items.map((i) => i.Update!.Key!.SK)).toEqual(['META', 'MEMBER#u1', 'MEMBER#u2']);
     expect(items[1]!.Update!.ExpressionAttributeValues).toMatchObject({ ':name': 'New' });
