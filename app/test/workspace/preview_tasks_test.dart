@@ -18,8 +18,8 @@ void main() {
     when(() => api.listFiles('v1')).thenAnswer((_) async => const []);
   });
 
-  Future<List<(int, String)>> pump(WidgetTester tester, String body, {bool interactive = true}) async {
-    final toggled = <(int, String)>[];
+  Future<List<(int, String, bool)>> pump(WidgetTester tester, String body, {bool interactive = true}) async {
+    final toggled = <(int, String, bool)>[];
     await tester.pumpWidget(ProviderScope(
       overrides: [apiProvider.overrideWithValue(api)],
       retry: (_, _) => null,
@@ -30,7 +30,7 @@ void main() {
             body: body,
             isResolved: (_) => true,
             onWikilink: (_) {},
-            onToggleTask: interactive ? (line, text) => toggled.add((line, text)) : null,
+            onToggleTask: interactive ? (line, text, done) => toggled.add((line, text, done)) : null,
           ),
         ),
       ),
@@ -44,14 +44,14 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   }
 
-  testWidgets('each checkbox toggles its own source line', (tester) async {
+  testWidgets('each checkbox toggles its own source line, reporting the state it shows', (tester) async {
     final toggled = await pump(tester, '# T\n\n- [ ] one\n- [x] two\n\n```\n- [ ] code\n```\n\n- [ ] three');
     final boxes = find.byKey(const ValueKey('task-box'));
     expect(boxes, findsNWidgets(3));
     await tester.tap(boxes.at(0));
     await tester.tap(boxes.at(1));
     await tester.tap(boxes.at(2));
-    expect(toggled, [(3, 'one'), (4, 'two'), (10, 'three')]);
+    expect(toggled, [(3, 'one', false), (4, 'two', true), (10, 'three', false)]);
     await unmount(tester);
   });
 

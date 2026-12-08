@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -70,19 +71,123 @@ void main() {
     });
 
     test('shareFromMedia: text, url and images; text files read; videos dropped', () async {
+      final d = SandboxDirs.create();
+      addTearDown(d.dispose);
+      final notes = d.file(d.cache, 'notes.txt', 'from file');
+      final img = d.file(d.cache, 'a.jpg', 'jpg');
       final s = await shareFromMedia(
         [
           SharedMediaFile(path: 'hello', type: SharedMediaType.text, mimeType: 'text/plain'),
           SharedMediaFile(path: 'https://x.test', type: SharedMediaType.url),
-          SharedMediaFile(path: '/cache/notes.txt', type: SharedMediaType.text, mimeType: 'text/plain'),
-          SharedMediaFile(path: '/cache/a.jpg', type: SharedMediaType.image, mimeType: 'image/jpeg'),
-          SharedMediaFile(path: '/cache/v.mp4', type: SharedMediaType.video),
+          SharedMediaFile(path: notes, type: SharedMediaType.text, mimeType: 'text/plain'),
+          SharedMediaFile(path: img, type: SharedMediaType.image, mimeType: 'image/jpeg'),
+          SharedMediaFile(path: '${d.cache}/v.mp4', type: SharedMediaType.video),
         ],
-        readText: (p) async => p == '/cache/notes.txt' ? 'from file' : null,
+        policy: d.policy,
       );
       expect(s!.text, 'hello\n\nhttps://x.test\n\nfrom file');
       expect(s.images.single.name, 'a.jpg');
-      expect(await shareFromMedia([SharedMediaFile(path: '/v.mp4', type: SharedMediaType.video)]), isNull);
+      expect(s.skipped, 0);
+      expect(
+          await shareFromMedia([SharedMediaFile(path: '/v.mp4', type: SharedMediaType.video)], policy: d.policy),
+          isNull);
+    });
+  });
+
+  group('shared paths are confined to the share cache', () {
+    late SandboxDirs d;
+    setUp(() => d = SandboxDirs.create());
+    tearDown(() => d.dispose());
+
+    Future<IncomingShare?> share(List<SharedMediaFile> media) => shareFromMedia(media, policy: d.policy);
+
+    test('shared text naming a private file is kept as literal text, never read', () async {
+      final session = d.file(d.support, 'session.json', '{"refresh":"SECRET"}');
+      final s = await share([SharedMediaFile(path: session, type: SharedMediaType.text, mimeType: 'text/plain')]);
+      expect(s!.text, session);
+      expect(s.text, isNot(contains('SECRET')));
+    });
+
+    test('shared text naming any file outside the cache is literal text', () async {
+      final outside = d.file(d.root, 'elsewhere.txt', 'OUTSIDE');
+      final s = await share([SharedMediaFile(path: outside, type: SharedMediaType.text, mimeType: 'text/plain')]);
+      expect(s!.text, outside);
+    });
+
+    test('a text file the share sheet copied into the cache is read', () async {
+      final copied = d.file(d.cache, 'list.txt', 'milk\neggs');
+      final s = await share([SharedMediaFile(path: copied, type: SharedMediaType.file, mimeType: 'text/plain')]);
+      expect(s!.text, 'milk\neggs');
+    });
+
+    test('a text/* file outside the cache is refused, not read', () async {
+      final f = d.file(d.support, 'settings.json', 'PRIVATE');
+      final s = await share([SharedMediaFile(path: f, type: SharedMediaType.file, mimeType: 'text/plain')]);
+      expect(s!.text, isEmpty);
+      expect(s.skipped, 1);
+    });
+
+    test('an image in the cache is taken, by its canonical path', () async {
+      final img = d.file(d.cache, 'a.png', 'png');
+      final s = await share([SharedMediaFile(path: img, type: SharedMediaType.image, mimeType: 'image/png')]);
+      expect(s!.images.single.path, File(img).resolveSymbolicLinksSync());
+      expect(s.skipped, 0);
+    });
+
+    test('an image in the app-support or documents dir is refused', () async {
+      final a = d.file(d.support, 'session.png', 'x');
+      final b = d.file(d.documents, 'doc.png', 'x');
+      final s = await share([
+        SharedMediaFile(path: a, type: SharedMediaType.image, mimeType: 'image/png'),
+        SharedMediaFile(path: b, type: SharedMediaType.image, mimeType: 'image/png'),
+      ]);
+      expect(s!.images, isEmpty);
+      expect(s.skipped, 2);
+    });
+
+    test('an image outside every allowed dir is refused', () async {
+      final f = d.file(d.root, 'x.png', 'x');
+      final s = await share([SharedMediaFile(path: f, type: SharedMediaType.image, mimeType: 'image/png')]);
+      expect(s!.images, isEmpty);
+      expect(s.skipped, 1);
+    });
+
+    test('a symlink in the cache pointing at a private file is refused', () async {
+      final secret = d.file(d.support, 'session.json', 'SECRET');
+      final link = '${d.cache}/innocent.png';
+      Link(link).createSync(secret);
+      final s = await share([SharedMediaFile(path: link, type: SharedMediaType.image, mimeType: 'image/png')]);
+      expect(s!.images, isEmpty);
+      expect(s.skipped, 1);
+      final t = await share([SharedMediaFile(path: link, type: SharedMediaType.file, mimeType: 'text/plain')]);
+      expect(t!.text, isNot(contains('SECRET')));
+    });
+
+    test('a ../ path climbing out of the cache is refused', () async {
+      d.file(d.support, 'session.png', 'x');
+      final s = await share([
+        SharedMediaFile(path: '${d.cache}/../support/session.png', type: SharedMediaType.image, mimeType: 'image/png'),
+      ]);
+      expect(s!.images, isEmpty);
+      expect(s.skipped, 1);
+    });
+
+    test('a missing or relative image path is refused', () async {
+      final s = await share([
+        SharedMediaFile(path: '${d.cache}/gone.png', type: SharedMediaType.image, mimeType: 'image/png'),
+        SharedMediaFile(path: 'a.png', type: SharedMediaType.image, mimeType: 'image/png'),
+      ]);
+      expect(s!.images, isEmpty);
+      expect(s.skipped, 2);
+    });
+
+    test('a private dir nested inside an allowed one stays private', () async {
+      final nested = Directory('${d.cache}/private')..createSync();
+      final policy = SharedPathPolicy(readable: [d.cache], private: [nested.path]);
+      final f = d.file(nested.path, 'x.png', 'x');
+      final s = await shareFromMedia(
+          [SharedMediaFile(path: f, type: SharedMediaType.image, mimeType: 'image/png')], policy: policy);
+      expect(s!.skipped, 1);
     });
   });
 
@@ -183,6 +288,20 @@ void main() {
       verifyNever(() => api.createNote(any(), any(), body: any(named: 'body')));
     });
 
+    testWidgets('says how many shared files were left out', (tester) async {
+      await pump(tester, const IncomingShare(text: 'x', skipped: 2));
+      expect(find.byKey(const Key('share-skipped')), findsOneWidget);
+      expect(find.textContaining('2 shared files were left out'), findsOneWidget);
+    });
+
+    testWidgets('only refused files: explains, nothing to save', (tester) async {
+      await pump(tester, const IncomingShare(skipped: 1));
+      expect(find.textContaining('1 shared file was left out'), findsOneWidget);
+      final save = tester.widget<ButtonStyleButton>(find.ancestor(
+          of: find.text('Save'), matching: find.byWidgetPredicate((w) => w is ButtonStyleButton)));
+      expect(save.onPressed, isNull);
+    });
+
     testWidgets('no writable vault: explains, no save', (tester) async {
       await pumpScreen(
         tester,
@@ -243,4 +362,29 @@ void main() {
       expect(find.text('later'), findsWidgets);
     });
   });
+}
+
+/// A fake app sandbox: cache (where the share plugin copies streams), support and
+/// documents (private), and the root standing in for the rest of the filesystem.
+class SandboxDirs {
+  SandboxDirs._(this.root);
+  factory SandboxDirs.create() {
+    final d = SandboxDirs._(Directory.systemTemp.createTempSync('share-in-').resolveSymbolicLinksSync());
+    for (final p in [d.cache, d.support, d.documents]) {
+      Directory(p).createSync();
+    }
+    return d;
+  }
+  final String root;
+  String get cache => '$root/cache';
+  String get support => '$root/support';
+  String get documents => '$root/documents';
+  SharedPathPolicy get policy => SharedPathPolicy(readable: [cache], private: [support, documents]);
+
+  String file(String dir, String name, String content) {
+    final f = File('$dir/$name')..writeAsStringSync(content);
+    return f.path;
+  }
+
+  void dispose() => Directory(root).deleteSync(recursive: true);
 }

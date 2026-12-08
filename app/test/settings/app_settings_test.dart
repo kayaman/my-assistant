@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -34,6 +35,16 @@ void main() {
       final f = File('${dir.path}/settings.json');
       if (Platform.isLinux) expect(f.statSync().mode & 0x1ff, 0x180); // 0600
       expect(File('${f.path}.tmp').existsSync(), isFalse);
+    });
+
+    test('clear deletes the file, after any pending write', () async {
+      final store = FileSettingsStore(() async => dir);
+      unawaited(store.write(const AppSettings(lastShareVault: 'v1')));
+      await store.clear();
+      expect(File('${dir.path}/settings.json').existsSync(), isFalse);
+      expect(File('${dir.path}/settings.json.tmp').existsSync(), isFalse);
+      expect((await store.read()).lastShareVault, isNull);
+      await store.clear(); // no file: fine
     });
 
     test('concurrent writes are serialized; the last one wins', () async {
@@ -94,6 +105,44 @@ void main() {
       expect(s.recentIn('v2'), ['x']);
       n.forgetRecent('v1', 'n10');
       expect(c.read(settingsProvider).recentIn('v1'), isNot(contains('n10')));
+    });
+
+    const used = AppSettings(
+      themeMode: ThemeMode.dark,
+      accent: 'Rose',
+      textSize: TextSize.large,
+      recent: {
+        'v1': ['a'],
+      },
+      lastShareVault: 'v1',
+    );
+
+    test('sign-out forgets recents and the share vault, keeps the look', () async {
+      final store = MemorySettingsStore(used);
+      final c = container(store);
+      addTearDown(c.dispose);
+      await c.read(settingsProvider.notifier).signedOut(accountDeleted: false);
+      for (final s in [c.read(settingsProvider), store.value]) {
+        expect(s.recent, isEmpty);
+        expect(s.lastShareVault, isNull);
+        expect(s.themeMode, ThemeMode.dark);
+        expect(s.accent, 'Rose');
+        expect(s.textSize, TextSize.large);
+      }
+      expect(store.cleared, 0);
+    });
+
+    test('account deletion removes the settings entirely', () async {
+      final store = MemorySettingsStore(used);
+      final c = container(store);
+      addTearDown(c.dispose);
+      await c.read(settingsProvider.notifier).signedOut(accountDeleted: true);
+      expect(store.cleared, 1);
+      final s = c.read(settingsProvider);
+      expect(s.recent, isEmpty);
+      expect(s.lastShareVault, isNull);
+      expect(s.themeMode, ThemeMode.system);
+      expect(s.accent, AppSettings.defaults.accent);
     });
 
     test('unknown accent falls back to the default color', () {

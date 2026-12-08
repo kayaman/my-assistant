@@ -236,6 +236,16 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
                       ),
                   ]),
                 ],
+                if (share.skipped > 0) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    key: const Key('share-skipped'),
+                    share.skipped == 1
+                        ? '1 shared file was left out: Notes only reads files handed over through the share sheet.'
+                        : '${share.skipped} shared files were left out: Notes only reads files handed over through the share sheet.',
+                    style: TextStyle(color: theme.colorScheme.error),
+                  ),
+                ],
                 if (_error != null) ...[
                   const SizedBox(height: 12),
                   Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
@@ -244,7 +254,7 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
                 Wrap(alignment: WrapAlignment.end, spacing: 12, children: [
                   TextButton(onPressed: _busy ? null : () => Navigator.of(context).pop(), child: const Text('Cancel')),
                   FilledButton.icon(
-                    onPressed: _busy || _vaultId == null ? null : _save,
+                    onPressed: _busy || _vaultId == null || !share.hasContent ? null : _save,
                     icon: _busy
                         ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.save_alt),

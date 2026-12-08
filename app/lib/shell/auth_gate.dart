@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../auth/auth.dart';
 import '../providers.dart';
+import '../settings/app_settings.dart';
 import 'home.dart';
 import 'sign_in_screen.dart';
 
@@ -44,7 +45,11 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     // Repeated sign-outs are no-ops, except one that adds the "account deleted" notice.
     final old = _state;
     if (s is SignedOut && old is SignedOut && (old.accountDeleted || !s.accountDeleted)) return;
-    if (s is SignedOut) Navigator.of(context).popUntil((r) => r.isFirst);
+    if (s is SignedOut) {
+      Navigator.of(context).popUntil((r) => r.isFirst);
+      // Recents and the share vault belong to the account; a deleted account keeps nothing.
+      unawaited(ref.read(settingsProvider.notifier).signedOut(accountDeleted: s.accountDeleted));
+    }
     // Reload /me on entering SignedIn, so a new user never sees the previous user's
     // vaults. (Invalidating on sign-out instead would refetch while HomeScreen is still
     // mounted, and a 401 there would sign out again in a loop.)

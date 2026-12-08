@@ -302,8 +302,9 @@ class NotePaneState extends ConsumerState<NotePane> {
     return true;
   }
 
-  void _onPreviewToggle(int line, String taskText) {
-    if (!toggleTask(line, taskText)) widget.onStaleTask?.call();
+  void _onPreviewToggle(int line, String taskText, bool shownDone) {
+    // The box may have been drawn from older text than the autosaver now holds.
+    if (!toggleTask(line, taskText, wantDone: !shownDone)) widget.onStaleTask?.call();
   }
 
   /// Rename or move this note. Returns an error message to show, or null on success.
