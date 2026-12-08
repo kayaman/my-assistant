@@ -18,17 +18,26 @@ import type {
   FilesRes,
   FileUrlRes,
   HistoryRes,
+  ImportReq,
+  ImportStartRes,
   InviteReq,
+  JobRes,
   Me,
   Member,
   MembersRes,
   Note,
   NoteMeta,
+  PinsReq,
+  PinsRes,
+  PublicNote,
+  PublishRes,
   RenameVaultReq,
   RestoreReq,
   SaveNoteReq,
   SearchRes,
   TagsRes,
+  TasksRes,
+  TrashRes,
   Tree,
   VaultSummary,
 } from '@notes/core';
@@ -99,7 +108,12 @@ async function errorFor(res: Response): Promise<ApiError> {
 const enc = encodeURIComponent;
 const ifMatch = (version: number) => `"${version}"`;
 
-export function createApi(fetcher: Fetcher) {
+/** Unauthenticated requests (public note pages): plain fetch, never the Bearer token. */
+const anonymousFetch: Fetcher = (path, init) => fetch(path, init);
+
+export type TaskFilter = 'open' | 'done' | 'all';
+
+export function createApi(fetcher: Fetcher, publicFetcher: Fetcher = anonymousFetch) {
   async function send(path: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
     if (init.body !== undefined) headers.set('Content-Type', 'application/json');
@@ -108,6 +122,11 @@ export function createApi(fetcher: Fetcher) {
     return res;
   }
   const get = async <T>(path: string): Promise<T> => (await send(path)).json() as Promise<T>;
+  const post = async <T>(path: string): Promise<T> =>
+    (await send(path, { method: 'POST' })).json() as Promise<T>;
+  const del = async (path: string): Promise<void> => {
+    await send(path, { method: 'DELETE' });
+  };
   const write = async <T>(method: string, path: string, body: unknown): Promise<T> =>
     (await send(path, { method, body: JSON.stringify(body) })).json() as Promise<T>;
 
@@ -239,6 +258,49 @@ export function createApi(fetcher: Fetcher) {
       });
       return (await res.json()) as SearchRes;
     },
+
+    // M9 trash. DELETE note/file moves to trash; these list, restore and purge.
+    trash: (vaultId: string) => get<TrashRes>(`${vault(vaultId)}/trash`),
+    /** Restores at the old path, or as '<name> (restored).md' when that is taken. */
+    restoreTrashedNote: (vaultId: string, noteId: string) =>
+      post<NoteMeta>(`${vault(vaultId)}/trash/notes/${enc(noteId)}/restore`),
+    restoreTrashedFile: (vaultId: string, fileId: string) =>
+      post<FileMeta>(`${vault(vaultId)}/trash/files/${enc(fileId)}/restore`),
+    purgeTrashedNote: (vaultId: string, noteId: string) =>
+      del(`${vault(vaultId)}/trash/notes/${enc(noteId)}`),
+    purgeTrashedFile: (vaultId: string, fileId: string) =>
+      del(`${vault(vaultId)}/trash/files/${enc(fileId)}`),
+    emptyTrash: (vaultId: string) => del(`${vault(vaultId)}/trash`),
+
+    /** M9 tasks across the vault; eventually consistent like search. */
+    tasks: (vaultId: string, status: TaskFilter = 'open') =>
+      get<TasksRes>(`${vault(vaultId)}/tasks?status=${status}`),
+
+    /** M9 pins: replaces the caller's pin list for the vault (max MAX_PINS). */
+    setPins: (vaultId: string, noteIds: string[]) =>
+      write<PinsRes>('PUT', `${vault(vaultId)}/pins`, { noteIds } satisfies PinsReq),
+
+    // M9 public links.
+    publish: (vaultId: string, noteId: string) =>
+      post<PublishRes>(`${noteUrl(vaultId, noteId)}/publish`),
+    unpublish: (vaultId: string, noteId: string) => del(`${noteUrl(vaultId, noteId)}/publish`),
+    /** No sign-in: goes through the public fetcher, which never adds a token. */
+    publicNote: async (token: string): Promise<PublicNote> => {
+      const res = await publicFetcher(`/api/public/${enc(token)}`);
+      if (!res.ok) throw await errorFor(res);
+      return (await res.json()) as PublicNote;
+    },
+    /** Image src for an attachment embedded in a public note (302 to a presigned GET). */
+    publicFileUrl: (token: string, name: string) => `/api/public/${enc(token)}/files/${enc(name)}`,
+
+    // M9 export / import jobs.
+    startExport: (vaultId: string) => post<JobRes>(`${vault(vaultId)}/export`),
+    /** A presigned POST for the zip; then startImport. */
+    createImport: (vaultId: string, size: number) =>
+      write<ImportStartRes>('POST', `${vault(vaultId)}/import`, { size } satisfies ImportReq),
+    startImport: (vaultId: string, jobId: string) =>
+      post<JobRes>(`${vault(vaultId)}/import/${enc(jobId)}/start`),
+    job: (vaultId: string, jobId: string) => get<JobRes>(`${vault(vaultId)}/jobs/${enc(jobId)}`),
   };
 }
 
@@ -246,6 +308,7 @@ export type Api = ReturnType<typeof createApi>;
 
 /** The app-wide client. The dev mock swaps the fetcher before the app renders. */
 export let api: Api = createApi(apiFetch);
+/** Used for signed-in and public requests alike (the mock has no tokens). */
 export function setApiFetcher(fetcher: Fetcher): void {
-  api = createApi(fetcher);
+  api = createApi(fetcher, fetcher);
 }
