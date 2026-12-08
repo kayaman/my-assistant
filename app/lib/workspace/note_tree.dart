@@ -41,7 +41,11 @@ class NoteTreeView extends StatelessWidget {
     if (nodes.isEmpty) {
       return const Padding(padding: EdgeInsets.all(16), child: Text('No notes yet.'));
     }
-    return ListView(children: [for (final n in nodes) _node(context, n, 0)]);
+    // Always scrollable so pull-to-refresh works on a short tree.
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      children: [for (final n in nodes) _node(context, n, 0)],
+    );
   }
 
   Widget _node(BuildContext context, TreeNode node, int depth) {

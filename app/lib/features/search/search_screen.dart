@@ -145,9 +145,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
   }
 
+  /// Pops first, then reports the hit: the caller may show a dialog (unsaved changes) that
+  /// must not be the route this screen pops.
   void _open(SearchHit hit) {
+    final nav = Navigator.of(context);
+    if (nav.canPop()) nav.pop();
     widget.onOpen(hit.note.id);
-    Navigator.of(context).maybePop();
   }
 
   @override

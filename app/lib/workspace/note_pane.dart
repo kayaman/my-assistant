@@ -1,19 +1,29 @@
 // The editor for one note: header, edit/preview, autosave and its conflict handling.
 // Port of web/src/workspace/NotePane.tsx. One NotePane per open note: the workspace keys it
-// by note id, so switching notes disposes this state, which flushes pending text.
+// by note id, so switching notes disposes this state, which flushes pending text. Every way
+// of leaving the note (another note, back, All vaults, closing the app) first runs
+// [NotePaneState.confirmLeave] or the exit check, so unsaved text is never dropped silently.
 import 'dart:async';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
 import '../api/models.dart';
+import '../core/links.dart';
 import '../core/paths.dart';
 import '../providers.dart';
 import 'autosave.dart';
 import 'conflict_dialog.dart';
 import 'conflict_policy.dart';
+import 'dialogs.dart';
 import 'note_preview.dart';
+
+/// How long leaving a note (or closing the app) waits for pending text to reach the server
+/// before asking.
+const leaveFlushTimeout = Duration(seconds: 10);
 
 class NotePane extends ConsumerStatefulWidget {
   const NotePane({
@@ -23,6 +33,7 @@ class NotePane extends ConsumerStatefulWidget {
     required this.isResolved,
     required this.onWikilink,
     this.onMeta,
+    this.onLinksChanged,
     this.onMissing,
   });
 
@@ -33,6 +44,9 @@ class NotePane extends ConsumerStatefulWidget {
 
   /// A save, rename or restore produced new metadata.
   final void Function(NoteMeta meta)? onMeta;
+
+  /// A save changed which notes this one links to (backlinks elsewhere are stale).
+  final VoidCallback? onLinksChanged;
 
   /// The note does not exist (any more).
   final VoidCallback? onMissing;
@@ -53,6 +67,9 @@ class NotePaneState extends ConsumerState<NotePane> {
   String _path = '';
   bool _preview = false;
 
+  /// Link targets of the text the server last confirmed (see [_linkTargets]).
+  String _savedLinks = '';
+
   /// The conflict note already routed to the policy/dialog (identity), so it is asked once.
   Note? _handledConflict;
 
@@ -69,12 +86,21 @@ class NotePaneState extends ConsumerState<NotePane> {
     super.initState();
     _api = ref.read(apiProvider);
     _preview = readOnly;
-    _lifecycle = AppLifecycleListener(onInactive: _flushQuietly, onHide: _flushQuietly, onPause: _flushQuietly);
+    _lifecycle = AppLifecycleListener(
+      onInactive: _flushQuietly,
+      onHide: _flushQuietly,
+      onPause: _flushQuietly,
+      onExitRequested: _onExitRequested,
+    );
     _load();
   }
 
+  /// Set in [dispose]: the final flush must not call setState on this state.
+  bool _disposing = false;
+
   @override
   void dispose() {
+    _disposing = true;
     _lifecycle.dispose();
     final saver = _saver;
     _saver = null;
@@ -85,6 +111,62 @@ class NotePaneState extends ConsumerState<NotePane> {
   }
 
   void _flushQuietly() => unawaited(flush());
+
+  /// Text the server hasn't confirmed: pending, saving, failed or in conflict.
+  bool get hasUnsavedChanges {
+    final s = _saver?.state.status;
+    return s != null && s != AutosaveStatus.saved;
+  }
+
+  Future<void> _flushBounded() => flush().timeout(leaveFlushTimeout, onTimeout: () {});
+
+  Future<bool>? _leaving;
+
+  /// Before leaving this note (another note, back, All vaults): save what's pending and, if
+  /// text would still be lost (failed save, conflict), ask. True when it is fine to leave.
+  /// Concurrent calls share one check.
+  Future<bool> confirmLeave() => _leaving ??= _confirmLeave().whenComplete(() => _leaving = null);
+
+  Future<bool> _confirmLeave() async {
+    await _flushBounded();
+    if (!mounted || !hasUnsavedChanges) return true;
+    final title = titleFromPath(_path);
+    return showConfirmDialog(
+      context,
+      title: 'Discard unsaved changes to $title?',
+      message: 'Your latest changes to “$title” haven’t reached the server. '
+          'Stay to retry or resolve them, or discard them and leave.',
+      confirmLabel: 'Discard',
+      cancelLabel: 'Stay',
+      danger: true,
+    );
+  }
+
+  /// Back / route pop while text is unsaved: check first, then pop for real.
+  Future<void> _onPopBlocked(bool didPop, Object? _) async {
+    if (didPop || !await confirmLeave() || !mounted) return;
+    final nav = Navigator.of(context);
+    if (nav.canPop()) {
+      nav.pop();
+    } else {
+      await SystemNavigator.pop();
+    }
+  }
+
+  /// The desktop window is closing: save what's pending (bounded), and ask before quitting
+  /// if text would still be lost.
+  Future<AppExitResponse> _onExitRequested() async {
+    await _flushBounded();
+    if (!mounted || !hasUnsavedChanges) return AppExitResponse.exit;
+    final quit = await showConfirmDialog(
+      context,
+      title: 'Unsaved changes — quit anyway?',
+      message: 'Changes to “${titleFromPath(_path)}” haven’t reached the server and will be lost.',
+      confirmLabel: 'Quit',
+      danger: true,
+    );
+    return quit ? AppExitResponse.exit : AppExitResponse.cancel;
+  }
 
   Future<void> _load() async {
     setState(() => _loadError = null);
@@ -112,11 +194,19 @@ class NotePaneState extends ConsumerState<NotePane> {
             version: note.version,
             save: (body, version) async {
               final r = await api.saveNote(vaultId, noteId, version, body);
-              if (r is Saved) widget.onMeta?.call(r.meta);
+              if (r is Saved) {
+                widget.onMeta?.call(r.meta);
+                final links = _linkTargets(body);
+                if (links != _savedLinks) {
+                  _savedLinks = links;
+                  widget.onLinksChanged?.call();
+                }
+              }
               return r;
             },
             onChange: _onSaveState,
           );
+    _savedLinks = _linkTargets(note.body);
     setState(() {
       _note = note;
       _path = note.path;
@@ -129,7 +219,7 @@ class NotePaneState extends ConsumerState<NotePane> {
   }
 
   void _onSaveState(AutosaveState s) {
-    if (!mounted) return;
+    if (!mounted || _disposing) return;
     setState(() => _save = s);
     final server = s.conflict;
     if (s.status == AutosaveStatus.conflict && server != null && !identical(server, _handledConflict)) {
@@ -231,7 +321,14 @@ class NotePaneState extends ConsumerState<NotePane> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<Object?>(
+        // Saved text leaves freely; anything else goes through confirmLeave first.
+        canPop: !hasUnsavedChanges,
+        onPopInvokedWithResult: _onPopBlocked,
+        child: _body(context),
+      );
+
+  Widget _body(BuildContext context) {
     final note = _note;
     if (note == null) {
       final err = _loadError;
@@ -299,6 +396,15 @@ class NotePaneState extends ConsumerState<NotePane> {
       ],
     );
   }
+}
+
+final _wikilink = RegExp(r'(?<!!)\[\[([^\]\[\n]*)\]\]');
+
+/// The wikilink targets in [body] (embeds excluded), as one comparable string.
+String _linkTargets(String body) {
+  final targets = {for (final m in _wikilink.allMatches(body)) parseWikilink(m[1] ?? '').target.toLowerCase()}
+    ..remove('');
+  return (targets.toList()..sort()).join('\n');
 }
 
 extension on Note {

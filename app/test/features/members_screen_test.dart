@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -164,5 +166,35 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
       verify(() => api.members('v1')).called(2);
     });
+  });
+
+  testWidgets('a role change that finishes after leaving the screen throws nothing', (tester) async {
+    final done = Completer<Member>();
+    when(() => api.changeRole('v1', 'u-ed', Role.viewer)).thenAnswer((_) => done.future);
+    await pump(tester, ownerVault, 'u-own', pushed: true);
+    await tester.tap(find.byKey(const ValueKey('role-u-ed')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Viewer').last);
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    done.complete(ed);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a removal that finishes after leaving the screen throws nothing', (tester) async {
+    final done = Completer<void>();
+    when(() => api.removeMember('v1', 'u-vi')).thenAnswer((_) => done.future);
+    await pump(tester, ownerVault, 'u-own', pushed: true);
+    await tester.tap(find.byTooltip('Remove Vi Viewer'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await tester.pump();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    done.complete();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 }

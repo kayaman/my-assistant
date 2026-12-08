@@ -33,12 +33,20 @@ class WorkspaceScreen extends ConsumerStatefulWidget {
   /// Appended to the app bar (the shell's account menu). The workspace owns the only app bar.
   final List<Widget> trailingActions;
 
+  /// Before leaving the workspace around [context] without a route pop (route pops are
+  /// guarded already): saves the open note and asks if text would be lost. True to go on.
+  static Future<bool> confirmLeave(BuildContext context) =>
+      context.findAncestorStateOfType<_WorkspaceScreenState>()?._confirmLeaveNote() ?? Future.value(true);
+
   @override
   ConsumerState<WorkspaceScreen> createState() => _WorkspaceScreenState();
 }
 
 class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
+
+  /// Others may have changed the vault while the app was in the background.
+  late final AppLifecycleListener _lifecycle;
   GlobalKey<NotePaneState> _paneKey = GlobalKey();
   String? _openId;
   String? _tag;
@@ -49,7 +57,27 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   NotePaneState? get _pane => _paneKey.currentState;
   List<NoteMeta> get _notes => ref.read(treeProvider(_vault.id)).value?.notes ?? const [];
 
-  void _refreshTree() => ref.invalidate(treeProvider(_vault.id));
+  /// Re-fetch what the sidebar shows: the tree and the tag counts.
+  void _refreshTree() {
+    if (!mounted) return;
+    ref.invalidate(treeProvider(_vault.id));
+    ref.invalidate(tagsProvider(_vault.id));
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _refreshTree);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pullToRefresh() =>
+      ref.refresh(treeProvider(_vault.id).future).then((_) {}, onError: (_) {});
 
   void _toast(String text) {
     if (!mounted) return;
@@ -63,12 +91,14 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     if (s.isEndDrawerOpen) s.closeEndDrawer();
   }
 
-  void _open(String noteId) {
+  /// The single guard for leaving the open note: flush, and ask before dropping text that
+  /// didn't save. True when it is fine to leave.
+  Future<bool> _confirmLeaveNote() => _pane?.confirmLeave() ?? Future.value(true);
+
+  Future<void> _open(String noteId) async {
     _closeDrawers();
     if (noteId == _openId) return;
-    // The old pane also flushes when it is disposed; flushing here starts it a frame sooner.
-    final old = _pane;
-    if (old != null) unawaited(old.flush());
+    if (!await _confirmLeaveNote() || !mounted || noteId == _openId) return;
     setState(() {
       _openId = noteId;
       _paneKey = GlobalKey();
@@ -107,12 +137,19 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     }
   }
 
-  /// After a save: refresh the tree when something it shows (path, tags) changed.
+  /// After a save: refresh the tree and tags when something they show (path, tags) changed.
+  /// Saves can land after the workspace is gone (the final flush), hence the mounted check.
   void _onMeta(NoteMeta meta) {
+    if (!mounted) return;
     final known = _notes.where((n) => n.id == meta.id).firstOrNull;
     if (known == null || known.path != meta.path || known.tags.join('\n') != meta.tags.join('\n')) {
       _refreshTree();
     }
+  }
+
+  /// A save changed the open note's outgoing links: any note's backlinks may be stale.
+  void _onLinksChanged() {
+    if (mounted) ref.invalidate(backlinksProvider);
   }
 
   void _onMissing() {
@@ -124,6 +161,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   /* ── tree actions (editor+) ── */
 
   Future<void> _newNote(String folder) async {
+    String? createdId;
     await showPromptDialog(
       context,
       title: 'New note',
@@ -144,13 +182,16 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         try {
           final note = await _api.createNote(_vault.id, path);
           _refreshTree();
-          _open(note.id);
+          createdId = note.id;
           return null;
         } on PathTakenException {
           return 'That name is taken: there is already a note called “$name” here.';
         }
       },
     );
+    // Opened once the prompt is gone, so a leave confirmation can't stack under it.
+    final id = createdId;
+    if (id != null && mounted) await _open(id);
   }
 
   Future<void> _newFolder(String parent) async {
@@ -300,7 +341,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     Navigator.of(context).push(MaterialPageRoute<void>(builder: screen));
   }
 
-  // SearchScreen pops itself after onOpen.
+  // SearchScreen pops itself, then calls onOpen.
   void _openSearch() => _push((_) => SearchScreen(vault: _vault, onOpen: _open));
 
   void _openHistory() {
@@ -355,6 +396,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
           padding: const EdgeInsets.fromLTRB(16, 8, 4, 0),
           child: Row(children: [
             Expanded(child: Text('Notes', style: theme.textTheme.titleSmall)),
+            IconButton(
+              tooltip: 'Refresh notes',
+              icon: const Icon(Icons.refresh),
+              onPressed: _refreshTree,
+            ),
             if (_canEdit) ...[
               IconButton(
                 key: const Key('new-note'),
@@ -384,7 +430,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
               ),
             ),
           ),
-        Expanded(child: tree),
+        Expanded(child: RefreshIndicator(onRefresh: _pullToRefresh, child: tree)),
         const Divider(height: 1),
         SizedBox(
           height: 220,
@@ -414,6 +460,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       isResolved: _isResolved,
       onWikilink: _openTarget,
       onMeta: _onMeta,
+      onLinksChanged: _onLinksChanged,
       onMissing: _onMissing,
     );
   }
@@ -430,6 +477,9 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Keep the (auto-disposed) tree alive while the workspace is open, even when the narrow
+    // layout's drawer isn't built: wikilink resolution reads it.
+    ref.watch(treeProvider(_vault.id));
     final wide = MediaQuery.sizeOf(context).width >= wideLayoutBreakpoint;
     final appBar = AppBar(
       title: Text(_vault.name),
