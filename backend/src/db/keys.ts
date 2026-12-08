@@ -4,8 +4,14 @@
  *   Item     PK                 SK                          GSI1PK / GSI1SK
  *   -------  -----------------  --------------------------  ---------------------------------
  *   User     USER#sub           PROFILE                     EMAIL#email / USER (verified only)
+ *   Tomb     USER#sub           DELETED                     -
+ *            { id, email, username, deletedAt, expiresAt (epoch s, the table's TTL attribute) }.
+ *            Replaces PROFILE in one transaction when the account is deleted; the two never
+ *            coexist. While it exists every route answers 401 'account_deleted'.
  *   Vault    VAULT#v            META                        -
- *            { id, name, ownerId, createdAt }
+ *            { id, name, ownerId, createdAt, deleting? }. `deleting` (ISO time) is set when the
+ *            owner deletes their account; the vault's partition and S3 prefix are then purged
+ *            asynchronously (handlers/purge.ts), META last.
  *   Member   VAULT#v            MEMBER#sub                  USER#sub / VAULT#v
  *            { vaultId, vaultName (denormalized), role, userId }
  *   Invite   INVITE#email       VAULT#v                     -
@@ -49,6 +55,7 @@ const pad = (n: number) => String(n).padStart(8, '0');
 
 export const keys = {
   user: (sub: string): Key => ({ PK: `USER#${sub}`, SK: 'PROFILE' }),
+  tombstone: (sub: string): Key => ({ PK: `USER#${sub}`, SK: 'DELETED' }),
   vault: (id: string): Key => ({ PK: `VAULT#${id}`, SK: 'META' }),
   member: (vaultId: string, sub: string) => ({
     PK: `VAULT#${vaultId}`,
@@ -95,3 +102,5 @@ export const keys = {
 
 export const noteObjectKey = (v: string, id: string) => `vaults/${v}/notes/${id}.md`;
 export const fileObjectKey = (v: string, id: string) => `vaults/${v}/files/${id}`;
+/** Every S3 object of a vault (note bodies, files, search index) lives under this prefix. */
+export const vaultPrefix = (v: string) => `vaults/${v}/`;

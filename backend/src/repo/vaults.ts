@@ -2,7 +2,9 @@ import { TransactWriteCommand, type TransactWriteCommandInput } from '@aws-sdk/l
 import type { VaultSummary } from '@notes/core';
 import { queryAll } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
+import { notDeleted } from '../db/guards';
 import { keys } from '../db/keys';
+import { canceledAt } from '../db/tx';
 import { HttpError } from '../http';
 import { MAX_TX_ITEMS } from './notes';
 import { memberPut } from './users';
@@ -18,27 +20,34 @@ export function validVaultName(input: unknown): string {
 export async function createVault(sub: string, input: unknown): Promise<VaultSummary> {
   const name = validVaultName(input);
   const id = crypto.randomUUID();
-  await ddb.send(
-    new TransactWriteCommand({
-      TransactItems: [
-        {
-          Put: {
-            TableName: TABLE,
-            Item: {
-              ...keys.vault(id),
-              type: 'Vault',
-              id,
-              name,
-              ownerId: sub,
-              createdAt: new Date().toISOString(),
+  try {
+    await ddb.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          {
+            Put: {
+              TableName: TABLE,
+              Item: {
+                ...keys.vault(id),
+                type: 'Vault',
+                id,
+                name,
+                ownerId: sub,
+                createdAt: new Date().toISOString(),
+              },
+              ConditionExpression: 'attribute_not_exists(PK)',
             },
-            ConditionExpression: 'attribute_not_exists(PK)',
           },
-        },
-        memberPut(id, name, sub, 'owner'),
-      ],
-    }),
-  );
+          memberPut(id, name, sub, 'owner'),
+          // A deleted account must not get a fresh vault with a still-valid access token.
+          notDeleted(sub),
+        ],
+      }),
+    );
+  } catch (err) {
+    if (canceledAt(err, 2)) throw new HttpError(401, 'account_deleted');
+    throw err;
+  }
   return { id, name, role: 'owner' };
 }
 

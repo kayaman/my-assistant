@@ -3,6 +3,7 @@ import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { type HistoryEntry, MAX_NOTE_BYTES, type Note, type NoteMeta } from '@notes/core';
 import { batchDelete, batchGet, queryAll } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
+import { vaultLive } from '../db/guards';
 import { type Key, keys, noteObjectKey } from '../db/keys';
 import { BUCKET, getBody, putBody, s3 } from '../db/s3';
 import { canceledAt, isTxConflict, type TxItem, transact } from '../db/tx';
@@ -190,6 +191,18 @@ export async function canonicalPath(v: string, path: string, folders: number): P
 /** Thrown when a transaction keeps losing TransactionConflict races after every retry. */
 export const busy = () => new HttpError(503, 'busy');
 
+/** A write hit a vault that is being deleted (db/guards vaultLive): as if no longer a member. */
+export const vaultGone = () => new HttpError(403, 'forbidden');
+
+/** Best effort: drop an object version no item references (a write that did not commit). */
+async function dropVersion(key: string, versionId: string): Promise<void> {
+  try {
+    await s3.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key, VersionId: versionId }));
+  } catch (e) {
+    console.warn(`could not drop orphan ${key}@${versionId}`, e);
+  }
+}
+
 function historyPut(
   v: string,
   id: string,
@@ -270,7 +283,7 @@ export async function createNote(
     id,
     { tags: [], links: [] },
     indexOf(body),
-    MAX_TX_ITEMS - base.length - 1,
+    MAX_TX_ITEMS - base.length - 2, // + the Note item and the vault guard
   );
   const item: NoteItem = {
     id,
@@ -292,20 +305,16 @@ export async function createNote(
     },
   };
   const [lock, ...rest] = base;
+  const GUARD_AT = 2;
   try {
-    await transact([lock as TxItem, noteput, ...rest, ...idx.ops]);
+    await transact([lock as TxItem, noteput, vaultLive(v), ...rest, ...idx.ops]);
   } catch (err) {
     const taken = canceledAt(err, 0);
-    if (taken || isTxConflict(err)) {
+    const gone = canceledAt(err, GUARD_AT);
+    if (taken || gone || isTxConflict(err)) {
       // The object version is unreferenced; drop it (best effort).
-      try {
-        await s3.send(
-          new DeleteObjectCommand({ Bucket: BUCKET, Key: objectKey, VersionId: s3VersionId }),
-        );
-      } catch (e) {
-        console.warn(`could not drop orphan ${objectKey}@${s3VersionId}`, e);
-      }
-      throw taken ? new HttpError(409, 'path_taken') : busy();
+      await dropVersion(objectKey, s3VersionId);
+      throw gone ? vaultGone() : taken ? new HttpError(409, 'path_taken') : busy();
     }
     throw err;
   }
@@ -361,6 +370,8 @@ export async function saveNote(
       ...folderUpserts(v, ancestorFolders(path)),
     );
   }
+  const GUARD_AT = items.length;
+  items.push(vaultLive(v));
   const idx = indexDiff(
     v,
     id,
@@ -410,6 +421,11 @@ export async function saveNote(
       if (fresh.version !== expected) throw await conflict(v, id, fresh);
     });
   } catch (err) {
+    if (canceledAt(err, GUARD_AT)) {
+      // Nothing may be left behind under a vault that is being purged.
+      await dropVersion(noteObjectKey(v, id), s3VersionId);
+      throw vaultGone();
+    }
     // The S3 version we wrote stays as an unreferenced "latest"; reads never use latest.
     if (canceledAt(err, 0)) throw await conflict(v, id);
     if (renamed && canceledAt(err, LOCK_INDEX)) throw new HttpError(409, 'path_taken');

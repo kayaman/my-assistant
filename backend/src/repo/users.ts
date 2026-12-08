@@ -1,8 +1,10 @@
 import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { normalizeEmail, type Role } from '@notes/core';
 import { ddb, TABLE } from '../db/client';
+import { notDeleted, vaultLive } from '../db/guards';
 import { keys } from '../db/keys';
 import { canceledAt, type TxItem, transact } from '../db/tx';
+import { HttpError } from '../http';
 
 export type VaultSummary = { id: string; name: string; role: Role };
 export type Me = { user: { id: string; email: string; name: string }; vaults: VaultSummary[] };
@@ -73,6 +75,7 @@ function inviteDeletes(email: string, vaultId: string, role: string): TxItem[] {
 const INVITE_AT = 0;
 const MIRROR_AT = 1;
 const MEMBER_AT = 2;
+const VAULT_AT = 3;
 
 /**
  * Accepts one invite: the membership and the invite's removal commit together, and only if
@@ -96,12 +99,19 @@ async function acceptInvite(
   items.splice(MEMBER_AT, 0, {
     Put: { ...put.Put, ConditionExpression: 'attribute_not_exists(PK)' },
   });
+  // A vault being deleted (its owner deleted their account) must not gain a member.
+  items.splice(VAULT_AT, 0, vaultLive(vaultId));
   try {
     await transact(items);
     return { id: vaultId, name: vaultName, role };
   } catch (err) {
     // Changed, downgraded or cancelled by the owner since it was read: the next /me sees that.
     if (canceledAt(err, INVITE_AT)) return null;
+    if (canceledAt(err, VAULT_AT)) {
+      // The purge removes it too; dropping it here just saves a pointless retry on every /me.
+      await transact(inviteDeletes(email, vaultId, role)).catch(() => {});
+      return null;
+    }
     if (!canceledAt(err, MEMBER_AT)) throw err;
   }
   // Already a member (the invite raced the first login): the membership's current role wins,
@@ -165,6 +175,8 @@ export async function refreshMe(profile: Profile): Promise<Me> {
   return { user, vaults: mergeVaults(await listVaults(profile.id), accepted) };
 }
 
+const BOOTSTRAP_TOMBSTONE_AT = 3;
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -221,10 +233,13 @@ export async function bootstrapUser(
             },
           },
           memberPut(vaultId, DEFAULT_VAULT_NAME, p.sub, 'owner'),
+          // An access token that outlives its deleted account must not re-create it.
+          notDeleted(p.sub),
         ],
       }),
     );
   } catch (err) {
+    if (canceledAt(err, BOOTSTRAP_TOMBSTONE_AT)) throw new HttpError(401, 'account_deleted');
     if (!lostFirstLoginRace(err) || attempt >= 3) throw err;
     // A concurrent first login won (or is committing); re-read its state.
     await sleep(50 * attempt);
