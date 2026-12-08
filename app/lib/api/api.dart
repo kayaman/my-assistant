@@ -120,4 +120,38 @@ abstract interface class NotesApi {
   Future<Member> invite(String vaultId, String email, Role role);
   Future<Member> changeRole(String vaultId, String memberKey, Role role);
   Future<void> removeMember(String vaultId, String memberKey);
+
+  /* M9 */
+
+  /// PATCH the vault's settings (owner). Clearing the daily template sends '' for it.
+  Future<VaultSummary> updateVaultSettings(String vaultId, VaultSettings settings);
+
+  /// Trashed notes and files (viewer+). Note and file deletes above move to the trash.
+  Future<Trash> trash(String vaultId);
+
+  /// Restores a trashed note, as `<name> (restored).md` if its path is taken now.
+  Future<NoteMeta> restoreNote(String vaultId, String noteId);
+  Future<FileMeta> restoreFile(String vaultId, String fileId);
+
+  /// Delete one trashed item for good.
+  Future<void> purgeNote(String vaultId, String noteId);
+  Future<void> purgeFile(String vaultId, String fileId);
+  Future<void> emptyTrash(String vaultId);
+
+  /// Eventually consistent, like search.
+  Future<List<VaultTask>> tasks(String vaultId, {TaskStatus status = TaskStatus.open});
+
+  /// Replaces the caller's pins in this vault (max [maxPins]); returns the stored ids.
+  Future<List<String>> setPins(String vaultId, List<String> noteIds);
+
+  /// Idempotent: returns the existing link when already published.
+  Future<PublishRes> publish(String vaultId, String noteId);
+  Future<void> unpublish(String vaultId, String noteId);
+
+  Future<Job> startExport(String vaultId);
+
+  /// Asks for a presigned POST for a zip of [size] bytes (at most [maxImportBytes]), streams
+  /// [read] to S3, then starts the import job.
+  Future<Job> startImport(String vaultId, int size, Stream<List<int>> Function() read);
+  Future<Job> job(String vaultId, String jobId);
 }
