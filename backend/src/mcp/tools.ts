@@ -352,8 +352,7 @@ export function registerTools(server: McpServer, sub: string): void {
     'update_note',
     {
       title: 'Replace a note',
-      description:
-        "Replaces a note's whole body. expected_version must be the version you last read; if the note changed since, nothing is saved and you get the current version to re-read and merge.",
+      description: `Replaces a note's whole body. expected_version must be the version you last read; if the note changed since, nothing is saved and you get the current version to re-read and merge. Notes longer than ${MAX_BODY_CHARS} characters (truncated by read_note) cannot be replaced: use append_to_note or set_task.`,
       inputSchema: z.object({
         vault: vaultArg,
         note: noteArg,
@@ -370,6 +369,13 @@ export function registerTools(server: McpServer, sub: string): void {
       run('update_note', async () => {
         const vr = await resolveVault(sub, vault, 'editor');
         const item = await resolveNote(vr, note);
+        // read_note cut this body, so a replacement built from it would drop the rest.
+        const cur = await readNote(vr.id, item);
+        if (cur.body.length > MAX_BODY_CHARS) {
+          throw new ToolError(
+            `${quoted(item.path)} is longer than read_note shows (${cur.body.length} characters, only the first ${MAX_BODY_CHARS} are returned), so it cannot be replaced with update_note: the rest would be lost. Nothing was saved. Use append_to_note to add text or set_task to tick a task.`,
+          );
+        }
         try {
           return ok(meta(await saveNote(vr.id, sub, item.id, expected_version, { body })));
         } catch (err) {

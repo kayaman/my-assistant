@@ -324,6 +324,33 @@ describe('update_note', () => {
     expect((await body(n.id)).body).toBe('two');
   });
 
+  it('a note longer than read_note shows is refused (its body was cut), nothing saved', async () => {
+    const big = 'x'.repeat(100_001);
+    const n = await mkNote('big.md', big);
+    const res = await tool('update_note', {
+      vault: 'v1',
+      note: n.id,
+      body: 'x'.repeat(100_000),
+      expected_version: 1,
+    });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/append_to_note/);
+    expect(res.text).toMatch(/set_task/);
+    expect(await body(n.id)).toEqual(expect.objectContaining({ body: big, version: 1 }));
+  });
+
+  it('a note of exactly the read_note cap can still be replaced', async () => {
+    const n = await mkNote('edge.md', 'x'.repeat(100_000));
+    const res = await tool('update_note', {
+      vault: 'v1',
+      note: n.id,
+      body: 'short',
+      expected_version: 1,
+    });
+    expect(res.isError).toBe(false);
+    expect((await body(n.id)).body).toBe('short');
+  });
+
   it('viewers cannot write', async () => {
     const n = await mkNote('a.md', 'one');
     const res = await tool(
