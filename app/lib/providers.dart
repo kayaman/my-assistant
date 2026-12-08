@@ -1,0 +1,15 @@
+// App-wide Riverpod providers. main.dart overrides authProvider and apiProvider with the
+// real implementations; tests override them with mocks.
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'api/api.dart';
+import 'api/models.dart';
+import 'auth/auth.dart';
+
+final authProvider = Provider<AuthService>((ref) => throw UnimplementedError('override authProvider'));
+final apiProvider = Provider<NotesApi>((ref) => throw UnimplementedError('override apiProvider'));
+
+final meProvider = FutureProvider<Me>((ref) => ref.watch(apiProvider).me());
+
+/// Vault tree; invalidate after any create/rename/move/delete.
+final treeProvider = FutureProvider.family<Tree, String>((ref, vaultId) => ref.watch(apiProvider).tree(vaultId));

@@ -1,0 +1,110 @@
+// The client interface every screen codes against. HttpNotesApi (lib/api/http_api.dart)
+// implements it over the real HTTP API; tests use mocktail mocks of NotesApi.
+// Semantics follow packages/core/src/api.ts and web/src/api.ts exactly.
+import 'models.dart';
+
+/// Any non-2xx response that is not modelled as a result value.
+class ApiException implements Exception {
+  ApiException(this.status, this.code);
+  final int status;
+
+  /// The `{ error }` code from the body, or the status text.
+  final String code;
+  @override
+  String toString() => 'ApiException($status $code)';
+}
+
+/// 403: role too low or not a member of the vault.
+class ForbiddenException extends ApiException {
+  ForbiddenException(super.status, super.code);
+}
+
+class NotFoundException extends ApiException {
+  NotFoundException(super.status, super.code);
+}
+
+/// 409 { error: 'path_taken' } on create, rename, move or file create.
+class PathTakenException extends ApiException {
+  PathTakenException(super.status, super.code);
+}
+
+/// 401 after a refresh attempt: the user must sign in again.
+class UnauthorizedException extends ApiException {
+  UnauthorizedException() : super(401, 'unauthorized');
+}
+
+/// Outcome of a versioned write (save, restore, guarded delete): a stale If-Match is a
+/// result carrying the server's current note, never an exception.
+sealed class WriteResult {
+  const WriteResult();
+}
+
+class Saved extends WriteResult {
+  const Saved(this.meta);
+  final NoteMeta meta;
+}
+
+class Deleted extends WriteResult {
+  const Deleted();
+}
+
+class Conflict extends WriteResult {
+  const Conflict(this.current);
+
+  /// The server's copy (ConflictRes.current).
+  final Note current;
+}
+
+abstract interface class NotesApi {
+  Future<Me> me();
+  Future<VaultSummary> createVault(String name);
+  Future<VaultSummary> renameVault(String vaultId, String name);
+
+  Future<Tree> tree(String vaultId);
+  Future<String> createFolder(String vaultId, String path);
+
+  /// 409 folder_not_empty surfaces as ApiException.
+  Future<void> deleteFolder(String vaultId, String path);
+
+  /// Throws PathTakenException when the path exists.
+  Future<Note> createNote(String vaultId, String path, {String? body});
+
+  /// The ETag version is authoritative over the body's version.
+  Future<Note> getNote(String vaultId, String noteId);
+
+  /// PUT with If-Match. [path] set = rename/move (PathTakenException if taken).
+  /// Returns [Saved] or [Conflict].
+  Future<WriteResult> saveNote(String vaultId, String noteId, int version, String body, {String? path});
+
+  /// With [version], If-Match guards the delete -> [Deleted] or [Conflict].
+  Future<WriteResult> deleteNote(String vaultId, String noteId, {int? version});
+
+  Future<List<HistoryEntry>> history(String vaultId, String noteId);
+  Future<Note> historyVersion(String vaultId, String noteId, int version);
+
+  /// POST restore with If-Match: currentVersion -> [Saved] or [Conflict].
+  Future<WriteResult> restore(String vaultId, String noteId, int currentVersion, int version);
+
+  Future<List<NoteMeta>> backlinks(String vaultId, String noteId);
+  Future<List<TagCount>> tags(String vaultId);
+
+  /* M5 */
+  Future<List<FileMeta>> listFiles(String vaultId);
+
+  /// Presign, POST the bytes to S3 (multipart form: fields first, then 'file'), then
+  /// /complete. Rejects files over [maxFileBytes] client-side before any request.
+  Future<FileMeta> uploadFile(String vaultId, String name, String contentType, List<int> bytes);
+
+  /// Short-lived presigned GET.
+  Future<Uri> fileUrl(String vaultId, String fileId, {bool download = false});
+  Future<void> deleteFile(String vaultId, String fileId);
+
+  /* M6 — eventually consistent. Empty q is a caller bug (400 invalid_query). */
+  Future<List<SearchHit>> search(String vaultId, String q, {int? limit});
+
+  /* M7 */
+  Future<List<Member>> members(String vaultId);
+  Future<Member> invite(String vaultId, String email, Role role);
+  Future<Member> changeRole(String vaultId, String memberKey, Role role);
+  Future<void> removeMember(String vaultId, String memberKey);
+}
