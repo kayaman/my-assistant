@@ -41,6 +41,8 @@ dependencies:
   url_launcher: ^6.3.3
   markdown_widget: ^2.3.2+8
   file_picker: ^13.5.0
+  crypto: ^3.0.8
+  path_provider: ^2.1.6
 
 dev_dependencies:
   flutter_test:
