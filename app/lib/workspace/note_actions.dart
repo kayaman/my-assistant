@@ -1,11 +1,11 @@
 // The per-note actions menu, shared by the tree rows and the open note's header. Viewers
 // only get what doesn't write to the vault: pin (pins are per user), share, copy link.
-// Offline (M10) only share and copy link stay enabled.
+// Offline (M10) only share, copy link and download stay enabled.
 import 'package:flutter/material.dart';
 
 import '../api/models.dart';
 
-enum NoteAction { pin, unpin, share, copyLink, rename, publish, unpublish, trash }
+enum NoteAction { pin, unpin, share, copyLink, download, rename, publish, unpublish, trash }
 
 class NoteActionsMenu extends StatelessWidget {
   const NoteActionsMenu({
@@ -38,6 +38,8 @@ class NoteActionsMenu extends StatelessWidget {
           PopupMenuItem(value: NoteAction.pin, enabled: online, child: const Text('Pin')),
         const PopupMenuItem(value: NoteAction.share, child: Text('Share…')),
         if (published) const PopupMenuItem(value: NoteAction.copyLink, child: Text('Copy public link')),
+        // The sheet it opens disables what needs the server.
+        const PopupMenuItem(value: NoteAction.download, child: Text('Download…')),
         if (canEdit) ...[
           const PopupMenuDivider(),
           PopupMenuItem(value: NoteAction.rename, enabled: online, child: const Text('Rename or move')),

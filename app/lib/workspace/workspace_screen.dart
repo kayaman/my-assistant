@@ -12,6 +12,8 @@ import '../core/links.dart';
 import '../core/notetext.dart';
 import '../core/paths.dart';
 import '../core/tree.dart';
+import '../features/download/download.dart' show embedsFiles;
+import '../features/download/note_download.dart';
 import '../features/files/files_screen.dart';
 import '../features/links/backlinks_panel.dart';
 import '../features/links/tags_panel.dart';
@@ -526,6 +528,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         _share(meta);
       case NoteAction.copyLink:
         _copyLink(meta);
+      case NoteAction.download:
+        _download(meta);
       case NoteAction.rename:
         _rename(meta);
       case NoteAction.publish:
@@ -603,6 +607,32 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       await share(text ?? (await _readNote(meta.id)).body, subject: meta.title);
     } catch (e) {
       _toast('Couldn’t share “${meta.title}”: ${e is ApiException ? e.code : e}');
+    }
+  }
+
+  /// The open note's text as shown (it may not be saved yet), else the stored body (the
+  /// local copy when offline). The zip needs the server, so not for notes made offline.
+  Future<void> _download(NoteMeta meta) async {
+    final String body;
+    try {
+      final pane = _pane;
+      final text = meta.id == _openId && pane != null ? pane.text : null;
+      body = text ?? (await _readNote(meta.id)).body;
+    } catch (e) {
+      return _toast('Couldn’t read “${meta.title}”: ${e is ApiException ? e.code : e}');
+    }
+    if (!mounted) return;
+    final format = await showNoteDownloadSheet(
+      context,
+      online: _online && !isTempId(meta.id),
+      embedsFiles: embedsFiles(body),
+    );
+    if (!mounted || format == null) return;
+    switch (format) {
+      case NoteDownloadFormat.markdown:
+        await saveNoteMarkdown(context, ref, title: meta.title, body: body);
+      case NoteDownloadFormat.zip:
+        await saveNoteZip(context, ref, vaultId: _vault.id, title: meta.title, body: body);
     }
   }
 
@@ -773,6 +803,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             onNewNote: _newNote,
             onNewFolder: _newFolder,
             onDeleteFolder: _deleteFolder,
+            onDownloadFolder: (folder) => exportFolder(context, _vault, folder),
             online: online,
             noteMenu: (n) => _noteMenu(n, pins),
             header: tag != null
