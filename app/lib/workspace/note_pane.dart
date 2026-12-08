@@ -450,12 +450,18 @@ class NotePaneState extends ConsumerState<NotePane> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+          padding: const EdgeInsets.fromLTRB(20, 12, 8, 6),
           child: Row(children: [
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(titleFromPath(_path), style: theme.textTheme.titleLarge, overflow: TextOverflow.ellipsis),
-                Text(_path, style: theme.textTheme.bodySmall, overflow: TextOverflow.ellipsis),
+                // Where the note lives; at the vault root this would only repeat the title.
+                if (_path.contains('/'))
+                  Text(
+                    _path,
+                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                    overflow: TextOverflow.ellipsis,
+                  ),
               ]),
             ),
             SaveStatusChip(

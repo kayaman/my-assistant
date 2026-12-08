@@ -240,7 +240,8 @@ void main() {
     await tester.enterText(find.byType(TextField).last, 'Fresh');
     await tester.tap(find.text('Create'));
     await tester.pumpAndSettle();
-    expect(find.text('Fresh.md'), findsOneWidget); // path header of the open note
+    expect(find.byKey(const Key('note-editor')), findsOneWidget); // the new note is open
+    expect(find.text('Fresh'), findsWidgets);
     await tester.enterText(find.byKey(const Key('note-editor')), 'made offline');
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();
@@ -290,9 +291,14 @@ void main() {
     expect(button('Files').onPressed, isNull);
     expect(button('Members').onPressed, isNull);
     expect(button('History').onPressed, isNull);
-    expect(button('New folder').onPressed, isNull);
-    expect(button('New note').onPressed, isNotNull);
     expect(button('Search').onPressed, isNotNull);
+    // The tree header: New note works offline, New folder does not.
+    expect(tester.widget<ButtonStyleButton>(find.byKey(const Key('new-note'))).onPressed, isNotNull);
+    await tester.tap(find.byKey(const Key('tree-more')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<PopupMenuItem<String>>(find.byKey(const Key('new-folder'))).enabled, isFalse);
+    await tester.tapAt(Offset.zero); // close the menu
+    await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Vault menu'));
     await tester.pumpAndSettle();

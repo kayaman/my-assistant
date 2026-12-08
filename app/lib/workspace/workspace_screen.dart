@@ -25,6 +25,7 @@ import '../offline/outbox.dart' show isTempId;
 import '../offline/sync_engine.dart';
 import '../providers.dart';
 import '../settings/app_settings.dart';
+import '../theme/brand_mark.dart';
 import 'dialogs.dart';
 import 'history_screen.dart';
 import 'note_actions.dart';
@@ -38,7 +39,7 @@ const _sideWidth = 280.0;
 /// Recent notes shown above the tree.
 const _recentShown = 5;
 
-enum _VaultAction { files, members, tasks, trash, export, import }
+enum _VaultAction { backlinks, history, files, members, tasks, trash, export, import }
 
 /// The page a published note is read at: `https://<domain>/p/<token>` (the API's domain).
 String publicNoteUrl(AppConfig config, String token) {
@@ -639,6 +640,19 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       icon: const Icon(Icons.more_vert),
       onSelected: _onVaultAction,
       itemBuilder: (_) => [
+        // Phones: the open note's backlinks and history live here, not in the app bar.
+        if (!wide && _openId != null) ...[
+          PopupMenuItem(
+            value: _VaultAction.backlinks,
+            child: const ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.link),
+              title: Text('Backlinks'),
+            ),
+          ),
+          if (!isTempId(_openId!)) item(_VaultAction.history, Icons.history, 'History'),
+          const PopupMenuDivider(),
+        ],
         if (!wide) ...[
           item(_VaultAction.files, Icons.attach_file, 'Files'),
           item(_VaultAction.members, Icons.group_outlined, 'Members'),
@@ -654,6 +668,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   void _onVaultAction(_VaultAction a) {
     switch (a) {
+      case _VaultAction.backlinks:
+        _scaffoldKey.currentState?.openEndDrawer();
+      case _VaultAction.history:
+        _openHistory();
       case _VaultAction.files:
         _push((_) => FilesScreen(vault: _vault));
       case _VaultAction.members:
@@ -785,34 +803,67 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 4, 0),
+          padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
           child: Row(children: [
-            Expanded(child: Text('Notes', style: theme.textTheme.titleSmall)),
-            IconButton(
-              tooltip: 'Refresh notes',
-              icon: const Icon(Icons.refresh),
-              onPressed: _refreshTree,
+            if (_canEdit)
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  key: const Key('new-note'),
+                  style: FilledButton.styleFrom(alignment: Alignment.centerLeft),
+                  onPressed: () => _newNote(''),
+                  icon: const Icon(Icons.edit_note),
+                  label: const Text('New note'),
+                ),
+              )
+            else
+              Expanded(child: Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: Text(_vault.name, style: theme.textTheme.titleMedium, overflow: TextOverflow.ellipsis),
+              )),
+            PopupMenuButton<String>(
+              key: const Key('tree-more'),
+              tooltip: 'More',
+              icon: const Icon(Icons.more_horiz),
+              onSelected: (v) => switch (v) {
+                'template' => _newFromTemplate(),
+                'folder' => _newFolder(''),
+                _ => _refreshTree(),
+              },
+              itemBuilder: (_) => [
+                if (_canEdit) ...[
+                  const PopupMenuItem(
+                    key: Key('new-from-template'),
+                    value: 'template',
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.note_alt_outlined),
+                      title: Text('New from template'),
+                    ),
+                  ),
+                  PopupMenuItem(
+                    key: const Key('new-folder'),
+                    value: 'folder',
+                    enabled: online,
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      enabled: online,
+                      leading: const Icon(Icons.create_new_folder_outlined),
+                      title: const Text('New folder'),
+                      subtitle: online ? null : const Text(onlineOnlyHint),
+                    ),
+                  ),
+                  const PopupMenuDivider(),
+                ],
+                const PopupMenuItem(
+                  value: 'refresh',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.refresh),
+                    title: Text('Refresh notes'),
+                  ),
+                ),
+              ],
             ),
-            if (_canEdit) ...[
-              IconButton(
-                key: const Key('new-note'),
-                tooltip: 'New note',
-                icon: const Icon(Icons.note_add_outlined),
-                onPressed: () => _newNote(''),
-              ),
-              IconButton(
-                key: const Key('new-from-template'),
-                tooltip: 'New from template',
-                icon: const Icon(Icons.note_alt_outlined),
-                onPressed: _newFromTemplate,
-              ),
-              IconButton(
-                key: const Key('new-folder'),
-                tooltip: online ? 'New folder' : 'New folder ($onlineOnlyHint)',
-                icon: const Icon(Icons.create_new_folder_outlined),
-                onPressed: online ? () => _newFolder('') : null,
-              ),
-            ],
           ]),
         ),
         if (tag != null)
@@ -829,14 +880,16 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             ),
           ),
         Expanded(child: RefreshIndicator(onRefresh: _pullToRefresh, child: tree)),
-        const Divider(height: 1),
-        SizedBox(
-          height: 220,
-          child: TagsPanel(
-            vault: _vault,
-            onTag: (t) => setState(() => _tag = t),
+        if (ref.watch(tagsProvider(_vault.id)).value?.isEmpty != true) ...[
+          const Divider(height: 1),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 200),
+            child: TagsPanel(
+              vault: _vault,
+              onTag: (t) => setState(() => _tag = t),
+            ),
           ),
-        ),
+        ],
       ],
     );
   }
@@ -844,22 +897,38 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   Widget _editor() {
     final id = _openId;
     if (id == null) {
+      final theme = Theme.of(context);
       return Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(
-            _canEdit ? 'Pick a note, or create one.' : 'Pick a note to read.',
-            style: Theme.of(context).textTheme.bodyLarge,
-          ),
-          if (_canEdit) ...[
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              key: const Key('daily-empty'),
-              onPressed: _openDaily,
-              icon: const Icon(Icons.today),
-              label: const Text('Open today’s note'),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const BrandMark(size: 56),
+            const SizedBox(height: 20),
+            Text(_vault.name, style: theme.textTheme.headlineSmall, textAlign: TextAlign.center),
+            const SizedBox(height: 6),
+            Text(
+              _canEdit ? 'Pick a note, or create one.' : 'Pick a note to read.',
+              style: theme.textTheme.bodyLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              textAlign: TextAlign.center,
             ),
-          ],
-        ]),
+            if (_canEdit) ...[
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                key: const Key('new-note-empty'),
+                onPressed: () => _newNote(''),
+                icon: const Icon(Icons.edit_note),
+                label: const Text('New note'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                key: const Key('daily-empty'),
+                onPressed: _openDaily,
+                icon: const Icon(Icons.today),
+                label: const Text('Open today’s note'),
+              ),
+            ],
+          ]),
+        ),
       );
     }
     final meta = _metaOf(id);
@@ -923,16 +992,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             onPressed: online ? () => _push((_) => MembersScreen(vault: _vault)) : null,
           ),
         ],
-        IconButton(
-          tooltip: hint('History'),
-          icon: const Icon(Icons.history),
-          onPressed: _openId == null || !online || isTempId(_openId!) ? null : _openHistory,
-        ),
-        if (!wide)
+        if (wide)
           IconButton(
-            tooltip: 'Backlinks',
-            icon: const Icon(Icons.link),
-            onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
+            tooltip: hint('History'),
+            icon: const Icon(Icons.history),
+            onPressed: _openId == null || !online || isTempId(_openId!) ? null : _openHistory,
           ),
         _vaultMenu(wide, online),
         ...widget.trailingActions,

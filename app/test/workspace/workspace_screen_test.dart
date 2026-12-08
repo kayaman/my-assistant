@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
+import 'package:notes_app/features/links/backlinks_panel.dart';
 import 'package:notes_app/features/links/tags_panel.dart';
 import 'package:notes_app/providers.dart';
 import 'package:notes_app/workspace/workspace_screen.dart';
@@ -100,7 +101,7 @@ void main() {
     await openNote(tester, 'Ideas');
     expect(find.byKey(const Key('note-editor')), findsOneWidget);
     expect(find.text('Hello world. See [[Plan|the plan]] and [[New Idea]].'), findsOneWidget);
-    expect(find.text('Ideas.md'), findsOneWidget); // path header
+    expect(find.text('Ideas.md'), findsNothing); // no path line for a note at the vault root
     expect(find.text('Saved'), findsOneWidget);
     await unmount(tester);
   });
@@ -393,7 +394,9 @@ void main() {
     await pumpWorkspace(tester, editorVault);
     clearInteractions(api);
     stubTree([ideas, plan]);
-    await tester.tap(find.byTooltip('Refresh notes'));
+    await tester.tap(find.byKey(const Key('tree-more')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Refresh notes'));
     await tester.pumpAndSettle();
     verify(() => api.tree('v1')).called(1);
     expect(find.text('Todo'), findsNothing);
@@ -463,7 +466,7 @@ void main() {
     await tester.tap(find.text('New Idea'));
     await tester.pumpAndSettle();
     verify(() => api.createNote('v1', 'New Idea.md')).called(1);
-    expect(find.text('New Idea.md'), findsWidgets);
+    expect(find.text('New Idea'), findsWidgets);
     await unmount(tester);
   });
 
@@ -601,7 +604,7 @@ void main() {
     await tester.enterText(find.byKey(const Key('prompt-field')), 'Groceries');
     await tester.tap(find.text('Create'));
     await tester.pumpAndSettle();
-    expect(find.text('Groceries.md'), findsOneWidget);
+    expect(find.text('Groceries'), findsWidgets);
     await unmount(tester);
   });
 
@@ -626,6 +629,54 @@ void main() {
     await openNote(tester, 'Todo');
     expect(find.text('todo body'), findsOneWidget);
     expect(find.byType(Drawer), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('narrow layout keeps the app bar short: backlinks and history move to the vault menu',
+      (tester) async {
+    when(() => api.backlinks('v1', any())).thenAnswer((_) async => const []);
+    await pumpWorkspace(tester, editorVault, size: const Size(400, 800));
+    expect(find.byTooltip('History'), findsNothing);
+    expect(find.byTooltip('Backlinks'), findsNothing);
+    await tester.tap(find.byTooltip('Vault menu'));
+    await tester.pumpAndSettle();
+    expect(find.text('Backlinks'), findsNothing); // nothing open yet
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Open navigation menu'));
+    await tester.pumpAndSettle();
+    await openNote(tester, 'Ideas');
+    await tester.tap(find.byTooltip('Vault menu'));
+    await tester.pumpAndSettle();
+    expect(find.text('History'), findsOneWidget);
+    await tester.tap(find.text('Backlinks'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BacklinksPanel), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('the empty editor offers New note, which creates and opens one', (tester) async {
+    final created = meta('n8', 'Groceries.md');
+    when(() => api.createNote('v1', 'Groceries.md', body: any(named: 'body')))
+        .thenAnswer((_) async => note(created, ''));
+    stubNote(created, 'list');
+    await pumpWorkspace(tester, editorVault);
+    await tester.tap(find.byKey(const Key('new-note-empty')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('prompt-field')), 'Groceries');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    verify(() => api.createNote('v1', 'Groceries.md', body: any(named: 'body'))).called(1);
+    expect(find.text('list'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('a vault with no tags shows no tags panel', (tester) async {
+    when(() => api.tags('v1')).thenAnswer((_) async => const []);
+    await pumpWorkspace(tester, editorVault);
+    expect(find.byType(TagsPanel), findsNothing);
+    expect(find.text('No tags'), findsNothing);
     await unmount(tester);
   });
 

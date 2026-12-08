@@ -170,6 +170,8 @@ void main() {
         .thenAnswer((_) async => note(created, ''));
     when(() => api.getNote('v1', 'n9')).thenAnswer((_) async => note(created, ''));
     await pump(tester, editorVault);
+    await tester.tap(find.byKey(const Key('tree-more')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('new-from-template')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('template:t1')), findsOneWidget);
