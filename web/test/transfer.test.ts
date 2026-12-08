@@ -73,3 +73,17 @@ describe('runImport against the mock', () => {
     expect(progress.at(-1)).toBe(1);
   });
 });
+
+describe('transferErrorText', () => {
+  it('explains a job already running instead of showing the raw 409', async () => {
+    const { transferErrorText } = await import('../src/transfer');
+    const { ApiError } = await import('../src/api');
+    expect(transferErrorText(new ApiError(409, 'job_running'), 'export')).toBe(
+      'An export of this vault is already in progress. Try again in a few minutes.',
+    );
+    expect(transferErrorText(new ApiError(409, 'job_running'), 'import')).toBe(
+      'An import into this vault is already in progress. Try again in a few minutes.',
+    );
+    expect(transferErrorText(new Error('boom'), 'export')).toBe('Couldn’t export. boom');
+  });
+});

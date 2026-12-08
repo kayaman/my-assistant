@@ -1,10 +1,16 @@
 import type { Job } from '@notes/core';
 import { useEffect, useId, useState } from 'react';
 import { api } from '../api';
-import { checkImportFile, jobErrorText, pollJob, runImport, statsText } from '../transfer';
+import {
+  checkImportFile,
+  jobErrorText,
+  pollJob,
+  runImport,
+  statsText,
+  transferErrorText,
+} from '../transfer';
 import { Modal } from '../ui/Modal';
 
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === 'AbortError';
 
 /** Starts an export when opened, polls it, then offers the zip. Anyone in the vault can. */
@@ -31,7 +37,7 @@ export function ExportDialog({
       });
       if (done.status === 'failed') setError(jobErrorText(done));
     })().catch((e: unknown) => {
-      if (!isAbort(e)) setError(`Couldn’t export. ${errText(e)}`);
+      if (!isAbort(e)) setError(transferErrorText(e, 'export'));
     });
     return () => ctl.abort();
   }, [vaultId]);
@@ -113,7 +119,7 @@ export function ImportDialog({
           : { kind: 'failed', message: jobErrorText(job) },
       );
     } catch (e) {
-      setState({ kind: 'failed', message: `Couldn’t import. ${errText(e)}` });
+      setState({ kind: 'failed', message: transferErrorText(e, 'import') });
     }
   };
 

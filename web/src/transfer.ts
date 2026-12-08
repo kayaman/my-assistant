@@ -3,7 +3,7 @@
  * the zip with a presigned POST (like attachments), then starts the job.
  */
 import { type Job, MAX_IMPORT_BYTES } from '@notes/core';
-import type { Api } from './api';
+import { type Api, ApiError } from './api';
 import { formatBytes, getUploadTransport, type UploadTransport } from './files/upload';
 
 export const JOB_POLL_MS = 2000;
@@ -59,6 +59,16 @@ export function jobErrorText(job: Job): string {
   if (job.error === 'invalid_archive') return 'That file isn’t a zip archive we can read.';
   if (job.error === 'import_too_large') return 'That archive is too large to import.';
   return `The job failed${job.error ? ` (${job.error})` : ''}. Try again later.`;
+}
+
+/** What to show when starting or running an export/import throws. */
+export function transferErrorText(e: unknown, kind: 'export' | 'import'): string {
+  if (e instanceof ApiError && e.code === 'job_running') {
+    return kind === 'export'
+      ? 'An export of this vault is already in progress. Try again in a few minutes.'
+      : 'An import into this vault is already in progress. Try again in a few minutes.';
+  }
+  return `Couldn’t ${kind}. ${e instanceof Error ? e.message : String(e)}`;
 }
 
 export async function runImport(

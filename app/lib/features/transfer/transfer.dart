@@ -40,9 +40,11 @@ String? checkImportSize(int size) {
   return null;
 }
 
-String _errorText(String? code) => switch (code) {
+/// User-facing text for a job or start error [code].
+String jobErrorText(String? code) => switch (code) {
       'invalid_archive' => 'That file isn’t a zip the server can read.',
       'import_too_large' => 'That zip is too large to import.',
+      'job_running' => 'An export or import is already in progress in this vault. Try again in a few minutes.',
       null || '' => 'The job failed.',
       final c => 'The job failed ($c).',
     };
@@ -140,7 +142,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
     } on UnauthorizedException {
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
-      if (mounted) setState(() => _error = e is ApiException ? _errorText(e.code) : 'Something went wrong: $e');
+      if (mounted) setState(() => _error = e is ApiException ? jobErrorText(e.code) : 'Something went wrong: $e');
     }
   }
 
@@ -165,7 +167,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
       body = switch (job.status) {
         JobStatus.queued => const _Working('Waiting to start…'),
         JobStatus.running => _Working(job.kind == 'import' ? 'Importing…' : 'Preparing the zip…'),
-        JobStatus.failed => Text(_errorText(job.error)),
+        JobStatus.failed => Text(jobErrorText(job.error)),
         JobStatus.done => job.kind == 'import' ? Text(_stats(job.stats)) : const Text('Your zip is ready. It downloads in your browser; the link works for a day.'),
       };
     }

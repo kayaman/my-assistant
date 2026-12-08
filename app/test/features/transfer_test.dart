@@ -114,4 +114,8 @@ void main() {
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
   });
+
+  test('a job already running gets a plain explanation', () {
+    expect(jobErrorText('job_running'), 'An export or import is already in progress in this vault. Try again in a few minutes.');
+  });
 }
