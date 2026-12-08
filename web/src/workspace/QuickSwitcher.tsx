@@ -1,5 +1,8 @@
 import type { NoteMeta, SearchHit } from '@notes/core';
 import { useId, useMemo, useState } from 'react';
+import { templatesIn } from '../daily';
+import { fuzzyFilter } from '../fuzzy';
+import { withRecentFirst } from '../recent';
 import { mergeResults, type PaletteMode } from '../search/fullText';
 import { Snippet } from '../search/Snippet';
 import { useFullTextSearch } from '../search/useFullTextSearch';
@@ -13,15 +16,60 @@ type Props = {
   mode?: PaletteMode;
   /** The vault was written to moments ago, so full-text hits may not reflect it yet. */
   mayLag?: boolean;
+  /** M9: recently opened note ids, listed first while the query is empty. */
+  recent?: readonly string[];
+  /** M9: `>` lists the notes in this folder as templates. */
+  templatesFolder?: string;
   onOpen: (id: string) => void;
   onCreate: (title: string) => void;
+  /** M9: "New note from template…" picked; the caller asks for a name. */
+  onTemplate?: (template: NoteMeta) => void;
   onClose: () => void;
 };
 
 type Option =
   | { kind: 'note'; note: NoteMeta }
   | { kind: 'create'; title: string }
-  | { kind: 'hit'; hit: SearchHit };
+  | { kind: 'hit'; hit: SearchHit }
+  | { kind: 'template'; note: NoteMeta };
+
+/** A query starting with '>' is a command: "New note from template…". */
+export const isCommandQuery = (q: string) => q.trimStart().startsWith('>');
+
+/** What the palette lists for a query; pure, so the ordering rules are testable. */
+export function paletteOptions(o: {
+  mode: PaletteMode;
+  query: string;
+  notes: readonly NoteMeta[];
+  hits: readonly SearchHit[];
+  recent: readonly string[];
+  templatesFolder: string;
+  canCreate: boolean;
+}): { titleOptions: Option[]; hitOptions: Option[] } {
+  if (o.mode === 'title' && isCommandQuery(o.query)) {
+    if (!o.canCreate) return { titleOptions: [], hitOptions: [] };
+    const rest = o.query.trimStart().slice(1).trim();
+    const templates = fuzzyFilter(rest, templatesIn(o.notes, o.templatesFolder));
+    return {
+      titleOptions: templates.map((note) => ({ kind: 'template', note })),
+      hitOptions: [],
+    };
+  }
+  const q = o.query.trim();
+  const merged = mergeResults(o.mode, o.query, o.notes, o.hits);
+  // An empty query lists every note by path; the recently opened ones go first.
+  const titles =
+    o.mode === 'title' && !q
+      ? withRecentFirst(fuzzyFilter('', o.notes), o.recent).slice(0, merged.titles.length)
+      : merged.titles;
+  const titleOptions: Option[] = titles.map((note) => ({ kind: 'note', note }));
+  const exact = o.notes.some((n) => n.title.toLowerCase() === q.toLowerCase());
+  if (o.mode === 'title' && q && !exact && o.canCreate) {
+    titleOptions.push({ kind: 'create', title: q });
+  }
+  const hitOptions: Option[] = merged.hits.map((hit) => ({ kind: 'hit', hit }));
+  return { titleOptions, hitOptions };
+}
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iP(hone|ad)/.test(navigator.platform);
 
@@ -37,26 +85,34 @@ export function QuickSwitcher({
   canCreate,
   mode = 'title',
   mayLag,
+  recent = [],
+  templatesFolder = 'Templates',
   onOpen,
   onCreate,
+  onTemplate,
   onClose,
 }: Props) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const listId = useId();
   const sectionId = useId();
-  const server = useFullTextSearch(vaultId, query);
-  const q = query.trim();
+  const command = mode === 'title' && isCommandQuery(query);
+  const server = useFullTextSearch(vaultId, command ? '' : query);
+  const q = command ? '' : query.trim();
 
-  const { titleOptions, hitOptions } = useMemo(() => {
-    const merged = mergeResults(mode, query, notes, server.hits);
-    const titleOptions: Option[] = merged.titles.map((note) => ({ kind: 'note', note }));
-    const exact = notes.some((n) => n.title.toLowerCase() === q.toLowerCase());
-    if (mode === 'title' && q && !exact && canCreate)
-      titleOptions.push({ kind: 'create', title: q });
-    const hitOptions: Option[] = merged.hits.map((hit) => ({ kind: 'hit', hit }));
-    return { titleOptions, hitOptions };
-  }, [mode, query, q, notes, server.hits, canCreate]);
+  const { titleOptions, hitOptions } = useMemo(
+    () =>
+      paletteOptions({
+        mode,
+        query,
+        notes,
+        hits: server.hits,
+        recent,
+        templatesFolder,
+        canCreate: canCreate && !!onTemplate,
+      }),
+    [mode, query, notes, server.hits, recent, templatesFolder, canCreate, onTemplate],
+  );
   const options = useMemo(() => [...titleOptions, ...hitOptions], [titleOptions, hitOptions]);
   const current = Math.min(active, Math.max(0, options.length - 1));
 
@@ -65,13 +121,22 @@ export function QuickSwitcher({
     onClose();
     if (o.kind === 'note') onOpen(o.note.id);
     else if (o.kind === 'hit') onOpen(o.hit.note.id);
+    else if (o.kind === 'template') onTemplate?.(o.note);
     else onCreate(o.title);
   };
   const optId = (i: number) => `${listId}-${i}`;
 
   const renderOption = (o: Option, i: number) => (
     <div
-      key={o.kind === 'note' ? o.note.id : o.kind === 'hit' ? `hit-${o.hit.note.id}` : 'create'}
+      key={
+        o.kind === 'note'
+          ? o.note.id
+          : o.kind === 'hit'
+            ? `hit-${o.hit.note.id}`
+            : o.kind === 'template'
+              ? `tpl-${o.note.id}`
+              : 'create'
+      }
       id={optId(i)}
       role="option"
       tabIndex={-1}
@@ -90,6 +155,8 @@ export function QuickSwitcher({
           <span>{o.note.title}</span>
           {folderOf(o.note.path) && <small>{folderOf(o.note.path)}</small>}
         </>
+      ) : o.kind === 'template' ? (
+        <span className="palette-create">New note from template “{o.note.title}”</span>
       ) : o.kind === 'hit' ? (
         <>
           <span className="palette-hit-head">
@@ -153,8 +220,15 @@ export function QuickSwitcher({
       />
       <div className="palette-list" id={listId} role="listbox" aria-label="Matching notes">
         {titleOptions.map((o, i) => renderOption(o, i))}
-        {!fulltext && !q && titleOptions.length === 0 && (
+        {!fulltext && !command && !q && titleOptions.length === 0 && (
           <p className="palette-empty">No notes yet.</p>
+        )}
+        {command && titleOptions.length === 0 && (
+          <p className="palette-empty">
+            {canCreate && onTemplate
+              ? `No templates match. Templates are the notes in “${templatesFolder || 'the vault root'}”.`
+              : 'Templates need edit access to this vault.'}
+          </p>
         )}
         {fulltext && !q && <p className="palette-empty">Type to search the text of every note.</p>}
         {q && (
@@ -188,6 +262,12 @@ export function QuickSwitcher({
           <>
             {' '}
             · <kbd>{isMac ? '⌘⇧F' : 'Ctrl Shift F'}</kbd> searches note text only
+            {canCreate && onTemplate && (
+              <>
+                {' '}
+                · <kbd>&gt;</kbd> new note from a template
+              </>
+            )}
           </>
         )}
       </p>

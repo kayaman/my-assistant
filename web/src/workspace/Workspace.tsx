@@ -4,11 +4,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, PathTakenError } from '../api';
 import type { AutosaveStatus } from '../autosave';
+import { bodyFromTemplate, planDaily } from '../daily';
 import type { LinkContext } from '../editor/livePreview';
 import { FilesSection } from '../files/FilesSection';
 import { useAttachments } from '../files/useAttachments';
 import { newNotePathFor, resolveWikilink } from '../links';
 import { outline } from '../outline';
+import { liveNotes, loadRecent, pushRecent, togglePin } from '../recent';
 import type { PaletteMode } from '../search/fullText';
 import { nextVaultAfterLeaving } from '../sharing/model';
 import { ShareDialog } from '../sharing/ShareDialog';
@@ -36,7 +38,8 @@ type Dialog =
   | { kind: 'switcher'; mode?: PaletteMode }
   | { kind: 'share' }
   | { kind: 'deleteAccount' }
-  | { kind: 'settings' };
+  | { kind: 'settings' }
+  | { kind: 'fromTemplate'; template: NoteMeta };
 
 const NARROW = '(max-width: 860px)';
 const isNarrow = () => matchMedia(NARROW).matches;
@@ -59,6 +62,14 @@ function usePanes() {
   return [panes, set] as const;
 }
 
+function local(): Storage | undefined {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
 const errText = (e: unknown) =>
   e instanceof ApiError ? `The server said “${e.code}” (${e.status}).` : String(e);
 
@@ -71,10 +82,13 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const vaultId = vault?.id;
   const canEdit = !!vault && roleAtLeast(vault.role, 'editor');
 
-  // No vault in the URL (or an unknown one): open the first.
+  const view = route.view;
+  // No vault in the URL (or an unknown one): open the first. The share target picks its own.
   useEffect(() => {
-    if (!vault && me.vaults[0]) navigate({ vaultId: me.vaults[0].id }, { replace: true });
-  }, [vault, me.vaults, navigate]);
+    if (!vault && me.vaults[0] && view !== 'share') {
+      navigate({ vaultId: me.vaults[0].id }, { replace: true });
+    }
+  }, [vault, me.vaults, navigate, view]);
 
   const treeQ = useQuery({
     queryKey: ['tree', vaultId],
@@ -89,6 +103,23 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const notes = treeQ.data?.notes ?? [];
   const noteId = route.noteId;
   const currentMeta = notes.find((n) => n.id === noteId);
+
+  // M9 recent notes (this device): the last 15 opened, newest first.
+  const [recentIds, setRecentIds] = useState<{ vaultId?: string; ids: string[] }>({ ids: [] });
+  useEffect(() => {
+    if (!vaultId) return;
+    setRecentIds({
+      vaultId,
+      ids: noteId ? pushRecent(local(), vaultId, noteId) : loadRecent(local(), vaultId),
+    });
+  }, [vaultId, noteId]);
+  const recentNotes = useMemo(
+    () => liveNotes(recentIds.vaultId === vaultId ? recentIds.ids : [], notes),
+    [recentIds, vaultId, notes],
+  );
+  // M9 pins (server, per user per vault).
+  const pins = vault?.pins ?? [];
+  const pinnedNotes = useMemo(() => liveNotes(vault?.pins ?? [], notes), [vault?.pins, notes]);
 
   const backlinksQ = useQuery({
     queryKey: ['backlinks', vaultId, noteId],
@@ -170,6 +201,60 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     return () => clearTimeout(t);
   }, [toast]);
 
+  const setPinsCache = (id: string, next: string[]) =>
+    qc.setQueryData<Me>(['me'], (m) =>
+      m ? { ...m, vaults: m.vaults.map((x) => (x.id === id ? { ...x, pins: next } : x)) } : m,
+    );
+  /** Optimistic: the sidebar updates at once and rolls back if the server refuses. */
+  const togglePinned = async (id: string) => {
+    if (!vaultId) return;
+    const before = pins;
+    const next = togglePin(before, id);
+    setPinsCache(vaultId, next);
+    try {
+      const res = await api.setPins(vaultId, next);
+      setPinsCache(vaultId, res.noteIds);
+    } catch (e) {
+      setPinsCache(vaultId, before);
+      setToast(
+        e instanceof ApiError && e.code === 'too_many_pins'
+          ? 'You can pin up to 50 notes. Unpin one first.'
+          : `Couldn’t update your pins. ${errText(e)}`,
+      );
+    }
+  };
+
+  /** Today's daily note: open it, or create it from the vault's template. */
+  const openDaily = async () => {
+    if (!vault || !vaultId) return;
+    try {
+      const fresh = await qc.fetchQuery({
+        queryKey: ['tree', vaultId],
+        queryFn: () => api.tree(vaultId),
+        staleTime: 0,
+      });
+      const now = new Date();
+      const plan = planDaily(vault.settings, fresh.notes, now);
+      if (plan.kind === 'open') {
+        openNote(plan.noteId);
+        return;
+      }
+      if (!canEdit) {
+        setToast('There’s no daily note for today, and this vault is read-only for you.');
+        return;
+      }
+      const tpl = plan.templatePath
+        ? fresh.notes.find((n) => n.path.toLowerCase() === plan.templatePath?.toLowerCase())
+        : undefined;
+      const template = tpl ? (await api.getNote(vaultId, tpl.id)).body : undefined;
+      await createNoteAt(plan.path, bodyFromTemplate(template, plan.path, now));
+    } catch (e) {
+      alertError(e);
+    }
+  };
+  const dailyRef = useRef(openDaily);
+  dailyRef.current = openDaily;
+
   // M5 attachments: file list, editor embeds + paste/drop upload, Attach file.
   const files = useAttachments({ vaultId, canEdit, notify: setToast });
 
@@ -210,6 +295,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         // M6: Ctrl/⌘-Shift-F opens the palette in full-text mode.
         e.preventDefault();
         setDialog({ kind: 'switcher', mode: 'fulltext' });
+      } else if (mod && e.altKey && e.code === 'KeyD') {
+        // M9: Ctrl/⌘-Alt-D opens today's daily note (code, not key: Alt changes the key on Mac).
+        e.preventDefault();
+        void dailyRef.current();
       } else if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setDialog((d) => (d?.kind === 'switcher' ? null : { kind: 'switcher' }));
@@ -242,6 +331,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           ? [{ label: 'Move or rename…', onSelect: () => setDialog({ kind: 'move' }) }]
           : []),
         ...(canEdit ? [{ label: 'Attach file…', onSelect: files.attach }] : []),
+        {
+          label: pins.includes(noteId) ? 'Unpin' : 'Pin to sidebar',
+          onSelect: () => void togglePinned(noteId),
+        },
         { label: 'Version history', onSelect: () => setDialog({ kind: 'history' }) },
         ...(canEdit
           ? [
@@ -320,6 +413,15 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           onOpenNote={openNote}
           onTag={setTagFilter}
           onClose={() => setPanes({ ...panes, left: false })}
+          pinned={pinnedNotes}
+          recent={recentNotes}
+          view={view}
+          onDaily={() => void openDaily()}
+          onView={(v) => {
+            if (!vaultId) return;
+            navigate({ vaultId, view: v });
+            if (isNarrow()) setPanes({ left: false, right: false });
+          }}
         >
           <FilesSection
             files={files.files}
@@ -417,10 +519,29 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           mode={dialog.mode}
           mayLag={Date.now() - lastWriteAt.current < 30_000}
           notes={notes}
+          recent={recentIds.vaultId === vaultId ? recentIds.ids : []}
           canCreate={canEdit}
           onOpen={openNote}
           onCreate={(q) => void createNoteAt(newNotePathFor(q)).catch(alertError)}
+          templatesFolder={vault?.settings.templatesFolder}
+          onTemplate={(template) => setDialog({ kind: 'fromTemplate', template })}
           onClose={close}
+        />
+      )}
+      {dialog?.kind === 'fromTemplate' && vaultId && (
+        <PromptDialog
+          title={`New note from “${dialog.template.title}”`}
+          label="Note name"
+          hint="Use “/” to put it in a folder, like Meetings/Kickoff."
+          submitLabel="Create note"
+          onClose={close}
+          onSubmit={async (raw) => {
+            const p = newNotePathFor(raw.replace(/^\/+|\/+$/g, ''));
+            const tpl = await api.getNote(vaultId, dialog.template.id);
+            await createNoteAt(p, bodyFromTemplate(tpl.body, p, new Date()));
+            close();
+            return undefined;
+          }}
         />
       )}
       {dialog?.kind === 'newVault' && (

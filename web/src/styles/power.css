@@ -96,3 +96,56 @@
   font-size: 0.85rem;
   color: var(--ok);
 }
+
+/* ---------- Sidebar: views, pinned and recent ---------- */
+.sidebar-nav {
+  list-style: none;
+  margin: 0;
+  padding: 0 0.5rem 0.25rem;
+}
+.nav-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 1.85rem;
+  padding: 0 0.45rem;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--ink-2);
+  text-align: left;
+  cursor: pointer;
+}
+.nav-row:hover {
+  background: var(--panel-2);
+  color: var(--ink);
+}
+.nav-row[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 550;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.nav-row .icon {
+  color: var(--muted);
+}
+.note-section {
+  margin-bottom: 0.75rem;
+}
+.note-section h2 {
+  margin: 0 0 0.15rem;
+  font-size: inherit;
+}
+.note-section .tree-row.note {
+  gap: 0.5rem;
+}
+.tree-folder {
+  margin-left: auto;
+  overflow: hidden;
+  max-width: 45%;
+  color: var(--muted);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

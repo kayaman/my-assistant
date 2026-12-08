@@ -1,5 +1,6 @@
-import type { Tree, VaultSummary } from '@notes/core';
+import type { NoteMeta, Tree, VaultSummary } from '@notes/core';
 import { type ReactNode, useMemo, useState } from 'react';
+import type { View } from '../route';
 import { SharedBadge } from '../sharing/SharedBadge';
 import { buildTree, type TreeNode } from '../tree';
 import { Icon } from '../ui/Icon';
@@ -26,6 +27,16 @@ type Props = {
   onOpenNote: (id: string) => void;
   onTag: (tag: string | undefined) => void;
   onClose: () => void;
+  /** M9: pinned notes (server, per user) and recently opened ones (this device). */
+  pinned?: NoteMeta[];
+  recent?: NoteMeta[];
+  /** The open vault-wide view, if any. */
+  view?: View;
+  onDaily?: () => void;
+  onView?: (view: 'tasks' | 'trash') => void;
+  /** Vault menu: export (anyone), import (editors). */
+  onExport?: () => void;
+  onImport?: () => void;
   /** Extra sections at the bottom of the scroll area (e.g. Attachments). */
   children?: ReactNode;
 };
@@ -80,7 +91,12 @@ export function Sidebar(props: Props) {
     ...(vault?.role === 'owner'
       ? [{ label: `Rename “${vault.name}”…`, onSelect: props.onRenameVault }]
       : []),
+    ...(vault && (props.onExport || props.onImport) ? [{ separator: true as const }] : []),
+    ...(vault && props.onExport ? [{ label: 'Export as .zip…', onSelect: props.onExport }] : []),
+    ...(vault && props.onImport ? [{ label: 'Import a .zip…', onSelect: props.onImport }] : []),
   ];
+  const [pinsOpen, setPinsOpen] = useState(true);
+  const [recentOpen, setRecentOpen] = useState(true);
 
   return (
     <nav className="sidebar" aria-label="Vault">
@@ -128,7 +144,65 @@ export function Sidebar(props: Props) {
         </div>
       )}
 
+      {vault && (
+        <ul className="sidebar-nav" aria-label="Views">
+          {props.onDaily && (
+            <li>
+              <button type="button" className="nav-row" onClick={props.onDaily}>
+                <Icon name="calendar" /> Today’s note
+              </button>
+            </li>
+          )}
+          {props.onView && (
+            <>
+              <li>
+                <button
+                  type="button"
+                  className="nav-row"
+                  aria-current={props.view === 'tasks' ? 'page' : undefined}
+                  onClick={() => props.onView?.('tasks')}
+                >
+                  <Icon name="check" /> Tasks
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  className="nav-row"
+                  aria-current={props.view === 'trash' ? 'page' : undefined}
+                  onClick={() => props.onView?.('trash')}
+                >
+                  <Icon name="trash" /> Trash
+                </button>
+              </li>
+            </>
+          )}
+        </ul>
+      )}
+
       <div className="sidebar-scroll">
+        {!tagFilter && props.pinned && props.pinned.length > 0 && (
+          <NoteSection
+            id="pins-h"
+            title="Pinned"
+            notes={props.pinned}
+            open={pinsOpen}
+            onToggle={() => setPinsOpen((o) => !o)}
+            currentNoteId={props.currentNoteId}
+            onOpenNote={props.onOpenNote}
+          />
+        )}
+        {!tagFilter && props.recent && props.recent.length > 0 && (
+          <NoteSection
+            id="recent-h"
+            title="Recent"
+            notes={props.recent}
+            open={recentOpen}
+            onToggle={() => setRecentOpen((o) => !o)}
+            currentNoteId={props.currentNoteId}
+            onOpenNote={props.onOpenNote}
+          />
+        )}
         {tagFilter && (
           <div className="filter-chip" role="status">
             <span>
@@ -209,6 +283,60 @@ export function Sidebar(props: Props) {
         {props.children}
       </div>
     </nav>
+  );
+}
+
+function NoteSection({
+  id,
+  title,
+  notes,
+  open,
+  onToggle,
+  currentNoteId,
+  onOpenNote,
+}: {
+  id: string;
+  title: string;
+  notes: NoteMeta[];
+  open: boolean;
+  onToggle: () => void;
+  currentNoteId: string | undefined;
+  onOpenNote: (id: string) => void;
+}) {
+  return (
+    <section className="note-section" aria-labelledby={id}>
+      <h2 id={id}>
+        <button type="button" className="section-toggle" aria-expanded={open} onClick={onToggle}>
+          <Icon name="chevron" size={12} /> {title}
+        </button>
+      </h2>
+      {open && (
+        <ul className="tree">
+          {notes.map((n) => {
+            const current = n.id === currentNoteId;
+            const folder = n.path.includes('/') ? n.path.slice(0, n.path.lastIndexOf('/')) : '';
+            return (
+              <li key={n.id} className="tree-row-li">
+                <a
+                  href={`#${n.id}`}
+                  className={current ? 'tree-row note current' : 'tree-row note'}
+                  style={{ '--depth': 0 } as React.CSSProperties}
+                  aria-current={current ? 'page' : undefined}
+                  title={n.path.replace(/\.md$/, '')}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onOpenNote(n.id);
+                  }}
+                >
+                  <span className="tree-label">{n.title}</span>
+                  {folder && <small className="tree-folder">{folder}</small>}
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }
 

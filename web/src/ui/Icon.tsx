@@ -18,6 +18,11 @@ const paths = {
   link: 'M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 013.5 3.5l-1 1M9 11.5l-1 1A2.5 2.5 0 014.5 9l1-1',
   list: 'M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01',
   copy: 'M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3',
+  calendar: 'M2.5 3.5h11v10h-11zM2.5 6.5h11M5.5 2v3M10.5 2v3',
+  check: 'M2.5 3h11v10h-11zM5 8l2 2 4-4',
+  pin: 'M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5',
+  globe: 'M8 14A6 6 0 108 2a6 6 0 000 12zM2 8h12M8 2c-2 2-2 10 0 12M8 2c2 2 2 10 0 12',
+  share: 'M8 2v8M5 4.5L8 2l3 2.5M3.5 8v5.5h9V8',
 } as const;
 
 export type IconName = keyof typeof paths;
