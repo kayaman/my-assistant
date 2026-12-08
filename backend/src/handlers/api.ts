@@ -17,7 +17,16 @@ import type {
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { requireRole } from '../auth';
 import { isDeleted } from '../db/guards';
-import { claims, empty, HttpError, ifMatch, json, optionalIfMatch, readJson } from '../http';
+import {
+  claims,
+  empty,
+  HttpError,
+  ifMatch,
+  json,
+  jsonWithEtag,
+  optionalIfMatch,
+  readJson,
+} from '../http';
 import { createFolder, deleteFolder, getTree } from '../repo/folders';
 import { changeRole, inviteMember, listMembers, removeMember } from '../repo/members';
 import {
@@ -76,7 +85,8 @@ export const routes: Record<string, Route> = {
   'GET /api/vaults/{vaultId}/tree': async (c) => {
     await requireRole(vault(c), c.sub, 'viewer');
     const res: Tree = await getTree(vault(c));
-    return json(200, res);
+    // M10: clients poll this; a matching If-None-Match gets 304.
+    return jsonWithEtag(c.event, res);
   },
 
   'POST /api/vaults/{vaultId}/folders': async (c) => {
