@@ -4,16 +4,75 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ForbiddenError } from '../src/api';
 import type { Draft } from '../src/drafts';
 import { type LocalStore, openLocalStore } from '../src/offline/store';
-import { type NoteEvent, SyncEngine, type SyncStatus } from '../src/offline/sync';
+import {
+  type ChannelLike,
+  type LockManagerLike,
+  type NoteEvent,
+  SyncEngine,
+  type SyncStatus,
+} from '../src/offline/sync';
 import { FakeServer } from './syncFake';
 
 type Timer = { fn: () => void; ms: number };
 
-function setup(opts: { online?: boolean } = {}) {
-  const server = new FakeServer('v');
+/** In-memory Web Locks: exclusive, granted in request order. */
+function fakeLocks(): LockManagerLike {
+  const tails = new Map<string, Promise<unknown>>();
+  return {
+    request<T>(name: string, cb: () => Promise<T>): Promise<T> {
+      const run = (tails.get(name) ?? Promise.resolve()).then(() => cb());
+      tails.set(
+        name,
+        run.catch(() => {}),
+      );
+      return run;
+    },
+  };
+}
+
+/** In-memory BroadcastChannel: a message reaches every other member, never the sender. */
+function channelHub() {
+  const members = new Set<ChannelLike>();
+  return (): ChannelLike => {
+    const c: ChannelLike = {
+      onmessage: null,
+      postMessage(data) {
+        for (const o of members) {
+          if (o !== c) queueMicrotask(() => o.onmessage?.({ data: structuredClone(data) }));
+        }
+      },
+      close() {
+        members.delete(c);
+      },
+    };
+    members.add(c);
+    return c;
+  };
+}
+
+/** Lets queued messages and the IndexedDB work they start finish. */
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+type Tabs = {
+  server: FakeServer;
+  drafts: Map<string, Draft>;
+  locks: LockManagerLike;
+  channel: () => ChannelLike;
+};
+function tabs(): Tabs {
+  return {
+    server: new FakeServer('v'),
+    drafts: new Map(),
+    locks: fakeLocks(),
+    channel: channelHub(),
+  };
+}
+
+function setup(opts: { online?: boolean; shared?: Tabs } = {}) {
+  const server = opts.shared?.server ?? new FakeServer('v');
   const store = openLocalStore('u1');
   stores.push(store);
-  const drafts = new Map<string, Draft>();
+  const drafts = opts.shared?.drafts ?? new Map<string, Draft>();
   const timers: Timer[] = [];
   const net = { online: opts.online ?? true };
   const clock = { now: 1_000_000 };
@@ -40,6 +99,9 @@ function setup(opts: { online?: boolean } = {}) {
     },
     newTempId: () => `tmp-${++temp}`,
     now: () => clock.now,
+    userId: 'u1',
+    locks: opts.shared?.locks ?? null,
+    channel: opts.shared?.channel() ?? null,
   });
   engine.setVaults(['v'], 'v');
   const events: NoteEvent[] = [];
@@ -613,5 +675,75 @@ describe('sync engine: writes the server refuses for good', () => {
     expect(await t.engine.discardFailed('v', f?.seq ?? -1)).toBeUndefined();
     expect(await t.store.getNote('v', 'tmp-1')).toBeUndefined();
     expect((await t.engine.readTree('v'))?.notes ?? []).toEqual([]);
+  });
+});
+
+describe('sync engine: several tabs share one outbox', () => {
+  it('replays it in one tab at a time: no duplicate creates', async () => {
+    const shared = tabs();
+    const a = setup({ shared });
+    const b = setup({ shared });
+    await a.engine.sync();
+    a.net.online = false;
+    b.net.online = false;
+    await a.engine.create('v', 'Idea.md', 'offline idea');
+    a.net.online = true;
+    b.net.online = true;
+    await Promise.all([a.engine.sync(), b.engine.sync()]);
+    expect([...shared.server.notes.values()].map((n) => n.path)).toEqual(['Idea.md']);
+    expect(shared.server.ops().filter((o) => o === 'create')).toHaveLength(1);
+    expect(await a.store.outbox()).toEqual([]);
+    a.engine.dispose();
+    b.engine.dispose();
+  });
+
+  it('tells the other tabs what a run did (acks, new ids, trees)', async () => {
+    const shared = tabs();
+    const a = setup({ shared });
+    const b = setup({ shared });
+    const n = shared.server.add('A.md', 'alpha');
+    await a.engine.sync();
+    b.net.online = false;
+    await b.engine.save('v', n.id, 1, 'from b');
+    await b.engine.create('v', 'B.md', 'new in b');
+    b.net.online = true;
+    const trees: string[] = [];
+    b.engine.onTree((v) => trees.push(v));
+    await a.engine.sync(); // tab A replays what tab B queued
+    await settle();
+    expect(b.events).toContainEqual(
+      expect.objectContaining({ kind: 'saved', noteId: n.id, body: 'from b' }),
+    );
+    const created = b.events.find((e) => e.kind === 'created');
+    expect(created).toMatchObject({ tempId: 'tmp-1' });
+    expect(b.engine.resolve('v', 'tmp-1')).not.toBe('tmp-1');
+    expect(trees).toContain('v');
+    expect(b.engine.status).toMatchObject({ pending: 0 });
+    a.engine.dispose();
+    b.engine.dispose();
+  });
+
+  it('only the leader tab polls; another takes over when it is hidden', async () => {
+    const shared = tabs();
+    const a = setup({ shared });
+    const b = setup({ shared });
+    const docA = visibleDoc();
+    const docB = visibleDoc();
+    a.engine.start({ win: new EventTarget(), doc: docA });
+    await settle();
+    b.engine.start({ win: new EventTarget(), doc: docB });
+    await settle();
+    await a.engine.idle();
+    await b.engine.idle();
+    expect(a.timers.length).toBe(1);
+    expect(b.timers).toEqual([]);
+    docA.visibilityState = 'hidden';
+    docA.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    await b.engine.idle();
+    expect(a.timers).toEqual([]);
+    expect(b.timers.length).toBe(1);
+    a.engine.dispose();
+    b.engine.dispose();
   });
 });

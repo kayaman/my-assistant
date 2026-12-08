@@ -14,6 +14,10 @@
  * - Online means navigator.onLine AND the last request reached the server. It polls every
  *   30 s while the document is visible, at once on focus/online/visible, with backoff after
  *   failures.
+ * - Tabs: every run (replay + pulls) holds the Web Lock `notes-sync:<userId>`, so two tabs
+ *   never replay the shared outbox at once. Only the leader tab (holder of
+ *   `notes-leader:<userId>`, requested while visible) polls on a timer. What a run does
+ *   (note events, tree changes, the sync time) goes to the other tabs on a BroadcastChannel.
  */
 import { MAX_BATCH_NOTES, type Note, type NoteMeta, type Tree } from '@notes/core';
 import { type Api, ApiError, NotFoundError, PathTakenError, type WriteResult } from '../api';
@@ -72,6 +76,25 @@ export type DraftPort = {
 
 export type Timers = { set: (fn: () => void, ms: number) => unknown; clear: (h: unknown) => void };
 
+/** The part of navigator.locks the engine uses. */
+export type LockManagerLike = {
+  request<T>(name: string, cb: () => Promise<T>): Promise<T>;
+};
+
+/** The part of BroadcastChannel the engine uses. */
+export type ChannelLike = {
+  postMessage(data: unknown): void;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  close(): void;
+};
+
+/** What one tab tells the others. */
+type TabMessage =
+  | { t: 'note'; e: NoteEvent }
+  | { t: 'tree'; vaultId: string }
+  | { t: 'synced'; at: number }
+  | { t: 'outbox' };
+
 export type SyncDeps = {
   api: SyncApi;
   store: LocalStore;
@@ -84,6 +107,10 @@ export type SyncDeps = {
   newTempId?: () => string;
   /** Defaults to Date.now. */
   now?: () => number;
+  /** Defaults to navigator.locks; null runs without locks (one tab assumed). */
+  locks?: LockManagerLike | null;
+  /** Defaults to a BroadcastChannel per user (when userId is set); null: no other tabs. */
+  channel?: ChannelLike | null;
 };
 
 export type SyncEnv = {
@@ -147,12 +174,30 @@ export class SyncEngine {
   private readonly drafts: DraftPort;
   private readonly timers: Timers;
   private readonly intervalMs: number;
+  private readonly locks: LockManagerLike | null;
+  private readonly channel: ChannelLike | null;
+  /** This tab polls for every tab (holds the leader lock, or there are no locks). */
+  private leader = false;
+  private leaderWanted = false;
+  private leaderRequested = false;
+  private releaseLeader: (() => void) | undefined;
   status: SyncStatus;
 
   constructor(private readonly deps: SyncDeps) {
     this.drafts = deps.drafts ?? defaultDrafts;
     this.timers = deps.timers ?? defaultTimers;
     this.intervalMs = deps.intervalMs ?? 30_000;
+    this.locks =
+      deps.locks !== undefined
+        ? deps.locks
+        : ((globalThis.navigator as { locks?: LockManagerLike } | undefined)?.locks ?? null);
+    this.channel =
+      deps.channel !== undefined
+        ? deps.channel
+        : deps.userId && typeof BroadcastChannel === 'function'
+          ? (new BroadcastChannel(`notes-sync:${deps.userId}`) as unknown as ChannelLike)
+          : null;
+    if (this.channel) this.channel.onmessage = (ev) => void this.onTabMessage(ev.data);
     this.status = { online: this.navOnline(), syncing: false, pending: 0 };
     void this.countPending();
   }
@@ -190,8 +235,13 @@ export class SyncEngine {
     const now = () => void this.sync();
     const offline = () => this.setStatus({ online: false });
     const visibility = () => {
-      if (env.doc.visibilityState === 'visible') now();
-      else this.clearTimer();
+      if (env.doc.visibilityState === 'visible') {
+        this.lead();
+        now();
+      } else {
+        this.resign();
+        this.clearTimer();
+      }
     };
     env.win.addEventListener('focus', now);
     env.win.addEventListener('online', now);
@@ -203,6 +253,7 @@ export class SyncEngine {
       env.win.removeEventListener('offline', offline);
       env.doc.removeEventListener('visibilitychange', visibility);
     };
+    if (env.doc.visibilityState === 'visible') this.lead();
     now();
     return () => this.stop();
   }
@@ -211,12 +262,17 @@ export class SyncEngine {
     this.unlisten?.();
     this.unlisten = undefined;
     this.env = undefined;
+    this.resign();
     this.clearTimer();
   }
 
   dispose(): void {
     this.stop();
     this.disposed = true;
+    if (this.channel) {
+      this.channel.onmessage = null;
+      this.channel.close();
+    }
     this.statusListeners.clear();
     this.noteListeners.clear();
     this.treeListeners.clear();
@@ -246,6 +302,12 @@ export class SyncEngine {
     return this.running;
   }
 
+  /** Runs `fn` holding this user's sync lock: one tab at a time replays and pulls. */
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    if (!this.locks) return fn();
+    return this.locks.request(`notes-sync:${this.deps.userId ?? ''}`, fn);
+  }
+
   private async runOnce(): Promise<void> {
     if (!this.navOnline()) {
       this.setStatus({ online: false });
@@ -254,21 +316,26 @@ export class SyncEngine {
     }
     this.setStatus({ syncing: true });
     try {
-      await this.replay();
-      const order = this.active
-        ? [this.active, ...this.vaults.filter((v) => v !== this.active)]
-        : this.vaults;
-      for (const v of order) {
-        if (this.disposed) return;
-        try {
-          await this.pullVault(v);
-        } catch (e) {
-          if (transient(e)) throw e; // a vault we lost access to doesn't stop the others
+      await this.exclusive(async () => {
+        await this.replay();
+        const order = this.active
+          ? [this.active, ...this.vaults.filter((v) => v !== this.active)]
+          : this.vaults;
+        for (const v of order) {
+          if (this.disposed) return;
+          try {
+            await this.pullVault(v);
+          } catch (e) {
+            if (transient(e)) throw e; // a vault we lost access to doesn't stop the others
+          }
         }
-      }
+      });
+      if (this.disposed) return;
       this.failures = 0;
       this.reachable = true;
-      this.setStatus({ online: this.navOnline(), lastSyncedAt: Date.now(), error: undefined });
+      const at = Date.now();
+      this.setStatus({ online: this.navOnline(), lastSyncedAt: at, error: undefined });
+      this.post({ t: 'synced', at });
       this.schedule(this.intervalMs);
     } catch (e) {
       this.failures++;
@@ -282,9 +349,45 @@ export class SyncEngine {
     }
   }
 
+  /** Ask to be the polling tab while this one is visible (granted when no other tab is). */
+  private lead(): void {
+    if (this.disposed) return;
+    this.leaderWanted = true;
+    if (!this.locks) {
+      this.leader = true;
+      return;
+    }
+    if (this.leaderRequested) return;
+    this.leaderRequested = true;
+    void this.locks
+      .request(`notes-leader:${this.deps.userId ?? ''}`, () => {
+        if (!this.leaderWanted || this.disposed) return Promise.resolve();
+        this.leader = true;
+        // Took over from another tab: poll from here on.
+        if (!this.running) this.schedule(this.intervalMs);
+        return new Promise<void>((resolve) => {
+          this.releaseLeader = resolve;
+        });
+      })
+      .finally(() => {
+        this.leaderRequested = false;
+        this.leader = false;
+        // Hidden and shown again while the request was waiting: ask again.
+        if (this.leaderWanted && !this.disposed) this.lead();
+      });
+  }
+
+  private resign(): void {
+    this.leaderWanted = false;
+    this.leader = false;
+    this.releaseLeader?.();
+    this.releaseLeader = undefined;
+  }
+
   private schedule(ms: number): void {
     this.clearTimer();
     if (!this.env || this.disposed || this.env.doc.visibilityState !== 'visible') return;
+    if (!this.leader) return; // the leader tab polls for everyone
     this.timer = this.timers.set(() => void this.sync(), ms);
   }
 
@@ -731,23 +834,53 @@ export class SyncEngine {
     return new Set(items.map((i) => (i.entry.kind === 'save' ? i.entry.noteId : i.entry.tempId)));
   }
 
-  private async countPending(): Promise<void> {
+  /** Re-counts the outbox; a change is announced to the other tabs unless they caused it. */
+  private async countPending(announce = true): Promise<void> {
     if (this.disposed) return;
     const all = await this.deps.store.outbox();
     const failed = all.filter((i) => i.failed).length;
     const pending = all.length - failed;
     if (pending !== this.status.pending || failed !== (this.status.failed ?? 0)) {
       this.setStatus({ pending, failed });
+      if (announce) this.post({ t: 'outbox' });
     }
   }
 
-  private async emitTree(vaultId: string): Promise<void> {
+  // ---------------------------------------------------------------- other tabs
+
+  private post(m: TabMessage): void {
+    try {
+      this.channel?.postMessage(m);
+    } catch {
+      // a closed channel: nobody to tell
+    }
+  }
+
+  /** Another tab changed the shared local copy: re-read it here and tell this tab's UI. */
+  private async onTabMessage(data: unknown): Promise<void> {
+    if (this.disposed || !data || typeof data !== 'object') return;
+    const m = data as TabMessage;
+    if (m.t === 'note') {
+      if (m.e.kind === 'created') this.remapped.set(`${m.e.vaultId}/${m.e.tempId}`, m.e.note.id);
+      this.emitNote(m.e, false);
+    } else if (m.t === 'tree') {
+      await this.emitTree(m.vaultId, false);
+    } else if (m.t === 'synced') {
+      this.reachable = true;
+      this.setStatus({ online: this.online, lastSyncedAt: m.at });
+    }
+    await this.countPending(false);
+  }
+
+  private async emitTree(vaultId: string, broadcast = true): Promise<void> {
+    if (broadcast) this.post({ t: 'tree', vaultId });
     if (this.treeListeners.size === 0) return;
     const tree = await this.readTree(vaultId);
     if (tree) for (const fn of [...this.treeListeners]) fn(vaultId, tree);
   }
 
-  private emitNote(e: NoteEvent): void {
+  private emitNote(e: NoteEvent, broadcast = true): void {
+    if (broadcast) this.post({ t: 'note', e });
     for (const fn of [...this.noteListeners]) fn(e);
   }
 
