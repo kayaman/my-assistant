@@ -138,12 +138,14 @@ void main() {
       verify(() => auth.refresh()).called(1);
     });
 
-    test('401 twice -> UnauthorizedException, refresh only once', () async {
+    test('401 twice -> UnauthorizedException, refresh only once, signs out', () async {
       when(() => auth.refresh()).thenAnswer((_) async => true);
+      when(() => auth.signOut()).thenAnswer((_) async {});
       final a = api((r) async => http.Response('', 401));
       await expectLater(a.tree('v1'), throwsA(isA<UnauthorizedException>()));
       expect(requests, hasLength(2));
       verify(() => auth.refresh()).called(1);
+      verify(() => auth.signOut()).called(1);
     });
 
     test('401 and refresh fails -> UnauthorizedException without retry', () async {

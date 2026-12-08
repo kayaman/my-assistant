@@ -45,7 +45,12 @@ class HttpNotesApi implements NotesApi {
     if (res.statusCode == 401) {
       if (!await auth.refresh()) throw UnauthorizedException();
       res = await attempt();
-      if (res.statusCode == 401) throw UnauthorizedException();
+      if (res.statusCode == 401) {
+        // A freshly refreshed token is still refused: the session is unusable. Signing out
+        // sends the AuthGate back to the sign-in screen.
+        await auth.signOut();
+        throw UnauthorizedException();
+      }
     }
     return res;
   }
