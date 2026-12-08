@@ -34,14 +34,24 @@ export const batchRetry = {
   sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
 };
 
-/** BatchGet in chunks of 100, retrying unprocessed keys. Order of results is not preserved. */
-export async function batchGet(keyList: Key[]): Promise<Item[]> {
+/**
+ * BatchGet in chunks of 100, retrying unprocessed keys. Order of results is not preserved.
+ * `consistent` asks for strongly consistent reads (like GetItem with ConsistentRead).
+ */
+export async function batchGet(
+  keyList: Key[],
+  opts: { consistent?: boolean } = {},
+): Promise<Item[]> {
   const out: Item[] = [];
   for (const part of chunk(keyList, 100)) {
     let pending: Key[] = part;
     for (let attempt = 0; pending.length && attempt < MAX_RETRIES; attempt++) {
       const res = await ddb.send(
-        new BatchGetCommand({ RequestItems: { [TABLE]: { Keys: pending } } }),
+        new BatchGetCommand({
+          RequestItems: {
+            [TABLE]: { Keys: pending, ...(opts.consistent ? { ConsistentRead: true } : {}) },
+          },
+        }),
       );
       out.push(...(res.Responses?.[TABLE] ?? []));
       pending = (res.UnprocessedKeys?.[TABLE]?.Keys ?? []) as Key[];

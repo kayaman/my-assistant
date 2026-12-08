@@ -6,6 +6,7 @@ import type {
   MembersRes,
   Note,
   NoteMeta,
+  NotesBatchRes,
   PinsRes,
   PublishRes,
   TagsRes,
@@ -35,6 +36,8 @@ import {
   getNoteItem,
   getVersion,
   listHistory,
+  notesBatch,
+  parseBatchIds,
   parseVersion,
   readNote,
   restoreNote,
@@ -106,6 +109,14 @@ export const routes: Record<string, Route> = {
     const req = readJson(c.event);
     const res: Note = await createNote(vault(c), c.sub, { path: req.path, body: req.body });
     return json(201, res);
+  },
+
+  // M10: bulk download for offline sync (repo/notes.ts notesBatch).
+  'POST /api/vaults/{vaultId}/notes-batch': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const ids = parseBatchIds(readJson(c.event).ids);
+    const res: NotesBatchRes = await notesBatch(vault(c), ids);
+    return json(200, res);
   },
 
   'GET /api/vaults/{vaultId}/notes/{noteId}': async (c) => {
