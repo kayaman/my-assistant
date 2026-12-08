@@ -91,6 +91,14 @@ const cancelled = (codes: string[]) =>
     CancellationReasons: codes.map((Code) => ({ Code })),
   });
 
+const vaultGuard = {
+  ConditionCheck: {
+    TableName: 'T',
+    Key: { PK: 'VAULT#v1', SK: 'META' },
+    ConditionExpression: 'attribute_exists(PK) AND attribute_not_exists(deleting)',
+  },
+};
+
 const txItems = (i = 0) => ddb.commandCalls(TransactWriteCommand)[i]!.args[0].input.TransactItems!;
 
 /** Existing Folder items (display paths) returned by BatchGet, keyed like the table. */
@@ -218,7 +226,9 @@ describe('POST notes', () => {
         `LINK#${id}#baz`,
       ]),
     );
-    expect(items).toHaveLength(8);
+    expect(items).toHaveLength(9);
+    // The vault must not be in the middle of being deleted.
+    expect(items).toContainEqual(vaultGuard);
     const lock = items.find((i) => i.Put?.Item?.SK === 'PATH#a/b/my note.md')!.Put!;
     expect(lock.ConditionExpression).toBe('attribute_not_exists(PK)');
     const note = items.find((i) => i.Put?.Item?.SK === `NOTE#${id}`)!.Put!.Item!;
@@ -405,7 +415,8 @@ describe('PUT note', () => {
       .map((i) => i.Put!.Item!.SK);
     expect(deletes).toEqual(['TAG#old#n1']);
     expect(puts.sort()).toEqual(['LINK#n1#qux', 'TAG#new#n1']);
-    expect(items).toHaveLength(5);
+    expect(items).toHaveLength(6);
+    expect(items).toContainEqual(vaultGuard);
   });
 
   it('428 without If-Match', async () => {
@@ -483,7 +494,7 @@ describe('PUT note', () => {
     const res = await put({ 'if-match': '"3"' }, { body: 'x #old [[bar]]', path: 'Top.md' });
     expect(res.status).toBe(200);
     expect(res.json).toMatchObject({ path: 'Top.md', title: 'Top', version: 4 });
-    expect(txItems()).toHaveLength(4); // note, ver, lock delete, lock put; no tag/link diff
+    expect(txItems()).toHaveLength(5); // note, ver, lock delete, lock put, vault guard; no diff
   });
 
   it('TransactionConflict then success: 200, same transaction retried, S3 written once', async () => {
@@ -578,7 +589,8 @@ describe('PUT note', () => {
     expect(res.status).toBe(200);
     expect(txItems().length).toBeLessThanOrEqual(100);
     const upd = txItems()[0]!.Update!.ExpressionAttributeValues!;
-    expect((upd[':tags'] as string[]).length + (upd[':links'] as string[]).length).toBe(98);
+    // 100 - note update - version item - vault guard.
+    expect((upd[':tags'] as string[]).length + (upd[':links'] as string[]).length).toBe(97);
   });
 });
 
@@ -840,7 +852,8 @@ describe('folders', () => {
     const res = await call('POST /api/vaults/{vaultId}/folders', { body: { path: 'A/B' } });
     expect(res.status).toBe(201);
     expect(res.json).toEqual({ path: 'A/B' });
-    expect(txItems().map((i) => i.Update!.Key!.SK)).toEqual(['FOLDER#a', 'FOLDER#a/b']);
+    expect(txItems().map((i) => i.Update?.Key?.SK)).toEqual(['FOLDER#a', 'FOLDER#a/b', undefined]);
+    expect(txItems()[2]).toEqual(vaultGuard);
   });
 
   it('create under a differently-cased existing folder adopts its casing', async () => {
@@ -852,9 +865,10 @@ describe('folders', () => {
     });
     expect(res.status).toBe(201);
     expect(res.json).toEqual({ path: 'Projects/Sub' });
-    expect(txItems().map((i) => i.Update!.ExpressionAttributeValues![':path'])).toEqual([
+    expect(txItems().map((i) => i.Update?.ExpressionAttributeValues?.[':path'])).toEqual([
       'Projects',
       'Projects/Sub',
+      undefined,
     ]);
   });
 

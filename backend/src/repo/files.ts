@@ -15,6 +15,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { type CreateFileRes, type FileMeta, type FileUrlRes, MAX_FILE_BYTES } from '@notes/core';
 import { queryAll } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
+import { vaultLive } from '../db/guards';
 import { fileObjectKey, keys } from '../db/keys';
 import { BUCKET, s3 } from '../db/s3';
 import { canceledAt, isTxConflict, transact } from '../db/tx';
@@ -196,8 +197,11 @@ export async function createFile(
           ConditionExpression: 'attribute_not_exists(PK)',
         },
       },
+      // No new file (and so no presigned upload) in a vault that is being purged.
+      vaultLive(v),
     ]);
   } catch (err) {
+    if (canceledAt(err, 2)) throw new HttpError(403, 'forbidden');
     if (canceledAt(err, 0)) throw new HttpError(409, 'path_taken');
     if (isTxConflict(err)) throw new HttpError(503, 'busy');
     throw err;

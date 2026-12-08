@@ -130,7 +130,11 @@ describe('POST files (create)', () => {
     expect(ttl).toBeLessThanOrEqual(600);
 
     const items = ddb.commandCalls(TransactWriteCommand)[0]!.args[0].input.TransactItems!;
-    expect(items).toHaveLength(2);
+    expect(items).toHaveLength(3);
+    expect(items[2]!.ConditionCheck).toMatchObject({
+      Key: { PK: 'VAULT#v1', SK: 'META' },
+      ConditionExpression: 'attribute_exists(PK) AND attribute_not_exists(deleting)',
+    });
     expect(items[0]!.Put).toMatchObject({
       Item: { PK: 'VAULT#v1', SK: 'FILENAME#diagram.png', fileId: file.id },
       ConditionExpression: 'attribute_not_exists(PK)',

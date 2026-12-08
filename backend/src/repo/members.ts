@@ -76,7 +76,8 @@ async function getItem(key: { PK: string; SK: string }): Promise<Item | undefine
 
 async function vaultMeta(v: string): Promise<{ name: string; ownerId: string }> {
   const meta = await getItem(keys.vault(v));
-  if (!meta) throw new HttpError(404, 'not_found');
+  // A vault being deleted takes no new members or invites.
+  if (!meta || meta.deleting !== undefined) throw new HttpError(404, 'not_found');
   return { name: String(meta.name), ownerId: String(meta.ownerId) };
 }
 
