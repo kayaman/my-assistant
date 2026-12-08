@@ -52,6 +52,19 @@ export async function fromResponse(res: Response): Promise<APIGatewayProxyResult
   return { statusCode: res.status, headers, ...(body ? { body } : {}) };
 }
 
+/** A JSON array body (JSON-RPC batch). Unparseable bodies are left to the transport. */
+function isBatch(event: APIGatewayProxyEventV2): boolean {
+  if (!event.body) return false;
+  const text = event.isBase64Encoded
+    ? Buffer.from(event.body, 'base64').toString('utf8')
+    : event.body;
+  try {
+    return Array.isArray(JSON.parse(text));
+  } catch {
+    return false;
+  }
+}
+
 async function mcp(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
   const auth = await authenticate(headerOf(event, 'authorization'));
   if (!auth.ok) {
@@ -60,6 +73,14 @@ async function mcp(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResult
       { error: auth.error },
       auth.challenge ? { 'www-authenticate': auth.challenge } : {},
     );
+  }
+  if (isBatch(event)) {
+    // The 2025-06-18+ protocol has no batches; one stateless request each keeps limits simple.
+    return json(400, {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Batch requests are not supported' },
+    });
   }
   const server = createMcpServer(auth.sub);
   const transport = new WebStandardStreamableHTTPServerTransport({

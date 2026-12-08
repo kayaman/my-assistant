@@ -151,6 +151,39 @@ describe('MCP over Streamable HTTP (stateless, JSON responses)', () => {
     expect(result.instructions).toMatch(/vault/i);
   });
 
+  for (const base64 of [false, true]) {
+    it(`a JSON-RPC batch is refused with 400 -32600${base64 ? ' (base64 body)' : ''}`, async () => {
+      const res = await http('POST', '/mcp', {
+        headers: {
+          authorization: `Bearer ${token()}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-protocol-version': '2025-11-25',
+        },
+        body: JSON.stringify([
+          { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+          { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+        ]),
+        base64,
+      });
+      expect(res.status).toBe(400);
+      expect(res.headers['content-type']).toMatch(/^application\/json/);
+      expect(JSON.parse(res.body)).toEqual({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Batch requests are not supported' },
+      });
+    });
+  }
+
+  it('a batch without a token is still a 401', async () => {
+    const res = await http('POST', '/mcp', {
+      headers: { 'content-type': 'application/json' },
+      body: '[]',
+    });
+    expect(res.status).toBe(401);
+  });
+
   it('a base64-encoded body (API Gateway binary payloads) is decoded', async () => {
     const res = await rpc('tools/list', {}, { base64: true });
     expect(res.status).toBe(200);
