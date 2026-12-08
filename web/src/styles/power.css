@@ -378,3 +378,33 @@ a.btn {
   padding: 0.5rem;
   font-size: 0.9rem;
 }
+
+/* ---------- Share target (/share) ---------- */
+.share-target form {
+  display: grid;
+  gap: 0.9rem;
+  margin-top: 1.25rem;
+}
+.share-target .field-hint {
+  margin-top: -0.5rem;
+}
+.share-target code {
+  font-family: var(--font-mono);
+  color: var(--ink);
+}
+.share-preview {
+  margin: 0;
+  max-height: 16rem;
+  overflow: auto;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.share-preview pre {
+  margin: 0;
+  font-family: var(--font-text);
+  font-size: 1rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

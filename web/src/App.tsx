@@ -8,6 +8,7 @@ import { signIn, signOut, signOutLocally, userManager } from './auth';
 import { Gate } from './Gate';
 import { PublicPage } from './public/PublicPage';
 import { publicTokenOf } from './route';
+import { rememberShareReturn, takeShareReturn } from './share';
 import { Workspace } from './workspace/Workspace';
 
 type State =
@@ -42,11 +43,15 @@ async function load(mock: boolean): Promise<State> {
   const um = userManager();
   if (location.pathname === '/callback') {
     await um.signinRedirectCallback();
-    history.replaceState(null, '', '/');
+    // M9: a share that arrived while signed out continues after sign-in.
+    history.replaceState(null, '', takeShareReturn(session()) ?? '/');
     clearDeletedNotice(session());
   }
   const user: User | null = await um.getUser();
-  if (!user || user.expired) return { kind: wasDeleted(session()) ? 'deleted' : 'signedOut' };
+  if (!user || user.expired) {
+    rememberShareReturn(session(), location.pathname, location.search);
+    return { kind: wasDeleted(session()) ? 'deleted' : 'signedOut' };
+  }
   return me();
 }
 

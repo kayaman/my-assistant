@@ -12,6 +12,7 @@ import { newNotePathFor, resolveWikilink } from '../links';
 import { outline } from '../outline';
 import { liveNotes, loadRecent, pushRecent, togglePin } from '../recent';
 import type { PaletteMode } from '../search/fullText';
+import { browserShareDeps, LAST_VAULT_KEY, parseShareParams, shareNote } from '../share';
 import { membersKey, nextVaultAfterLeaving } from '../sharing/model';
 import { ShareDialog } from '../sharing/ShareDialog';
 import { loadTheme, setTheme, type ThemePrefs } from '../theme';
@@ -24,6 +25,7 @@ import { PublishDialog, publicUrl } from './PublishDialog';
 import { QuickSwitcher } from './QuickSwitcher';
 import { RightPanel } from './RightPanel';
 import { SettingsDialog } from './SettingsDialog';
+import { INBOX, ShareTargetForm } from './ShareTarget';
 import { Sidebar } from './Sidebar';
 import { TasksView } from './TasksView';
 import { ExportDialog, ImportDialog } from './TransferDialog';
@@ -183,22 +185,51 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     [qc, vaultId],
   );
 
-  async function createNoteAt(path: string, body = '', focusTitle = false) {
-    if (!vaultId) return;
+  /** Creates `path`, or `name 2.md`, `name 3.md`, … when it is taken. */
+  async function createUnique(inVault: string, path: string, body: string): Promise<Note> {
     let p = path;
     for (let i = 2; ; i++) {
       try {
-        const note = await api.createNote(vaultId, { path: p, body });
-        onMeta(note);
-        if (focusTitle) setFocusTitleFor(note.id);
-        openNote(note.id);
-        return;
+        return await api.createNote(inVault, { path: p, body });
       } catch (e) {
         if (!(e instanceof PathTakenError) || i > 50) throw e;
         p = path.replace(/\.md$/, ` ${i}.md`);
       }
     }
   }
+
+  async function createNoteAt(path: string, body = '', focusTitle = false) {
+    if (!vaultId) return;
+    const note = await createUnique(vaultId, path, body);
+    onMeta(note);
+    if (focusTitle) setFocusTitleFor(note.id);
+    openNote(note.id);
+  }
+
+  // M9 share target: remember the vault last used, the default for /share.
+  useEffect(() => {
+    if (!vaultId) return;
+    try {
+      localStorage.setItem(LAST_VAULT_KEY, vaultId);
+    } catch {
+      // only a default
+    }
+  }, [vaultId]);
+  const [shared] = useState(() => parseShareParams(location.search));
+
+  /** Share out: the public link if published, else the Markdown; clipboard as a fallback. */
+  const shareCurrent = async () => {
+    if (!vaultId || !noteId) return;
+    const body = ctl.current?.current()?.text ?? (await api.getNote(vaultId, noteId)).body;
+    const token = currentMeta?.publicToken;
+    const outcome = await shareNote(
+      { title, body, url: token ? publicUrl(location.origin, token) : undefined },
+      browserShareDeps(),
+    );
+    if (outcome === 'copied-link') setToast('Link copied.');
+    else if (outcome === 'copied-text') setToast('Copied the note as Markdown.');
+    else if (outcome === 'failed') setToast('Sharing isn’t available in this browser.');
+  };
 
   const newNote = (folder: string) =>
     void createNoteAt(folder ? `${folder}/Untitled.md` : 'Untitled.md', '', true).catch((e) =>
@@ -464,6 +495,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           label: pins.includes(noteId) ? 'Unpin' : 'Pin to sidebar',
           onSelect: () => void togglePinned(noteId),
         },
+        { label: 'Share…', onSelect: () => void shareCurrent().catch(alertError) },
         { label: 'Version history', onSelect: () => setDialog({ kind: 'history' }) },
         ...(canEdit
           ? [
@@ -567,7 +599,30 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       )}
 
       <main id="main" className="center" tabIndex={-1}>
-        {me.vaults.length === 0 ? (
+        {view === 'share' ? (
+          <ShareTargetForm
+            vaults={me.vaults}
+            lastVaultId={(() => {
+              try {
+                return localStorage.getItem(LAST_VAULT_KEY) ?? undefined;
+              } catch {
+                return undefined;
+              }
+            })()}
+            shared={shared}
+            onCancel={() => navigate({}, { replace: true })}
+            onSave={async (target, noteTitle, body) => {
+              try {
+                const note = await createUnique(target, `${INBOX}/${noteTitle}.md`, body);
+                void qc.invalidateQueries({ queryKey: ['tree', target] });
+                navigate({ vaultId: target, noteId: note.id }, { replace: true });
+                return undefined;
+              } catch (e) {
+                return `Couldn’t save. ${errText(e)}`;
+              }
+            }}
+          />
+        ) : me.vaults.length === 0 ? (
           <EmptyState
             title="Create your first vault"
             text="A vault holds your notes and folders. You can share it with others later."
