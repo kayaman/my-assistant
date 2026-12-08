@@ -5,13 +5,17 @@
  *   -------  -----------------  --------------------------  ---------------------------------
  *   User     USER#sub           PROFILE                     EMAIL#email / USER (verified only)
  *   Tomb     USER#sub           DELETED                     -
- *            { id, email, username, deletedAt, expiresAt (epoch s, the table's TTL attribute) }.
+ *            { id, email, username, status: pending|done, requestedAt, cognitoDeletedAt?,
+ *              doneAt?, expiresAt? (epoch s, the table's TTL attribute; set only with 'done') }.
  *            Replaces PROFILE in one transaction when the account is deleted; the two never
- *            coexist. While it exists every route answers 401 'account_deleted'.
+ *            coexist. While it exists every route answers 401 'account_deleted'. A pending
+ *            tombstone never expires: the async worker (repo/account.ts) sets 'done' and the
+ *            TTL only once the Cognito user is gone.
  *   Vault    VAULT#v            META                        -
- *            { id, name, ownerId, createdAt, deleting? }. `deleting` (ISO time) is set when the
- *            owner deletes their account; the vault's partition and S3 prefix are then purged
- *            asynchronously (handlers/purge.ts), META last.
+ *            { id, name, ownerId, createdAt, deleting?, deletingAt? }. `deleting` (ISO time) and
+ *            `deletingAt` (epoch ms) are set when the owner deletes their account; the vault's
+ *            partition and S3 prefix are then purged asynchronously (handlers/purge.ts), META
+ *            last and no sooner than UPLOAD_TTL + 5 min after deletingAt.
  *   Member   VAULT#v            MEMBER#sub                  USER#sub / VAULT#v
  *            { vaultId, vaultName (denormalized), role, userId }
  *   Invite   INVITE#email       VAULT#v                     -

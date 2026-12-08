@@ -8,7 +8,7 @@ import {
 } from '@aws-sdk/client-cognito-identity-provider';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { isDeleted } from '../db/guards';
-import { claims, HttpError, json, readJson } from '../http';
+import { accessTokenClaims, claims, HttpError, json, readJson } from '../http';
 import { deleteAccount } from '../repo/account';
 import { bootstrapUser, getProfile, refreshMe } from '../repo/users';
 
@@ -45,7 +45,7 @@ export async function handler(
 ): Promise<APIGatewayProxyResultV2> {
   try {
     if (event.routeKey === 'DELETE /api/me') {
-      const { sub, username } = claims(event);
+      const { sub, username } = accessTokenClaims(event);
       return json(200, await deleteAccount(sub, username, readJson(event)));
     }
     return await getMe(event);

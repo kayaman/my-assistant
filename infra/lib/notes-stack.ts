@@ -13,6 +13,7 @@ import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations
 import * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as cf from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as ddb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
@@ -166,7 +167,7 @@ export class NotesStack extends Stack {
       runtime: lambda.Runtime.NODEJS_22_X,
       architecture: lambda.Architecture.ARM_64,
       memorySize: 256,
-      // DELETE /api/me walks every membership of the account; HTTP API caps at 30 s.
+      // DELETE /api/me marks every owned vault before handing off; HTTP API caps at 30 s.
       timeout: Duration.seconds(29),
       projectRoot: here('../..'),
       depsLockFilePath: here('../../pnpm-lock.yaml'),
@@ -184,17 +185,29 @@ export class NotesStack extends Stack {
         resources: [pool.userPoolArn],
       }),
     );
-    // DELETE /api/me: sign the user out everywhere (refresh tokens), then delete them.
-    meFn.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ['cognito-idp:AdminUserGlobalSignOut', 'cognito-idp:AdminDeleteUser'],
-        resources: [pool.userPoolArn],
-      }),
-    );
 
-    // ---- account deletion: async purge of each deleted vault ----
+    // ---- account deletion: the async worker (PurgeFn) and the purge of each deleted vault ----
     const purgeFailures = new sqs.Queue(this, 'PurgeFailures', {
       retentionPeriod: Duration.days(14),
+      enforceSSL: true,
+    });
+    // Anything here is an account or vault whose deletion stopped: re-drive it by hand.
+    new cloudwatch.Alarm(this, 'PurgeFailuresAlarm', {
+      alarmDescription: 'Account deletion / vault purge events failed (queue PurgeFailures)',
+      metric: purgeFailures.metricApproximateNumberOfMessagesVisible({
+        period: Duration.minutes(5),
+        statistic: 'Maximum',
+      }),
+      threshold: 0,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    });
+    // Delayed passes (a Lambda cannot delay its own invocation): per-message DelaySeconds.
+    const purgeQueue = new sqs.Queue(this, 'PurgeQueue', {
+      visibilityTimeout: Duration.minutes(16), // > PurgeFn's 15 min timeout
+      retentionPeriod: Duration.days(4),
+      deadLetterQueue: { queue: purgeFailures, maxReceiveCount: 3 },
       enforceSSL: true,
     });
     const purgeFn = new NodejsFunction(this, 'PurgeFn', {
@@ -210,6 +223,8 @@ export class NotesStack extends Stack {
       environment: {
         TABLE_NAME: table.tableName,
         DATA_BUCKET: dataBucket.bucketName,
+        USER_POOL_ID: pool.userPoolId,
+        PURGE_QUEUE_URL: purgeQueue.queueUrl,
         NODE_OPTIONS: '--enable-source-maps',
       },
       retryAttempts: 2,
@@ -217,6 +232,15 @@ export class NotesStack extends Stack {
       onFailure: new SqsDestination(purgeFailures),
     });
     table.grantReadWriteData(purgeFn);
+    purgeFn.addEventSource(new SqsEventSource(purgeQueue, { batchSize: 1 }));
+    purgeQueue.grantSendMessages(purgeFn);
+    // The worker signs the deleted user out everywhere (refresh tokens), then deletes them.
+    purgeFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['cognito-idp:AdminUserGlobalSignOut', 'cognito-idp:AdminDeleteUser'],
+        resources: [pool.userPoolArn],
+      }),
+    );
     purgeFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['s3:ListBucketVersions'],
