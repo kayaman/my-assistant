@@ -8,7 +8,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const um = vi.hoisted(() => ({
-  user: null as null | { expired: boolean; access_token: string },
+  user: null as null | { expired: boolean; access_token: string; profile?: { sub: string } },
   signinRedirect: vi.fn(async () => {}),
   removeUser: vi.fn(async () => {}),
 }));
@@ -62,27 +62,74 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function seedLocal() {
-  const s = openLocalStore('u1');
+const me2: Me = { user: { id: 'u2', email: 'b@b.c', name: 'B' }, vaults: [] };
+
+async function seedLocal(userId = 'u1', account = 'sub-1', who = me) {
+  const s = openLocalStore(userId);
   await s.putTree('v', { folders: [], notes: [] });
+  await s.putNotes('v', [
+    {
+      id: 'n',
+      path: 'n.md',
+      title: 'n',
+      tags: [],
+      version: 1,
+      updatedAt: '',
+      updatedBy: userId,
+      body: 'x',
+    },
+  ]);
+  await s.markWritten('v', ['n'], 1);
   await s.queueSave('v', 'n', 1, 'offline text');
   s.close();
-  await saveCachedMe('sub-1', me);
+  await saveCachedMe(account, who);
 }
-async function localIsEmpty() {
-  const s = openLocalStore('u1');
-  const empty = (await s.getTree('v')) === undefined && (await s.outbox()).length === 0;
+async function localIsEmpty(userId = 'u1', account = 'sub-1') {
+  const s = openLocalStore(userId);
+  const empty =
+    (await s.getTree('v')) === undefined &&
+    (await s.getNote('v', 'n')) === undefined &&
+    (await s.recentWrites('v', 0)).size === 0 &&
+    (await s.outbox()).length === 0;
   s.close();
-  return empty && (await loadCachedMe('sub-1')) === undefined;
+  return empty && (await loadCachedMe(account)) === undefined;
 }
 
 describe('wiping the local copy', () => {
   it('sign-out wipes it before redirecting to the hosted logout', async () => {
     await seedLocal();
-    await auth.signOut();
+    um.user = { expired: false, access_token: 't', profile: { sub: 'sub-1' } };
+    await auth.signOut({ userId: 'u1' });
     expect(await localIsEmpty()).toBe(true);
     expect(um.removeUser).toHaveBeenCalled();
     expect(assign).toHaveBeenCalledWith(expect.stringContaining('https://auth.example/logout'));
+  });
+
+  it('sign-out wipes only the signed-out user’s copy, not other accounts on the device', async () => {
+    await seedLocal('u1', 'sub-1', me);
+    await seedLocal('u2', 'sub-2', me2);
+    um.user = { expired: false, access_token: 't', profile: { sub: 'sub-1' } };
+    await auth.signOut({ userId: 'u1' });
+    expect(await localIsEmpty('u1', 'sub-1')).toBe(true);
+    const other = openLocalStore('u2');
+    expect(await other.getTree('v')).toBeDefined();
+    expect(await other.getNote('v', 'n')).toBeDefined();
+    expect(await other.outbox()).toHaveLength(1);
+    other.close();
+    expect(await loadCachedMe('sub-2')).toEqual(me2);
+  });
+
+  it('without the user id, sign-out finds it from the account’s cached /api/me', async () => {
+    await seedLocal('u1', 'sub-1', me);
+    await seedLocal('u2', 'sub-2', me2);
+    um.user = { expired: false, access_token: 't', profile: { sub: 'sub-1' } };
+    await auth.signOut();
+    expect(await localIsEmpty('u1', 'sub-1')).toBe(true);
+    expect(await loadCachedMe('sub-2')).toEqual(me2);
+  });
+
+  it('a wipe that hangs is cut off, so signing out still finishes', async () => {
+    await expect(wipeOffline(() => new Promise<void>(() => {}), 20)).resolves.toBeUndefined();
   });
 
   it('ending a deleted account’s session wipes it', async () => {

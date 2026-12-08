@@ -1,7 +1,7 @@
 import { UserManager, type UserManagerSettings, WebStorageStateStore } from 'oidc-client-ts';
 import { clearDeletedOnDevice, deletedOnDevice } from './accountEvents';
 import { browserOffline } from './offline/net';
-import { wipeOffline } from './offline/session';
+import { wipeUserOffline } from './offline/session';
 
 export type AuthEnv = { poolId: string; clientId: string; authDomain: string };
 
@@ -88,9 +88,14 @@ export async function signOutLocally(): Promise<void> {
   resetRedirect(globalThis.sessionStorage);
 }
 
-export async function signOut(): Promise<void> {
-  // M10: this device's copy of the notes and its unsent changes go with the session.
-  await wipeOffline();
+export async function signOut(who: { userId?: string } = {}): Promise<void> {
+  // M10: this user's copy of the notes and unsent changes go with the session (other
+  // accounts on this device keep theirs). The account is the OIDC subject.
+  const account = await userManager()
+    .getUser()
+    .then((u) => u?.profile.sub)
+    .catch(() => undefined);
+  await wipeUserOffline({ userId: who.userId, account });
   await signOutLocally();
   globalThis.location.assign(logoutUrl(globalThis.location.origin, authEnv));
 }

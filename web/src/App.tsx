@@ -8,7 +8,7 @@ import { AccountDeletedError, ApiError, api } from './api';
 import { signIn, signOut, signOutLocally, userManager } from './auth';
 import { Gate } from './Gate';
 import { browserOffline, isNetworkError } from './offline/net';
-import { loadMe, wipeOffline } from './offline/session';
+import { loadMe, wipeUserOffline } from './offline/session';
 import { PublicPage } from './public/PublicPage';
 import { publicTokenOf } from './route';
 import { rememberShareReturn, takeShareReturn } from './share';
@@ -118,7 +118,11 @@ function SignedInApp({ mock }: { mock: boolean }) {
       <Workspace
         me={state.me}
         onSignOut={() =>
-          mock ? void wipeOffline().then(() => location.assign('/')) : void signOut()
+          mock
+            ? void wipeUserOffline({ userId: state.me.user.id, account: 'mock' }).then(() =>
+                location.assign('/'),
+              )
+            : void signOut({ userId: state.me.user.id })
         }
       />
     );

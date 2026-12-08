@@ -1,8 +1,8 @@
 /**
  * M10 local copy of the user's vaults in IndexedDB: trees (with their ETag), note bodies and
  * the outbox of offline writes. Every record is keyed by the signed-in user's id, so one
- * user's notes never show up for another on a shared device. Sign-out and account deletion
- * delete the whole database (`wipeLocalData`), like the localStorage drafts.
+ * user's notes never show up for another on a shared device. Sign-out deletes that user's
+ * records (`wipeUser`); account deletion deletes the whole database (`wipeLocalData`).
  */
 import type { Me, Note, Tree } from '@notes/core';
 import { type DBSchema, deleteDB, type IDBPDatabase, openDB } from 'idb';
@@ -297,7 +297,36 @@ export async function saveCachedMe(account: string, me: Me): Promise<void> {
   }
 }
 
-/** Deletes every user's local copy and outbox on this device (sign-out, account deletion). */
+/**
+ * Deletes one user's local copy, outbox and write marks, and the account's cached /api/me
+ * (sign-out). Other accounts signed in on this device keep theirs. Without `userId` it is
+ * read from the account's cached /api/me.
+ */
+export async function wipeUser(userId: string | undefined, account?: string): Promise<void> {
+  if (typeof indexedDB === 'undefined') return; // nothing was ever stored
+  const d = await connect();
+  try {
+    const tx = d.transaction(['me', 'trees', 'notes', 'outbox', 'writes'], 'readwrite');
+    const me = tx.objectStore('me');
+    const uid = userId ?? (account ? (await me.get(account))?.me.user.id : undefined);
+    if (account) await me.delete(account);
+    if (uid) {
+      // Keys start with the user id; [uid, []] sorts after every [uid, '<string>'…].
+      const mine = IDBKeyRange.bound([uid], [uid, []]);
+      await tx.objectStore('trees').delete(mine);
+      await tx.objectStore('notes').delete(mine);
+      await tx.objectStore('writes').delete(mine);
+      const outbox = tx.objectStore('outbox');
+      for (const seq of await outbox.index('byUser').getAllKeys(uid)) await outbox.delete(seq);
+    }
+    await tx.done;
+  } finally {
+    d.close();
+    open.delete(d);
+  }
+}
+
+/** Deletes every user's local copy and outbox on this device (account deletion). */
 export async function wipeLocalData(): Promise<void> {
   if (typeof indexedDB === 'undefined') return; // nothing was ever stored
   for (const d of open) d.close();
