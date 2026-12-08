@@ -34,6 +34,7 @@ class SyncStatus {
     this.syncing = false,
     this.pending = 0,
     this.conflicts = 0,
+    this.failed = 0,
     this.lastSynced,
     this.error,
   });
@@ -49,10 +50,23 @@ class SyncStatus {
 
   /// Of [pending], the conflicts waiting for the user (not replayed until resolved).
   final int conflicts;
+
+  /// Of [pending], the entries the server refused for good (never replayed; the user
+  /// copies or discards them).
+  final int failed;
   final DateTime? lastSynced;
 
   /// The last non-network failure (server error, a refused replay), if any.
   final Object? error;
+}
+
+/// A save of a note whose earlier offline text the server refused for good: nothing joins
+/// that text; the user copies or discards it first ([VaultSync.discardFailed]).
+class NoteSyncFailed implements Exception {
+  const NoteSyncFailed(this.failure);
+  final SyncFailure failure;
+  @override
+  String toString() => 'NoteSyncFailed(${failure.status} ${failure.code})';
 }
 
 sealed class SyncEvent {
@@ -154,7 +168,8 @@ class VaultSync {
         online: _online,
         syncing: _syncing,
         pending: _outbox.length,
-        conflicts: _outbox.where((e) => e is SaveEntry && e.conflict != null).length,
+        conflicts: _outbox.where((e) => e is SaveEntry && e.conflict != null && e.failure == null).length,
+        failed: _outbox.where((e) => e.failure != null).length,
         lastSynced: _lastSynced,
         error: _error,
       );
@@ -257,6 +272,30 @@ class VaultSync {
   /// The note has text that hasn't reached the server.
   bool hasPending(String noteId) => _outbox.any((e) => e.noteId == resolveId(noteId));
 
+  /// Text the server refused for good: why, the text, and whether it was a new note.
+  ({SyncFailure failure, String body, bool isCreate})? failureFor(String noteId) {
+    final id = resolveId(noteId);
+    final e = _outbox.where((e) => e.noteId == id && e.failure != null).firstOrNull;
+    if (e == null) return null;
+    return switch (e) {
+      SaveEntry(:final body) => (failure: e.failure!, body: body, isCreate: false),
+      CreateEntry(:final body) => (failure: e.failure!, body: body, isCreate: true),
+    };
+  }
+
+  /// Drop text the server refused for good (the user copied it or gave up on it); the
+  /// note is the server's copy again (a refused new note is gone).
+  Future<void> discardFailed(String noteId) async {
+    final id = resolveId(noteId);
+    await _update((list) {
+      final before = list.length;
+      list.removeWhere((e) => e.noteId == id && e.failure != null);
+      return list.length == before ? null : list;
+    });
+    final t = tree;
+    if (t != null) _emitTree(t);
+  }
+
   /* ── writes ── */
 
   /// Save [body] over [version]. Online: a PUT (Saved or Conflict). Without a network, or
@@ -268,9 +307,12 @@ class VaultSync {
     final made = _created[noteId];
     if (made != null && version == 0) version = _local?.have[id] ?? made.version;
 
-    // Text already waiting for this note: this joins it.
+    // Text already waiting for this note: this joins it (never text the server refused).
     WriteResult? joined;
+    SyncFailure? refused;
     await _update((list) {
+      refused = list.where((e) => e.noteId == id && e.failure != null).firstOrNull?.failure;
+      if (refused != null) return null;
       final ci = list.indexWhere((e) => e is CreateEntry && e.tempId == id);
       if (ci >= 0) {
         final c = list[ci] as CreateEntry;
@@ -290,6 +332,8 @@ class VaultSync {
       }
       return list;
     });
+    final r = refused;
+    if (r != null) throw NoteSyncFailed(r);
     final j = joined;
     if (j != null) {
       _kick();
@@ -309,7 +353,7 @@ class VaultSync {
     }
     var base = version;
     await _update((list) {
-      final si = list.indexWhere((e) => e is SaveEntry && e.noteId == id && e.conflict == null);
+      final si = list.indexWhere((e) => e is SaveEntry && e.noteId == id && e.conflict == null && e.failure == null);
       if (si >= 0) {
         // Another save of this note queued meanwhile: coalesce (first base, last body).
         final s = list[si] as SaveEntry;
@@ -485,8 +529,10 @@ class VaultSync {
 
   /* ── replay ── */
 
-  /// Sends the outbox in order. Network errors end the run (rethrown); other refusals
-  /// leave that entry waiting, let the rest go, and are returned.
+  /// Sends the outbox in order. Network errors end the run (rethrown). A refusal for good
+  /// (see [_finalRefusal]) marks the entry failed, kept but never sent again; other
+  /// refusals (server errors) leave it waiting for the next run. Either way the rest goes,
+  /// and the refusal is returned.
   Future<Object?> _replay() async {
     // The stored outbox is the truth (another engine may have changed it).
     _outbox = [...await store.readOutbox()];
@@ -494,7 +540,8 @@ class VaultSync {
     final skip = <String>{};
     while (!_disposed) {
       final entry = _outbox
-          .where((e) => !skip.contains(e.noteId) && !(e is SaveEntry && e.conflict != null))
+          .where((e) =>
+              !skip.contains(e.noteId) && e.failure == null && !(e is SaveEntry && e.conflict != null))
           .firstOrNull;
       if (entry == null) break;
       try {
@@ -508,9 +555,33 @@ class VaultSync {
         if (isNetworkError(e) || e is UnauthorizedException) rethrow;
         refused = e;
         skip.add(entry.noteId);
+        final failure = _finalRefusal(e, entry);
+        if (failure != null) {
+          await _update((list) {
+            final i = list.indexWhere((x) => x.runtimeType == entry.runtimeType && x.noteId == entry.noteId);
+            if (i < 0) return null;
+            list[i] = switch (list[i]) {
+              final SaveEntry s => s.copyWith(failure: failure),
+              final CreateEntry c => c.copyWith(failure: failure),
+            };
+            return list;
+          });
+        }
       }
     }
     return refused;
+  }
+
+  /// A refusal that sending again can't change: invalid (400), not allowed (403), too
+  /// large (413), a new note whose vault is gone (404), no free name left (409).
+  static SyncFailure? _finalRefusal(Object e, OutboxEntry entry) {
+    if (e is! ApiException) return null;
+    final permanent = switch (e.status) {
+      400 || 403 || 413 => true,
+      404 || 409 => entry is CreateEntry,
+      _ => false,
+    };
+    return permanent ? SyncFailure(e.status, e.code) : null;
   }
 
   static int _saveAt(List<OutboxEntry> list, String noteId) =>

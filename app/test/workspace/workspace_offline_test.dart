@@ -3,6 +3,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -11,6 +12,7 @@ import 'package:notes_app/api/models.dart';
 import 'package:notes_app/core/notetext.dart';
 import 'package:notes_app/features/search/search_screen.dart';
 import 'package:notes_app/offline/offline_store.dart';
+import 'package:notes_app/offline/outbox.dart';
 import 'package:notes_app/providers.dart';
 import 'package:notes_app/workspace/workspace_screen.dart';
 
@@ -426,6 +428,45 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
     expect(chip, findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('text the server refused for good: "couldn’t sync", a bar to copy or discard it', (tester) async {
+    await pump(tester);
+    await unmount(tester);
+    await storage.vault('u1', 'v1').writeOutbox(const [
+      SaveEntry(noteId: 'n1', baseVersion: 3, body: 'Too big text', failure: SyncFailure(413, 'too_large')),
+    ]);
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String?;
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await pump(tester);
+    expect(find.text('1 couldn’t sync'), findsOneWidget);
+    clearInteractions(api);
+    await poll(tester);
+    verifyNever(() => api.saveNote(any(), any(), any(), any(), path: any(named: 'path')));
+
+    await openNote(tester, 'Ideas');
+    expect(find.textContaining('couldn’t be saved'), findsOneWidget);
+    expect(find.textContaining('413'), findsOneWidget);
+    expect(find.text('Too big text'), findsOneWidget);
+    // Nothing more joins it: the editor is read-only until it is copied or discarded.
+    expect(tester.widget<TextField>(find.byKey(const Key('note-editor'))).readOnly, isTrue);
+
+    await tester.tap(find.text('Copy text'));
+    await tester.pumpAndSettle();
+    expect(copied, 'Too big text');
+
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('couldn’t be saved'), findsNothing);
+    expect(find.text('Ideas body'), findsOneWidget);
+    expect(chip, findsNothing);
+    expect(await storage.vault('u1', 'v1').readOutbox(), isEmpty);
+    expect(tester.widget<TextField>(find.byKey(const Key('note-editor'))).readOnly, isFalse);
     await unmount(tester);
   });
 }

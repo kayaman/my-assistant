@@ -770,6 +770,108 @@ void main() {
     });
   });
 
+  group('refused for good (400/403/413)', () {
+    VaultSync queued(FakeAsync async, Object refusal) {
+      setServer([note('n1', version: 3, body: 'server')]);
+      final e = engine();
+      open(async, e);
+      unawaited(e.syncNow());
+      async.flushMicrotasks();
+      when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(offline);
+      unawaited(e.save('n1', 3, 'mine'));
+      async.flushMicrotasks();
+      when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(refusal);
+      unawaited(e.syncNow());
+      async.flushMicrotasks();
+      return e;
+    }
+
+    for (final (status, refusal) in [
+      (403, ForbiddenException(403, 'forbidden')),
+      (400, ApiException(400, 'invalid_body')),
+      (413, ApiException(413, 'too_large')),
+    ]) {
+      test('$status: the entry is marked failed, kept on disk, and never retried', () {
+        fakeAsync((async) {
+          final e = queued(async, refusal);
+          expect(e.status.failed, 1);
+          expect(e.status.pending, 1);
+          final f = e.failureFor('n1')!;
+          expect((f.failure.status, f.body, f.isCreate), (status, 'mine', false));
+          List<OutboxEntry>? stored;
+          store.readOutbox().then((o) => stored = o);
+          async.flushMicrotasks();
+          expect((stored!.single as SaveEntry).failure!.status, status);
+          clearInteractions(api);
+          unawaited(e.syncNow());
+          async.elapse(const Duration(minutes: 2));
+          verifyNever(() => api.saveNote(any(), any(), any(), any()));
+          e.dispose();
+        });
+      });
+    }
+
+    test('new edits never join a failed entry', () {
+      fakeAsync((async) {
+        final e = queued(async, ForbiddenException(403, 'forbidden'));
+        Object? err;
+        e.save('n1', 3, 'more').then<void>((_) {}, onError: (Object x) => err = x);
+        async.flushMicrotasks();
+        expect(err, isA<NoteSyncFailed>());
+        expect(e.failureFor('n1')!.body, 'mine');
+        e.dispose();
+      });
+    });
+
+    test('discard drops the entry; the note reads as the server copy again', () {
+      fakeAsync((async) {
+        final e = queued(async, ApiException(413, 'too_large'));
+        unawaited(e.discardFailed('n1'));
+        async.flushMicrotasks();
+        expect(e.failureFor('n1'), isNull);
+        expect(e.status.pending, 0);
+        expect(e.status.failed, 0);
+        Note? n;
+        e.readNote('n1').then((x) => n = x);
+        async.flushMicrotasks();
+        expect(n!.body, 'server');
+        e.dispose();
+      });
+    });
+
+    test('server errors (5xx) are retried on the next run', () {
+      fakeAsync((async) {
+        final e = queued(async, ApiException(503, 'busy'));
+        expect(e.status.failed, 0);
+        clearInteractions(api);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        verify(() => api.saveNote('v1', 'n1', 3, 'mine')).called(1);
+        e.dispose();
+      });
+    });
+
+    test('a create refused for good is marked failed too', () {
+      fakeAsync((async) {
+        final e = engine();
+        open(async, e);
+        when(() => api.createNote('v1', 'New.md', body: 'x')).thenThrow(offline);
+        unawaited(e.create('New.md', body: 'x'));
+        async.flushMicrotasks();
+        final temp = e.tree!.notes.single.id;
+        when(() => api.createNote('v1', 'New.md', body: 'x')).thenThrow(ForbiddenException(403, 'forbidden'));
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        final f = e.failureFor(temp)!;
+        expect((f.isCreate, f.body), (true, 'x'));
+        unawaited(e.discardFailed(temp));
+        async.flushMicrotasks();
+        expect(e.tree?.notes ?? const [], isEmpty);
+        e.dispose();
+      });
+    });
+  });
+
   group('creates', () {
     test('online: POST at once', () {
       fakeAsync((async) {

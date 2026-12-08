@@ -1056,16 +1056,23 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         : null);
 
 (IconData, String, String)? _describeVault(SyncStatus s) {
-  final waiting = s.pending - s.conflicts;
+  final waiting = s.pending - s.conflicts - s.failed;
   if (!s.online) {
     return (
       Icons.cloud_off,
-      s.pending == 0 ? 'Offline' : 'Offline · ${s.pending} waiting',
+      s.pending - s.failed <= 0 ? 'Offline' : 'Offline · ${s.pending - s.failed} waiting',
       'No connection. Notes open from this device; edits and new notes are kept here '
           'and sent when you are back online.',
     );
   }
   if (waiting > 0) return (Icons.sync, 'Syncing…', 'Sending changes made offline.');
+  if (s.failed > 0) {
+    return (
+      Icons.error_outline,
+      '${s.failed} couldn’t sync',
+      'The server refused changes made offline. Open the note to copy or discard them.',
+    );
+  }
   if (s.conflicts > 0) {
     return (
       Icons.warning_amber,

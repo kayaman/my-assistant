@@ -78,6 +78,20 @@ void main() {
     expect((await s.readNote('n1'))!.body, 'seven');
   });
 
+  test('a failed entry keeps its error through a round-trip', () async {
+    final s = storage.vault('u1', 'v1');
+    await s.writeOutbox(const [
+      SaveEntry(noteId: 'n1', baseVersion: 3, body: 'mine', failure: SyncFailure(403, 'forbidden')),
+      CreateEntry(tempId: 'local:1', path: 'N.md', body: 'x', failure: SyncFailure(413, 'too_large')),
+    ]);
+    final back = await storage.vault('u1', 'v1').readOutbox();
+    final f1 = (back[0] as SaveEntry).failure!;
+    final f2 = (back[1] as CreateEntry).failure!;
+    expect((f1.status, f1.code), (403, 'forbidden'));
+    expect((f2.status, f2.code), (413, 'too_large'));
+    expect((back[0] as SaveEntry).copyWith(body: 'b').failure, isNotNull);
+  });
+
   test('the outbox round-trips save and create entries in order', () async {
     final s = storage.vault('u1', 'v1');
     final conflict = note('n1', version: 9, body: 'theirs');

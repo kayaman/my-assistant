@@ -7,7 +7,7 @@ import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show SystemNavigator;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, SystemNavigator;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
@@ -15,6 +15,7 @@ import '../api/models.dart';
 import '../core/links.dart';
 import '../core/notetext.dart';
 import '../core/paths.dart';
+import '../offline/outbox.dart';
 import '../offline/sync_engine.dart';
 import '../providers.dart';
 import '../theme/app_theme.dart';
@@ -430,10 +431,32 @@ class NotePaneState extends ConsumerState<NotePane> {
   /// Saved on this device, not yet on the server (M10 outbox).
   bool get _waiting => _sync?.hasPending(_noteId) ?? false;
 
+  /// M10: offline text of this note the server refused for good (400/403/413...).
+  ({SyncFailure failure, String body, bool isCreate})? get _failure => _sync?.failureFor(_noteId);
+
+  Future<void> _copyFailed(String body) async {
+    await Clipboard.setData(ClipboardData(text: body));
+    if (mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Copied')));
+  }
+
+  /// Drop the refused text and show the server's copy again (a refused new note is gone).
+  Future<void> _discardFailed(bool isCreate) async {
+    final sync = _sync;
+    if (sync == null) return;
+    await sync.discardFailed(_noteId);
+    if (!mounted) return;
+    if (isCreate) {
+      widget.onMissing?.call();
+    } else {
+      await _load();
+    }
+  }
+
   Widget _body(BuildContext context) {
     // Rebuild when the outbox changes, for the "Waiting to sync" label.
     ref.watch(syncStatusProvider(widget.vault.id));
     final note = _note;
+    final failure = _failure;
     if (note == null) {
       final err = _loadError;
       if (err == null) return const Center(child: CircularProgressIndicator());
@@ -467,7 +490,8 @@ class NotePaneState extends ConsumerState<NotePane> {
             SaveStatusChip(
               state: _save,
               readOnly: readOnly,
-              waiting: _waiting,
+              waiting: _waiting && failure == null,
+              failed: failure != null,
               onRetry: () => unawaited(_saver?.retry()),
               onResolve: openConflictDialog,
             ),
@@ -482,6 +506,14 @@ class NotePaneState extends ConsumerState<NotePane> {
           ]),
         ),
         const Divider(height: 1),
+        if (failure != null)
+          SyncFailedBar(
+            status: failure.failure.status,
+            code: failure.failure.code,
+            isCreate: failure.isCreate,
+            onCopy: () => unawaited(_copyFailed(failure.body)),
+            onDiscard: () => unawaited(_discardFailed(failure.isCreate)),
+          ),
         Expanded(
           child: _preview || readOnly
               ? NotePreview(
@@ -496,6 +528,8 @@ class NotePaneState extends ConsumerState<NotePane> {
                   child: TextField(
                     key: const Key('note-editor'),
                     controller: _text,
+                    // Refused text takes no more edits until it is copied or discarded.
+                    readOnly: failure != null,
                     maxLines: null,
                     expands: true,
                     textAlignVertical: TextAlignVertical.top,
@@ -537,12 +571,16 @@ class SaveStatusChip extends StatelessWidget {
     required this.onRetry,
     required this.onResolve,
     this.waiting = false,
+    this.failed = false,
   });
   final AutosaveState? state;
   final bool readOnly;
 
   /// M10: the text is saved on this device and waits for the server.
   final bool waiting;
+
+  /// M10: the server refused this note's offline text for good (see [SyncFailedBar]).
+  final bool failed;
   final VoidCallback onRetry;
   final VoidCallback onResolve;
 
@@ -552,6 +590,7 @@ class SaveStatusChip extends StatelessWidget {
     if (readOnly) return _label(context, Icons.lock_outline, 'Read-only', scheme.outline);
     final s = state;
     if (s == null) return const SizedBox.shrink();
+    if (failed) return _label(context, Icons.error_outline, 'Couldn’t sync', scheme.error);
     return switch (s.status) {
       AutosaveStatus.saved when waiting => _label(context, Icons.cloud_upload_outlined, 'Waiting to sync', scheme.outline),
       AutosaveStatus.saved => _label(context, Icons.check, 'Saved', scheme.outline),
@@ -581,4 +620,53 @@ class SaveStatusChip extends StatelessWidget {
           Text(text, style: TextStyle(color: color)),
         ]),
       );
+}
+
+/// M10: this note's offline text was refused by the server for good. It stays on the
+/// device until the user copies it somewhere or discards it (back to the server's copy).
+class SyncFailedBar extends StatelessWidget {
+  const SyncFailedBar({
+    super.key,
+    required this.status,
+    required this.code,
+    required this.isCreate,
+    required this.onCopy,
+    required this.onDiscard,
+  });
+  final int status;
+  final String code;
+  final bool isCreate;
+  final VoidCallback onCopy;
+  final VoidCallback onDiscard;
+
+  String get _why => switch (status) {
+        403 => 'you can no longer edit this vault',
+        413 => 'it is too large',
+        404 => 'the vault is gone',
+        _ => 'the server refused it',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final what = isCreate ? 'This new note' : 'This change';
+    return Container(
+      key: const Key('sync-failed'),
+      color: scheme.errorContainer,
+      padding: const EdgeInsets.fromLTRB(20, 8, 8, 8),
+      child: Row(children: [
+        Icon(Icons.error_outline, color: scheme.onErrorContainer),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            '$what couldn’t be saved to the server: $_why ($status $code). '
+            'Copy the text to keep it, or discard it.',
+            style: TextStyle(color: scheme.onErrorContainer),
+          ),
+        ),
+        TextButton(onPressed: onCopy, child: const Text('Copy text')),
+        TextButton(onPressed: onDiscard, child: const Text('Discard')),
+      ]),
+    );
+  }
 }

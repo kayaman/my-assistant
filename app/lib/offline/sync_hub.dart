@@ -38,7 +38,8 @@ class SyncHub {
 
   bool get isDisposed => _disposed;
 
-  /// vaultId -> changes waiting to be sent (conflicts waiting for the user not counted),
+  /// vaultId -> changes waiting to be sent (conflicts waiting for the user and changes the
+  /// server refused for good not counted),
   /// for the vaults that have any.
   Map<String, int> get pending => Map.unmodifiable(_pending);
 
@@ -56,7 +57,7 @@ class SyncHub {
     });
   }
 
-  static int _waiting(SyncStatus s) => s.pending - s.conflicts;
+  static int _waiting(SyncStatus s) => s.pending - s.conflicts - s.failed;
 
   void _onStatus(String vaultId, SyncStatus s) {
     if (_disposed) return;
