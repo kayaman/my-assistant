@@ -1,0 +1,154 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:notes_app/api/api.dart';
+import 'package:notes_app/api/models.dart';
+import 'package:notes_app/app.dart';
+import 'package:notes_app/auth/auth.dart';
+import 'package:notes_app/providers.dart';
+import 'package:notes_app/workspace/workspace_screen.dart';
+
+class MockAuth extends Mock implements AuthService {}
+
+class MockApi extends Mock implements NotesApi {}
+
+const v1 = VaultSummary(id: 'v1', name: 'Personal', role: Role.owner);
+const v2 = VaultSummary(id: 'v2', name: 'Team', role: Role.viewer);
+
+Me me(List<VaultSummary> vaults) => Me(userId: 'u', email: 'ana@x.y', name: 'Ana', vaults: vaults);
+
+void main() {
+  late MockAuth auth;
+  late MockApi api;
+  late StreamController<AuthState> states;
+
+  setUp(() {
+    auth = MockAuth();
+    api = MockApi();
+    states = StreamController<AuthState>.broadcast();
+    when(() => auth.states).thenAnswer((_) => states.stream);
+    when(() => auth.restore()).thenAnswer((_) async {});
+    when(() => auth.signOut()).thenAnswer((_) async => states.add(const SignedOut()));
+  });
+  tearDown(() => states.close());
+
+  Widget app() => ProviderScope(
+        overrides: [authProvider.overrideWithValue(auth), apiProvider.overrideWithValue(api)],
+        retry: (_, _) => null,
+        child: const NotesApp(),
+      );
+
+  testWidgets('signed out shows the Google button; tapping it signs in', (t) async {
+    when(() => auth.current).thenReturn(const SignedOut());
+    when(() => auth.signIn()).thenAnswer((_) async {});
+    await t.pumpWidget(app());
+    await t.pumpAndSettle();
+    expect(find.text('Sign in with Google'), findsOneWidget);
+    await t.tap(find.text('Sign in with Google'));
+    await t.pump();
+    verify(() => auth.signIn()).called(1);
+  });
+
+  testWidgets('sign-in failure shows the error', (t) async {
+    when(() => auth.current).thenReturn(const SignedOut());
+    when(() => auth.signIn()).thenThrow(Exception('Sign-in timed out.'));
+    await t.pumpWidget(app());
+    await t.pumpAndSettle();
+    await t.tap(find.text('Sign in with Google'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Sign-in timed out.'), findsOneWidget);
+  });
+
+  testWidgets('signed in with two vaults shows the picker with roles', (t) async {
+    when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+    when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
+    await t.pumpWidget(app());
+    await t.pumpAndSettle();
+    expect(find.text('Personal'), findsOneWidget);
+    expect(find.text('Team'), findsOneWidget);
+    expect(find.text('owner'), findsOneWidget);
+    expect(find.text('viewer'), findsOneWidget);
+    expect(find.byType(WorkspaceScreen), findsNothing);
+
+    await t.tap(find.text('Team'));
+    await t.pumpAndSettle();
+    expect(find.byType(WorkspaceScreen), findsOneWidget);
+    expect(t.widget<WorkspaceScreen>(find.byType(WorkspaceScreen)).vault.id, 'v2');
+  });
+
+  testWidgets('exactly one vault opens it directly, with a way back to the picker', (t) async {
+    when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+    when(() => api.me()).thenAnswer((_) async => me([v1]));
+    await t.pumpWidget(app());
+    await t.pumpAndSettle();
+    expect(find.byType(WorkspaceScreen), findsOneWidget);
+
+    await t.tap(find.byTooltip('Account'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('All vaults'));
+    await t.pumpAndSettle();
+    expect(find.byType(WorkspaceScreen), findsNothing);
+    expect(find.text('Personal'), findsOneWidget);
+  });
+
+  testWidgets('new vault creates it and reloads', (t) async {
+    when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+    var vaults = [v1, v2];
+    when(() => api.me()).thenAnswer((_) async => me(vaults));
+    when(() => api.createVault('Work')).thenAnswer((_) async {
+      const w = VaultSummary(id: 'v3', name: 'Work', role: Role.owner);
+      vaults = [...vaults, w];
+      return w;
+    });
+    await t.pumpWidget(app());
+    await t.pumpAndSettle();
+    await t.tap(find.text('New vault'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'Work');
+    await t.tap(find.text('Create'));
+    await t.pumpAndSettle();
+    verify(() => api.createVault('Work')).called(1);
+    expect(find.text('Work'), findsOneWidget);
+  });
+
+  testWidgets('me error shows retry and sign out', (t) async {
+    when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+    var fail = true;
+    when(() => api.me()).thenAnswer((_) async => fail ? throw ApiException(503, 'busy') : me([v1, v2]));
+    await t.pumpWidget(app());
+    await t.pumpAndSettle();
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('Sign out'), findsOneWidget);
+    fail = false;
+    await t.tap(find.text('Retry'));
+    await t.pumpAndSettle();
+    expect(find.text('Team'), findsOneWidget);
+  });
+
+  testWidgets('UnauthorizedException returns to sign-in', (t) async {
+    when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+    when(() => api.me()).thenAnswer((_) async => throw UnauthorizedException());
+    await t.pumpWidget(app());
+    await t.pumpAndSettle();
+    verify(() => auth.signOut()).called(1);
+    expect(find.text('Sign in with Google'), findsOneWidget);
+  });
+
+  testWidgets('signing out from an open vault pops back to sign-in', (t) async {
+    when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+    when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
+    await t.pumpWidget(app());
+    await t.pumpAndSettle();
+    await t.tap(find.text('Personal'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Account'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Sign out'));
+    await t.pumpAndSettle();
+    expect(find.byType(WorkspaceScreen), findsNothing);
+    expect(find.text('Sign in with Google'), findsOneWidget);
+  });
+}
