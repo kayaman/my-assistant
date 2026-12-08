@@ -292,19 +292,13 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   /* ── navigation ── */
 
-  void _push(String title, Widget Function(BuildContext context) body) {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (context) => Scaffold(appBar: AppBar(title: Text(title)), body: body(context)),
-    ));
+  /// The feature screens are full Scaffolds with their own app bars.
+  void _push(Widget Function(BuildContext context) screen) {
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: screen));
   }
 
-  void _openSearch() => _push('Search', (ctx) => SearchScreen(
-        vault: _vault,
-        onOpen: (id) {
-          Navigator.of(ctx).pop();
-          _open(id);
-        },
-      ));
+  // SearchScreen pops itself after onOpen.
+  void _openSearch() => _push((_) => SearchScreen(vault: _vault, onOpen: _open));
 
   void _openHistory() {
     final id = _openId;
@@ -441,12 +435,12 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         IconButton(
           tooltip: 'Files',
           icon: const Icon(Icons.attach_file),
-          onPressed: () => _push('Files', (_) => FilesScreen(vault: _vault)),
+          onPressed: () => _push((_) => FilesScreen(vault: _vault)),
         ),
         IconButton(
           tooltip: 'Members',
           icon: const Icon(Icons.group_outlined),
-          onPressed: () => _push('Members', (_) => MembersScreen(vault: _vault)),
+          onPressed: () => _push((_) => MembersScreen(vault: _vault)),
         ),
         IconButton(
           tooltip: 'History',
