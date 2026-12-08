@@ -38,7 +38,9 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       if (!mounted) return;
       // Nobody is signed in: offline copies left behind (a crash between sign-out and the
       // wipe) go now, except unsent edits, which wait for their user to sign in again.
-      if (_auth.current is SignedOut) _offline((o) => o.prune());
+      final now = _auth.current;
+      if (now is SignedOut) _offline((o) => o.prune());
+      _session(now);
       setState(() {
         _restoring = false;
         _state = _auth.current;
@@ -53,6 +55,8 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     if (s is SignedOut && old is SignedOut && (old.accountDeleted || !s.accountDeleted)) return;
     if (s is SignedOut) {
       Navigator.of(context).popUntil((r) => r.isFirst);
+      // The session's sync engines stop.
+      _session(s);
       // Recents and the share vault belong to the account; a deleted account keeps nothing.
       unawaited(ref.read(settingsProvider.notifier).signedOut(accountDeleted: s.accountDeleted));
       // Local vault copies and unsent offline writes belong to the account too, but only
@@ -67,8 +71,20 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       // Local vault overrides (settings, pins) belong to the previous session.
       ref.invalidate(vaultSettingsOverrideProvider);
       ref.invalidate(pinsOverrideProvider);
+      _session(s);
     }
     setState(() => _state = s);
+  }
+
+  /// Sync engines run for the signed-in user only (and only once /me names them).
+  void _session(AuthState s) {
+    final session = ref.read(syncSessionProvider.notifier);
+    switch (s) {
+      case SignedIn(:final email):
+        session.signedIn(email);
+      case SignedOut():
+        session.signedOut();
+    }
   }
 
   /// Drops the copies of the user who just left ([userId], else the one the cached /me

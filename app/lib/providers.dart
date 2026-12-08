@@ -10,6 +10,7 @@ import 'api/models.dart';
 import 'auth/auth.dart';
 import 'offline/offline_store.dart';
 import 'offline/sync_engine.dart';
+import 'offline/sync_hub.dart';
 
 /// Build-time config; main.dart overrides it with AppConfig.fromEnvironment explicitly.
 final configProvider = Provider<AppConfig>((ref) => AppConfig.fromEnvironment);
@@ -41,18 +42,51 @@ final meProvider = FutureProvider<Me>((ref) async {
   }
 });
 
-/// The sync engine of one vault, for the signed-in user; null without offline storage.
-/// Lives while something watches it (the open workspace).
-final vaultSyncProvider = Provider.autoDispose.family<VaultSync?, String>((ref, vaultId) {
+/// Whether a session is open and for whom; the AuthGate sets it. The default (open, any
+/// user) serves screens used without an AuthGate (tests).
+class SyncSession {
+  const SyncSession({this.open = true, this.email});
+  final bool open;
+
+  /// The signed-in user's email; /me must name the same user before an engine starts.
+  final String? email;
+}
+
+class SyncSessionNotifier extends Notifier<SyncSession> {
+  @override
+  SyncSession build() => const SyncSession();
+
+  void signedIn(String email) => state = SyncSession(email: email.toLowerCase());
+  void signedOut() => state = const SyncSession(open: false);
+}
+
+final syncSessionProvider = NotifierProvider<SyncSessionNotifier, SyncSession>(SyncSessionNotifier.new);
+
+/// The signed-in user's sync engines, one per vault for the whole session; disposed when
+/// the session ends. Null without offline storage, while signed out, and until /me names
+/// the signed-in user.
+final syncHubProvider = Provider<SyncHub?>((ref) {
   final offline = ref.watch(offlineStorageProvider);
   if (offline == null) return null;
-  final userId = ref.watch(meProvider.select((m) => m.value?.userId));
+  final session = ref.watch(syncSessionProvider);
+  if (!session.open) return null;
+  final email = session.email;
+  final userId = ref.watch(meProvider.select((m) {
+    final me = m.value;
+    if (me == null || (email != null && me.email.toLowerCase() != email)) return null;
+    return me.userId;
+  }));
   if (userId == null) return null;
-  final sync = VaultSync(api: ref.watch(apiProvider), store: offline.vault(userId, vaultId), vaultId: vaultId);
-  ref.onDispose(sync.dispose);
-  unawaited(sync.open());
-  return sync;
+  final hub = SyncHub(api: ref.watch(apiProvider), storage: offline, userId: userId);
+  ref.onDispose(hub.dispose);
+  return hub;
 });
+
+/// The sync engine of one vault, for the signed-in user; null without offline storage.
+/// The engine itself lives for the session (see [syncHubProvider]).
+final vaultSyncProvider = Provider.autoDispose.family<VaultSync?, String>(
+  (ref, vaultId) => ref.watch(syncHubProvider)?.engine(vaultId),
+);
 
 /// Online / syncing / waiting count of one vault (always online without a sync engine).
 final syncStatusProvider = StreamProvider.autoDispose.family<SyncStatus, String>((ref, vaultId) async* {

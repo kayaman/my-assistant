@@ -112,8 +112,13 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     ref.listenManual<VaultSync?>(vaultSyncProvider(_vault.id), (prev, next) {
       prev?.setActive(false);
       next?.setActive(_resumed);
+      _engine = next;
     }, fireImmediately: true);
   }
+
+  /// The engine this workspace made active; it outlives the workspace (one per vault for
+  /// the session), so it is made inactive again on leaving.
+  VaultSync? _engine;
 
   /// Back in the foreground: others may have changed the vault meanwhile.
   void _onResume() {
@@ -150,6 +155,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   @override
   void dispose() {
+    _engine?.setActive(false);
     _lifecycle.dispose();
     super.dispose();
   }

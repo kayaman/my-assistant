@@ -53,6 +53,12 @@ abstract interface class VaultStore {
   Future<void> deleteNotes(List<String> ids);
   Future<List<OutboxEntry>> readOutbox();
   Future<void> writeOutbox(List<OutboxEntry> entries);
+
+  /// Read-modify-write of the outbox as one step of the vault's queue: [change] gets the
+  /// stored entries (a copy it may edit) and returns the new list, or null for no change.
+  /// Resolves to the outbox as stored afterwards. The stored outbox is the truth: an
+  /// engine's copy may be stale, so every change goes through here.
+  Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change);
 }
 
 /// All local copies on this device.
@@ -166,6 +172,14 @@ class _MemoryVault implements VaultStore {
   @override
   Future<void> writeOutbox(List<OutboxEntry> entries) async {
     if (_live) _outbox = List.unmodifiable(entries);
+  }
+
+  @override
+  Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change) async {
+    if (!_live) return const [];
+    final next = change([..._outbox]);
+    if (next != null) _outbox = List.unmodifiable(next);
+    return _outbox;
   }
 }
 
@@ -425,15 +439,29 @@ class _FileVault implements VaultStore {
       }, null);
 
   @override
-  Future<List<OutboxEntry>> readOutbox() => _serial(() async {
-        final j = await _readJson(File(await _path('outbox.json')));
-        if (j is! List) return const <OutboxEntry>[];
-        return [for (final e in j) ?OutboxEntry.fromJson(e)];
-      }, const <OutboxEntry>[]);
+  Future<List<OutboxEntry>> readOutbox() => _serial(_readOutbox, const <OutboxEntry>[]);
+
+  Future<List<OutboxEntry>> _readOutbox() async {
+    final j = await _readJson(File(await _path('outbox.json')));
+    if (j is! List) return const <OutboxEntry>[];
+    return [for (final e in j) ?OutboxEntry.fromJson(e)];
+  }
+
+  Future<void> _writeOutbox(List<OutboxEntry> entries) async {
+    await _owner._ensureRoot();
+    await _writeAll({File(await _path('outbox.json')): jsonEncode([for (final e in entries) e.toJson()])});
+  }
 
   @override
-  Future<void> writeOutbox(List<OutboxEntry> entries) => _serial(() async {
-        await _owner._ensureRoot();
-        await _writeAll({File(await _path('outbox.json')): jsonEncode([for (final e in entries) e.toJson()])});
-      }, null);
+  Future<void> writeOutbox(List<OutboxEntry> entries) => _serial(() => _writeOutbox(entries), null);
+
+  @override
+  Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change) =>
+      _serial(() async {
+        final current = await _readOutbox();
+        final next = change([...current]);
+        if (next == null) return current;
+        await _writeOutbox(next);
+        return List<OutboxEntry>.unmodifiable(next);
+      }, const <OutboxEntry>[]);
 }

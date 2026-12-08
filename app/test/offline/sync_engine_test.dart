@@ -110,6 +110,9 @@ class GatedStore implements VaultStore {
   Future<List<OutboxEntry>> readOutbox() => inner.readOutbox();
   @override
   Future<void> writeOutbox(List<OutboxEntry> entries) => inner.writeOutbox(entries);
+  @override
+  Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change) =>
+      inner.updateOutbox(change);
 }
 
 void main() {
@@ -848,6 +851,48 @@ void main() {
         expect(err, isA<SocketException>());
         expect(e.status.online, isFalse);
         e.dispose();
+      });
+    });
+
+    test('two engines on one store never lose entries or bring back a finished create', () {
+      fakeAsync((async) {
+        setServer([note('n1', version: 3)]);
+        final a = engine();
+        open(async, a);
+        unawaited(a.syncNow());
+        async.flushMicrotasks();
+        when(() => api.createNote('v1', 'New.md', body: 'x')).thenThrow(offline);
+        unawaited(a.create('New.md', body: 'x'));
+        async.flushMicrotasks();
+
+        // A second engine (an old one still shutting down, or a new one) loads [create].
+        final b = engine();
+        open(async, b);
+        expect(b.status.pending, 1);
+
+        // A replays the create; B then queues an offline save from its stale snapshot.
+        when(() => api.createNote('v1', 'New.md', body: 'x')).thenAnswer((_) async => note('r1', path: 'New.md', body: 'x'));
+        unawaited(a.syncNow());
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'n1', 3, 'b text')).thenThrow(offline);
+        unawaited(b.save('n1', 3, 'b text'));
+        async.flushMicrotasks();
+
+        List<OutboxEntry>? stored;
+        store.readOutbox().then((o) => stored = o);
+        async.flushMicrotasks();
+        expect(stored!.map((e) => (e.runtimeType, e.noteId)), [(SaveEntry, 'n1')]);
+        expect(b.status.pending, 1);
+
+        // And A's next write keeps B's entry.
+        when(() => api.saveNote('v1', 'r1', 1, 'a text')).thenThrow(offline);
+        unawaited(a.save('r1', 1, 'a text'));
+        async.flushMicrotasks();
+        store.readOutbox().then((o) => stored = o);
+        async.flushMicrotasks();
+        expect(stored!.map((e) => e.noteId), ['n1', 'r1']);
+        a.dispose();
+        b.dispose();
       });
     });
 
