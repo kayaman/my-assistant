@@ -16,7 +16,10 @@
 import { MAX_BATCH_NOTES, type Note, type NoteMeta, type Tree } from '@notes/core';
 import { type Api, ApiError, NotFoundError, PathTakenError, type WriteResult } from '../api';
 import { clearDraft, type Draft, stashDraft, takeDraft } from '../drafts';
+import { isNetworkError } from './net';
 import type { LocalStore, OutboxEntry, OutboxItem } from './store';
+
+export { isNetworkError } from './net';
 
 export type SyncApi = Pick<
   Api,
@@ -81,8 +84,6 @@ export type SyncEnv = {
 export class NotAvailableOffline extends Error {
   override name = 'NotAvailableOffline';
 }
-
-export const isNetworkError = (e: unknown): boolean => e instanceof TypeError;
 
 /** Worth retrying later (connection, server trouble, auth); anything else is final. */
 const transient = (e: unknown) =>

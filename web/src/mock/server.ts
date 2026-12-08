@@ -27,6 +27,7 @@ import {
 import type { Fetcher } from '../api';
 import { setUploadTransport } from '../files/upload';
 import { parseWikilink, resolveWikilink } from '../links';
+import { browserOffline } from '../offline/net';
 import { setPublicFileResolver } from '../public/publicFiles';
 import { mockSearch } from '../search/mockSearch';
 import { createMockSharing } from '../sharing/mock';
@@ -677,8 +678,6 @@ export function simulateRemoteEdit(noteId?: string): string {
   }
   return 'no such note';
 }
-
-const browserOffline = () => globalThis.navigator?.onLine === false;
 
 export const mockFetch: Fetcher = async (path, init = {}) => {
   // M10: the in-memory API is "unreachable" while the browser is offline (devtools, airplane).

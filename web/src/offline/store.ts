@@ -227,6 +227,7 @@ export async function saveCachedMe(account: string, me: Me): Promise<void> {
 
 /** Deletes every user's local copy and outbox on this device (sign-out, account deletion). */
 export async function wipeLocalData(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return; // nothing was ever stored
   for (const d of open) d.close();
   open.clear();
   await deleteDB(DB_NAME);
