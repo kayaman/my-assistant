@@ -10,22 +10,11 @@
  * (and createdAt) that was read.
  */
 import { GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { MAX_PENDING_MCP, type McpConnection } from '@notes/core';
 import { batchDelete, queryAll } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
 import { keys, TTL_ATTR } from '../db/keys';
 import { HttpError } from '../http';
-
-export type McpConnectionStatus = 'pending' | 'approved' | 'revoked';
-
-/** What the API returns for a connection. */
-export type McpConnection = {
-  id: string;
-  status: McpConnectionStatus;
-  createdAt: string;
-  approvedAt?: string;
-  revokedAt?: string;
-  lastUsedAt?: string;
-};
 
 type ConnItem = McpConnection & { userId: string; expiresAt?: number };
 
@@ -38,7 +27,7 @@ export const PENDING_TTL_SECONDS = 24 * 60 * 60;
  */
 export const KEEP_SECONDS = 31 * 24 * 60 * 60;
 /** Live pending connections per user; more are refused until some are approved or revoked. */
-export const MAX_PENDING = 10;
+export const MAX_PENDING = MAX_PENDING_MCP;
 /** lastUsedAt is written at most this often per connection. */
 export const TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 

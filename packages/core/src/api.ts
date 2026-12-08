@@ -102,7 +102,10 @@ export type ErrorCode =
   | 'job_not_found'
   | 'import_too_large'
   | 'invalid_archive'
-  | 'job_running';
+  | 'job_running'
+  | 'connection_not_found'
+  | 'connection_expired'
+  | 'connection_state';
 export type ApiError = { error: ErrorCode | (string & {}) };
 
 /** Max note body size accepted by PUT/POST (bytes, UTF-8). */
@@ -377,3 +380,45 @@ export const MAX_BATCH_NOTES = 100;
 export const BATCH_RESPONSE_BYTES = 4 * 1024 * 1024;
 export type NotesBatchReq = { ids: string[] };
 export type NotesBatchRes = { notes: Note[]; missing: string[]; deferred: string[] };
+
+/* ------------------------------------------------------------------------------------------
+ * MCP connections — one-time approval of each Claude connection
+ *
+ * A connection is one sign-in of Claude (the MCP client) to Notes; refreshing its tokens keeps
+ * the same connection, signing in again (re-adding the connector, or after the 30-day refresh
+ * token expired) makes a new one. The first tool call of an unknown connection stores it as
+ * 'pending' and the tool answers with instructions; tools run only once the user approved it
+ * here. initialize and tools/list are never gated.
+ *
+ *   GET  /api/mcp/connections                         -> 200 McpConnectionsRes
+ *        The caller's connections: pending first, then newest first. A pending connection
+ *        can be approved for 24 h after it was requested (it is hidden after that; the next
+ *        tool call from the same connection requests it again). At most MAX_PENDING_MCP
+ *        pending connections per user; further ones are refused by the tool until some are
+ *        approved or revoked. Approved and revoked connections disappear 31 days after they
+ *        were created / revoked, when no token of theirs can still be valid.
+ *   POST /api/mcp/connections/{connectionId}/approve  -> 200 McpConnectionRes
+ *        pending -> approved. 409 'connection_expired' once the 24 h have passed.
+ *   POST /api/mcp/connections/{connectionId}/revoke   -> 200 McpConnectionRes
+ *        pending | approved -> revoked. Claude must be re-connected (signed in again) and the
+ *        new connection approved to use the notes again.
+ *        Both: 404 'connection_not_found' for an unknown id (or another user's);
+ *        409 'connection_state' for any other transition (e.g. approving a revoked one).
+ *   These routes accept only web/app tokens: an MCP token cannot approve its own connection.
+ *   Account deletion removes every connection.
+ * ---------------------------------------------------------------------------------------- */
+export const MAX_PENDING_MCP = 10;
+export type McpConnectionStatus = 'pending' | 'approved' | 'revoked';
+export type McpConnection = {
+  /** The connection's id (its sign-in's origin_jti); not secret. */
+  id: string;
+  status: McpConnectionStatus;
+  /** When Claude first used it (for pending: last requested). */
+  createdAt: string;
+  approvedAt?: string;
+  revokedAt?: string;
+  /** Last tool call, recorded at most every 5 minutes. */
+  lastUsedAt?: string;
+};
+export type McpConnectionsRes = { connections: McpConnection[] };
+export type McpConnectionRes = { connection: McpConnection };
