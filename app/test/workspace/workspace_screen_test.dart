@@ -1,0 +1,393 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:notes_app/api/api.dart';
+import 'package:notes_app/api/models.dart';
+import 'package:notes_app/features/links/tags_panel.dart';
+import 'package:notes_app/providers.dart';
+import 'package:notes_app/workspace/workspace_screen.dart';
+
+class MockApi extends Mock implements NotesApi {}
+
+const editorVault = VaultSummary(id: 'v1', name: 'Work', role: Role.editor);
+const viewerVault = VaultSummary(id: 'v1', name: 'Work', role: Role.viewer);
+
+NoteMeta meta(String id, String path, {int version = 1, List<String> tags = const []}) => NoteMeta(
+      id: id,
+      path: path,
+      title: path.split('/').last.replaceAll(RegExp(r'\.md$'), ''),
+      tags: tags,
+      version: version,
+      updatedAt: '',
+      updatedBy: '',
+    );
+
+Note note(NoteMeta m, String body) => Note(
+      id: m.id,
+      path: m.path,
+      title: m.title,
+      tags: m.tags,
+      version: m.version,
+      updatedAt: m.updatedAt,
+      updatedBy: m.updatedBy,
+      body: body,
+    );
+
+final ideas = meta('n1', 'Ideas.md', version: 3, tags: ['work']);
+final plan = meta('n2', 'Projects/Plan.md', version: 5);
+final todo = meta('n3', 'Todo.md');
+
+late MockApi api;
+
+void stubTree(List<NoteMeta> notes, {List<String> folders = const ['Projects']}) {
+  when(() => api.tree('v1')).thenAnswer((_) async => Tree(folders: folders, notes: notes));
+}
+
+void stubNote(NoteMeta m, String body) {
+  when(() => api.getNote('v1', m.id)).thenAnswer((_) async => note(m, body));
+}
+
+void stubSaves() {
+  when(() => api.saveNote(any(), any(), any(), any(), path: any(named: 'path'))).thenAnswer((inv) async {
+    final id = inv.positionalArguments[1] as String;
+    final v = inv.positionalArguments[2] as int;
+    final path = inv.namedArguments[#path] as String? ?? (id == 'n1' ? ideas.path : plan.path);
+    return Saved(meta(id, path, version: v + 1));
+  });
+}
+
+Future<void> pumpWorkspace(WidgetTester tester, VaultSummary vault, {Size size = const Size(1400, 900)}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(ProviderScope(
+    overrides: [apiProvider.overrideWithValue(api)],
+    retry: (_, _) => null,
+    child: MaterialApp(home: WorkspaceScreen(vault: vault)),
+  ));
+  await tester.pumpAndSettle();
+}
+
+Future<void> openNote(WidgetTester tester, String title) async {
+  await tester.tap(find.text(title).first);
+  await tester.pumpAndSettle();
+}
+
+/// Unmount the workspace so panes flush and dispose before the test ends.
+Future<void> unmount(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox());
+  // markdown_widget's VisibilityDetector reports on a 500 ms timer; let it fire.
+  await tester.pump(const Duration(seconds: 1));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  setUp(() {
+    api = MockApi();
+    stubTree([ideas, plan, todo]);
+    stubNote(ideas, 'Hello world. See [[Plan|the plan]] and [[New Idea]].');
+    stubNote(plan, 'The plan body');
+    stubNote(todo, 'todo body');
+    stubSaves();
+  });
+
+  testWidgets('opening a note shows its body in the editor', (tester) async {
+    await pumpWorkspace(tester, editorVault);
+    expect(find.text('Pick a note, or create one.'), findsOneWidget);
+    await openNote(tester, 'Ideas');
+    expect(find.byKey(const Key('note-editor')), findsOneWidget);
+    expect(find.text('Hello world. See [[Plan|the plan]] and [[New Idea]].'), findsOneWidget);
+    expect(find.text('Ideas.md'), findsOneWidget); // path header
+    expect(find.text('Saved'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('editing saves 1 s after the last keystroke with If-Match = the note version',
+      (tester) async {
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Ideas');
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Changed');
+    await tester.pump();
+    expect(find.text('Unsaved'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 999));
+    verifyNever(() => api.saveNote(any(), any(), any(), any(), path: any(named: 'path')));
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pump();
+    verify(() => api.saveNote('v1', 'n1', 3, 'Changed')).called(1);
+    expect(find.text('Saved'), findsOneWidget);
+
+    // The next save carries the version the server returned.
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Changed again');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    verify(() => api.saveNote('v1', 'n1', 4, 'Changed again')).called(1);
+    await unmount(tester);
+  });
+
+  testWidgets('switching notes flushes pending text immediately', (tester) async {
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Ideas');
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Unsaved text');
+    await tester.pump(const Duration(milliseconds: 200));
+    await openNote(tester, 'Todo');
+    verify(() => api.saveNote('v1', 'n1', 3, 'Unsaved text')).called(1);
+    expect(find.text('todo body'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('viewer sees no edit, create, rename or delete controls', (tester) async {
+    await pumpWorkspace(tester, viewerVault);
+    expect(find.byKey(const Key('new-note')), findsNothing);
+    expect(find.byKey(const Key('new-folder')), findsNothing);
+    expect(find.byType(PopupMenuButton<Object?>), findsNothing);
+    expect(find.byTooltip('Note actions'), findsNothing);
+    expect(find.byTooltip('Folder actions'), findsNothing);
+    await openNote(tester, 'Ideas');
+    expect(find.byKey(const Key('note-editor')), findsNothing);
+    expect(find.byKey(const Key('toggle-preview')), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Read-only'), findsOneWidget);
+    expect(find.text('the plan'), findsOneWidget); // rendered preview
+    await tester.pump(const Duration(seconds: 3));
+    verifyNever(() => api.saveNote(any(), any(), any(), any(), path: any(named: 'path')));
+    await unmount(tester);
+  });
+
+  testWidgets('tapping a wikilink in preview opens the target note', (tester) async {
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Ideas');
+    await tester.tap(find.byKey(const Key('toggle-preview')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('note-editor')), findsNothing);
+    await tester.tap(find.text('the plan'));
+    await tester.pumpAndSettle();
+    verify(() => api.getNote('v1', 'n2')).called(1);
+    expect(find.text('The plan body'), findsOneWidget);
+    expect(find.text('Projects/Plan.md'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('an unresolved wikilink creates the note at newNotePathFor and opens it', (tester) async {
+    final created = meta('n9', 'New Idea.md');
+    when(() => api.createNote('v1', 'New Idea.md', body: any(named: 'body')))
+        .thenAnswer((_) async => note(created, ''));
+    stubNote(created, '');
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Ideas');
+    await tester.tap(find.byKey(const Key('toggle-preview')));
+    await tester.pumpAndSettle();
+    stubTree([ideas, plan, todo, created]);
+    await tester.tap(find.text('New Idea'));
+    await tester.pumpAndSettle();
+    verify(() => api.createNote('v1', 'New Idea.md')).called(1);
+    expect(find.text('New Idea.md'), findsWidgets);
+    await unmount(tester);
+  });
+
+  testWidgets('a viewer tapping an unresolved wikilink creates nothing', (tester) async {
+    await pumpWorkspace(tester, viewerVault);
+    await openNote(tester, 'Ideas');
+    await tester.tap(find.text('New Idea'));
+    await tester.pumpAndSettle();
+    verifyNever(() => api.createNote(any(), any(), body: any(named: 'body')));
+    expect(find.textContaining('read-only for you'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('a save conflict opens the dialog; Take theirs loads the server note', (tester) async {
+    when(() => api.saveNote('v1', 'n1', 3, 'Mine')).thenAnswer(
+      (_) async => Conflict(note(meta('n1', 'Ideas.md', version: 7), 'Theirs')),
+    );
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Ideas');
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Mine');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('This note changed somewhere else'), findsOneWidget);
+    await tester.tap(find.text('Take theirs'));
+    await tester.pumpAndSettle();
+    expect(find.text('Theirs'), findsOneWidget);
+    expect(find.text('Saved'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Theirs, edited');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    verify(() => api.saveNote('v1', 'n1', 7, 'Theirs, edited')).called(1);
+    await unmount(tester);
+  });
+
+  testWidgets('a save conflict: Keep mine re-saves my text with the server version', (tester) async {
+    when(() => api.saveNote('v1', 'n1', 3, 'Mine')).thenAnswer(
+      (_) async => Conflict(note(meta('n1', 'Ideas.md', version: 7), 'Theirs')),
+    );
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Ideas');
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Mine');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Keep mine'));
+    await tester.pumpAndSettle();
+    verify(() => api.saveNote('v1', 'n1', 7, 'Mine')).called(1);
+    expect(find.text('Saved'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('a failed save shows Error — retry, and retry re-sends', (tester) async {
+    var fail = true;
+    when(() => api.saveNote('v1', 'n1', 3, 'x')).thenAnswer((_) async {
+      if (fail) throw ApiException(503, 'busy');
+      return Saved(meta('n1', 'Ideas.md', version: 4));
+    });
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Ideas');
+    await tester.enterText(find.byKey(const Key('note-editor')), 'x');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('Error — retry'), findsOneWidget);
+    fail = false;
+    await tester.tap(find.text('Error — retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('rename to a taken path shows that the name is taken', (tester) async {
+    when(() => api.saveNote('v1', 'n3', 1, 'todo body', path: 'Ideas.md'))
+        .thenThrow(PathTakenException(409, 'path_taken'));
+    await pumpWorkspace(tester, editorVault);
+    await tester.tap(find.byKey(const ValueKey('note-menu:n3')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rename or move'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('prompt-field')), 'Ideas');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('name is taken'), findsOneWidget);
+  });
+
+  testWidgets('renaming the open note goes through its pane and refreshes the tree', (tester) async {
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Ideas');
+    await tester.tap(find.byKey(const ValueKey('note-menu:n1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rename or move'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('prompt-field')), 'Archive/Ideas 2');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    verify(() => api.saveNote('v1', 'n1', 3, any(), path: 'Archive/Ideas 2.md')).called(1);
+    expect(find.text('Archive/Ideas 2.md'), findsOneWidget);
+    verify(() => api.tree('v1')).called(greaterThan(1));
+    await unmount(tester);
+  });
+
+  testWidgets('delete is version-guarded; a conflict asks before deleting anyway', (tester) async {
+    when(() => api.deleteNote('v1', 'n3', version: 1))
+        .thenAnswer((_) async => Conflict(note(meta('n3', 'Todo.md', version: 2), 'newer')));
+    when(() => api.deleteNote('v1', 'n3')).thenAnswer((_) async => const Deleted());
+    await pumpWorkspace(tester, editorVault);
+    await tester.tap(find.byKey(const ValueKey('note-menu:n3')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete note'));
+    await tester.pumpAndSettle();
+    expect(find.text('This note changed since you opened it'), findsOneWidget);
+    await tester.tap(find.text('Delete anyway'));
+    await tester.pumpAndSettle();
+    verify(() => api.deleteNote('v1', 'n3')).called(1);
+  });
+
+  testWidgets('deleting a non-empty folder explains why it failed', (tester) async {
+    when(() => api.deleteFolder('v1', 'Projects')).thenThrow(ApiException(409, 'folder_not_empty'));
+    await pumpWorkspace(tester, editorVault);
+    await tester.tap(find.byKey(const ValueKey('folder-menu:Projects')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete folder'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete folder'));
+    await tester.pumpAndSettle();
+    expect(find.text('Folder not empty'), findsOneWidget);
+  });
+
+  testWidgets('new note creates it in the vault root and opens it', (tester) async {
+    final created = meta('n7', 'Groceries.md');
+    when(() => api.createNote('v1', 'Groceries.md', body: any(named: 'body')))
+        .thenAnswer((_) async => note(created, ''));
+    stubNote(created, '');
+    await pumpWorkspace(tester, editorVault);
+    await tester.tap(find.byKey(const Key('new-note')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('prompt-field')), 'Groceries');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(find.text('Groceries.md'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('a tag from the tags panel filters the tree until cleared', (tester) async {
+    await pumpWorkspace(tester, editorVault);
+    expect(find.text('Todo'), findsOneWidget);
+    tester.widget<TagsPanel>(find.byType(TagsPanel)).onTag('work');
+    await tester.pumpAndSettle();
+    expect(find.text('#work'), findsOneWidget);
+    expect(find.text('Todo'), findsNothing);
+    expect(find.text('Ideas'), findsOneWidget);
+    await tester.tap(find.byTooltip('Clear tag filter'));
+    await tester.pumpAndSettle();
+    expect(find.text('Todo'), findsOneWidget);
+  });
+
+  testWidgets('narrow layout puts the tree in a drawer', (tester) async {
+    await pumpWorkspace(tester, editorVault, size: const Size(600, 900));
+    expect(find.text('Todo'), findsNothing);
+    await tester.tap(find.byTooltip('Open navigation menu'));
+    await tester.pumpAndSettle();
+    await openNote(tester, 'Todo');
+    expect(find.text('todo body'), findsOneWidget);
+    expect(find.byType(Drawer), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('history restores a version and adopts it', (tester) async {
+    when(() => api.history('v1', 'n1')).thenAnswer((_) async => const [
+          HistoryEntry(version: 3, updatedAt: '', updatedBy: ''),
+          HistoryEntry(version: 2, updatedAt: '', updatedBy: ''),
+        ]);
+    when(() => api.historyVersion('v1', 'n1', 2))
+        .thenAnswer((_) async => note(meta('n1', 'Ideas.md', version: 2), 'Old text'));
+    when(() => api.restore('v1', 'n1', 3, 2)).thenAnswer((_) async => Saved(meta('n1', 'Ideas.md', version: 4)));
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Ideas');
+    stubNote(meta('n1', 'Ideas.md', version: 4), 'Old text');
+    await tester.tap(find.byTooltip('History'));
+    await tester.pumpAndSettle();
+    expect(find.text('Old text'), findsOneWidget);
+    await tester.tap(find.text('Restore version 2'));
+    await tester.pumpAndSettle();
+    verify(() => api.restore('v1', 'n1', 3, 2)).called(1);
+    expect(find.byKey(const Key('note-editor')), findsOneWidget);
+    expect(find.text('Old text'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Old text!');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    verify(() => api.saveNote('v1', 'n1', 4, 'Old text!')).called(1);
+    await unmount(tester);
+  });
+
+  testWidgets('viewer history has no restore button', (tester) async {
+    when(() => api.history('v1', 'n1')).thenAnswer((_) async => const [
+          HistoryEntry(version: 3, updatedAt: '', updatedBy: ''),
+          HistoryEntry(version: 2, updatedAt: '', updatedBy: ''),
+        ]);
+    when(() => api.historyVersion('v1', 'n1', 2))
+        .thenAnswer((_) async => note(meta('n1', 'Ideas.md', version: 2), 'Old text'));
+    await pumpWorkspace(tester, viewerVault);
+    await openNote(tester, 'Ideas');
+    await tester.tap(find.byTooltip('History'));
+    await tester.pumpAndSettle();
+    expect(find.text('Old text'), findsOneWidget);
+    expect(find.textContaining('Restore'), findsNothing);
+    await unmount(tester);
+  });
+}

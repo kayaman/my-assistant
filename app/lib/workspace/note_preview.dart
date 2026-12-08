@@ -1,0 +1,228 @@
+// Read-only markdown rendering of a note, with Obsidian syntax on top of GFM:
+// `[[target#heading|alias]]` becomes a tappable link and `![[name.ext]]` embeds an attachment.
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+// markdown is markdown_widget's parser; it is not re-exported, and pubspec is not ours.
+// ignore: depend_on_referenced_packages
+import 'package:markdown/markdown.dart' as m;
+import 'package:markdown_widget/markdown_widget.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../api/models.dart';
+import '../core/links.dart';
+import '../core/safe_href.dart';
+import '../providers.dart';
+
+const _wikilinkTag = 'obsidian-wikilink';
+const _embedTag = 'obsidian-embed';
+
+/// `[[...]]` and `![[...]]` on one line, no nested brackets (packages/core/src/markdown.ts).
+/// Inline code is safe: the parser consumes a code span before this syntax can see it, and
+/// fenced blocks are never inline-parsed.
+class _WikiSyntax extends m.InlineSyntax {
+  _WikiSyntax() : super(r'(!?)\[\[([^\]\[\n]*)\]\]');
+
+  @override
+  bool onMatch(m.InlineParser parser, Match match) {
+    final raw = match[2] ?? '';
+    final embed = match[1] == '!';
+    if ((embed ? embedTarget(raw) : parseWikilink(raw).target).isEmpty) return false;
+    parser.addNode(m.Element.empty(embed ? _embedTag : _wikilinkTag)..attributes['raw'] = raw);
+    return true;
+  }
+}
+
+class _WidgetNode extends SpanNode {
+  _WidgetNode(this.child);
+  final Widget child;
+  @override
+  InlineSpan build() => WidgetSpan(
+        alignment: PlaceholderAlignment.middle,
+        child: child,
+      );
+}
+
+/// Opens http(s)/mailto links outside the app; anything else is ignored (safeHref).
+Future<void> openExternal(String href) async {
+  final safe = safeHref(href);
+  if (safe == null) return;
+  await launchUrl(Uri.parse(safe), mode: LaunchMode.externalApplication);
+}
+
+class NotePreview extends StatelessWidget {
+  const NotePreview({
+    super.key,
+    required this.vault,
+    required this.body,
+    required this.isResolved,
+    required this.onWikilink,
+  });
+
+  final VaultSummary vault;
+  final String body;
+
+  /// Whether a raw wikilink (inside the brackets) points at an existing note.
+  final bool Function(String raw) isResolved;
+  final void Function(String raw) onWikilink;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final base = dark ? MarkdownConfig.darkConfig : MarkdownConfig.defaultConfig;
+    final config = base.copy(configs: [
+      if (dark) PreConfig.darkConfig,
+      LinkConfig(
+        style: TextStyle(color: Theme.of(context).colorScheme.primary, decoration: TextDecoration.underline),
+        onTap: openExternal,
+      ),
+    ]);
+    final generator = MarkdownGenerator(
+      inlineSyntaxList: [_WikiSyntax()],
+      generators: [
+        SpanNodeGeneratorWithTag(
+          tag: _wikilinkTag,
+          generator: (e, _, _) {
+            final raw = e.attributes['raw'] ?? '';
+            return _WidgetNode(WikilinkChip(raw: raw, resolved: isResolved(raw), onTap: () => onWikilink(raw)));
+          },
+        ),
+        SpanNodeGeneratorWithTag(
+          tag: _embedTag,
+          generator: (e, _, _) => _WidgetNode(AttachmentEmbed(vault: vault, name: embedTarget(e.attributes['raw'] ?? ''))),
+        ),
+      ],
+    );
+    return MarkdownWidget(
+      data: body,
+      config: config,
+      markdownGenerator: generator,
+      padding: const EdgeInsets.all(16),
+    );
+  }
+}
+
+class WikilinkChip extends StatelessWidget {
+  const WikilinkChip({super.key, required this.raw, required this.resolved, required this.onTap});
+  final String raw;
+  final bool resolved;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final link = parseWikilink(raw);
+    final scheme = Theme.of(context).colorScheme;
+    final label = link.alias ?? (link.heading == null ? link.target : '${link.target} › ${link.heading}');
+    return Tooltip(
+      message: resolved ? link.target : '${link.target} (not created yet)',
+      child: InkWell(
+        key: ValueKey('wikilink:$raw'),
+        onTap: onTap,
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 16,
+            color: resolved ? scheme.primary : scheme.primary.withValues(alpha: 0.55),
+            decoration: TextDecoration.underline,
+            decorationStyle: resolved ? TextDecorationStyle.solid : TextDecorationStyle.dashed,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Attachments of a vault; re-fetched whenever a preview that needs them is shown again.
+final vaultFilesProvider = FutureProvider.autoDispose.family<List<FileMeta>, String>(
+  (ref, vaultId) => ref.watch(apiProvider).listFiles(vaultId),
+);
+
+FileMeta? _findFile(List<FileMeta> files, String name) {
+  final key = name.toLowerCase();
+  for (final f in files) {
+    if (f.name.toLowerCase() == key) return f;
+  }
+  return null;
+}
+
+bool _isImage(FileMeta f) {
+  final t = f.contentType.toLowerCase();
+  // SVG is served as an attachment (it can carry script), so it is never shown inline.
+  return t.startsWith('image/') && t != 'image/svg+xml';
+}
+
+/// `![[name]]`: an inline image, or a chip that downloads the file.
+class AttachmentEmbed extends ConsumerWidget {
+  const AttachmentEmbed({super.key, required this.vault, required this.name});
+  final VaultSummary vault;
+  final String name;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final files = ref.watch(vaultFilesProvider(vault.id));
+    final file = switch (files) {
+      AsyncData(:final value) => _findFile(value, name),
+      _ => null,
+    };
+    if (files is AsyncLoading) {
+      return Chip(avatar: const Icon(Icons.attachment, size: 16), label: Text(name));
+    }
+    if (file == null || !file.ready) {
+      return Tooltip(
+        message: file == null ? 'No attachment named “$name”' : '“$name” hasn’t finished uploading',
+        child: Chip(
+          avatar: const Icon(Icons.link_off, size: 16),
+          label: Text(name, style: TextStyle(color: Theme.of(context).disabledColor)),
+        ),
+      );
+    }
+    final api = ref.read(apiProvider);
+    if (_isImage(file)) return _EmbeddedImage(key: ValueKey(file.id), vaultId: vault.id, file: file);
+    return ActionChip(
+      avatar: const Icon(Icons.download, size: 16),
+      label: Text(file.name),
+      tooltip: 'Download ${file.name}',
+      onPressed: () async {
+        final url = await api.fileUrl(vault.id, file.id, download: true);
+        await launchUrl(url, mode: LaunchMode.externalApplication);
+      },
+    );
+  }
+}
+
+class _EmbeddedImage extends ConsumerStatefulWidget {
+  const _EmbeddedImage({super.key, required this.vaultId, required this.file});
+  final String vaultId;
+  final FileMeta file;
+
+  @override
+  ConsumerState<_EmbeddedImage> createState() => _EmbeddedImageState();
+}
+
+class _EmbeddedImageState extends ConsumerState<_EmbeddedImage> {
+  late final Future<Uri> _url = ref.read(apiProvider).fileUrl(widget.vaultId, widget.file.id);
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uri>(
+        future: _url,
+        builder: (context, snap) {
+          final url = snap.data;
+          if (url == null) {
+            return SizedBox(
+              height: 48,
+              width: 48,
+              child: Center(
+                child: snap.hasError ? const Icon(Icons.broken_image) : const CircularProgressIndicator(),
+              ),
+            );
+          }
+          return ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 480),
+            child: Image.network(
+              url.toString(),
+              semanticLabel: widget.file.name,
+              errorBuilder: (_, _, _) => const Icon(Icons.broken_image),
+            ),
+          );
+        },
+      );
+}

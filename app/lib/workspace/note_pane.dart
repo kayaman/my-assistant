@@ -1,0 +1,359 @@
+// The editor for one note: header, edit/preview, autosave and its conflict handling.
+// Port of web/src/workspace/NotePane.tsx. One NotePane per open note: the workspace keys it
+// by note id, so switching notes disposes this state, which flushes pending text.
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../api/api.dart';
+import '../api/models.dart';
+import '../core/paths.dart';
+import '../providers.dart';
+import 'autosave.dart';
+import 'conflict_dialog.dart';
+import 'conflict_policy.dart';
+import 'note_preview.dart';
+
+class NotePane extends ConsumerStatefulWidget {
+  const NotePane({
+    super.key,
+    required this.vault,
+    required this.noteId,
+    required this.isResolved,
+    required this.onWikilink,
+    this.onMeta,
+    this.onMissing,
+  });
+
+  final VaultSummary vault;
+  final String noteId;
+  final bool Function(String raw) isResolved;
+  final void Function(String raw) onWikilink;
+
+  /// A save, rename or restore produced new metadata.
+  final void Function(NoteMeta meta)? onMeta;
+
+  /// The note does not exist (any more).
+  final VoidCallback? onMissing;
+
+  @override
+  ConsumerState<NotePane> createState() => NotePaneState();
+}
+
+class NotePaneState extends ConsumerState<NotePane> {
+  final _text = TextEditingController();
+  late final AppLifecycleListener _lifecycle;
+  late final NotesApi _api;
+
+  Note? _note;
+  Object? _loadError;
+  Autosaver? _saver;
+  AutosaveState? _save;
+  String _path = '';
+  bool _preview = false;
+
+  /// The conflict note already routed to the policy/dialog (identity), so it is asked once.
+  Note? _handledConflict;
+
+  bool get readOnly => widget.vault.role == Role.viewer;
+
+  /// The open note's path, once loaded.
+  String? get path => _note == null ? null : _path;
+
+  /// The last version the server confirmed for this note.
+  int? get version => _saver?.state.version ?? _note?.version;
+
+  @override
+  void initState() {
+    super.initState();
+    _api = ref.read(apiProvider);
+    _preview = readOnly;
+    _lifecycle = AppLifecycleListener(onInactive: _flushQuietly, onHide: _flushQuietly, onPause: _flushQuietly);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    final saver = _saver;
+    _saver = null;
+    // Leaving the note: save what's pending, then stop.
+    if (saver != null) unawaited(saver.flush().whenComplete(saver.dispose));
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _flushQuietly() => unawaited(flush());
+
+  Future<void> _load() async {
+    setState(() => _loadError = null);
+    try {
+      final note = await _api.getNote(widget.vault.id, widget.noteId);
+      if (!mounted) return;
+      _start(note);
+    } catch (e) {
+      if (!mounted) return;
+      if (e is NotFoundException) widget.onMissing?.call();
+      setState(() => _loadError = e);
+    }
+  }
+
+  /// Load [note] as the baseline. With [forceSave], its body is saved straight away.
+  void _start(Note note, {bool forceSave = false}) {
+    _saver?.dispose();
+    final vaultId = widget.vault.id;
+    final noteId = widget.noteId;
+    final api = _api;
+    final saver = readOnly
+        ? null
+        : Autosaver(
+            body: note.body,
+            version: note.version,
+            save: (body, version) async {
+              final r = await api.saveNote(vaultId, noteId, version, body);
+              if (r is Saved) widget.onMeta?.call(r.meta);
+              return r;
+            },
+            onChange: _onSaveState,
+          );
+    setState(() {
+      _note = note;
+      _path = note.path;
+      _saver = saver;
+      _save = saver?.state;
+      _handledConflict = null;
+      _text.text = note.body;
+    });
+    if (forceSave) unawaited(saver?.keepMine(note.version));
+  }
+
+  void _onSaveState(AutosaveState s) {
+    if (!mounted) return;
+    setState(() => _save = s);
+    final server = s.conflict;
+    if (s.status == AutosaveStatus.conflict && server != null && !identical(server, _handledConflict)) {
+      _handledConflict = server;
+      // Decide after this frame: the dialog needs a settled tree to open over.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _handleConflict(server));
+    }
+  }
+
+  Future<void> _handleConflict(Note server) async {
+    final saver = _saver;
+    if (!mounted || saver == null || saver.state.status != AutosaveStatus.conflict) return;
+    if (saver.text == server.body) {
+      saver.adoptServer(server.version, server.body);
+      return;
+    }
+    switch (resolveConflict(saver.text, server)) {
+      case KeepMineChoice():
+        await saver.keepMine(server.version);
+      case TakeTheirsChoice():
+        _start(server);
+      case MergeChoice(:final body):
+        _start(server.withBody(body), forceSave: true);
+      case AskChoice():
+        await openConflictDialog();
+    }
+  }
+
+  /// Show the conflict dialog for the open conflict (also reachable from the status chip).
+  Future<void> openConflictDialog() async {
+    final saver = _saver;
+    final server = saver?.state.conflict;
+    if (saver == null || server == null) return;
+    final action = await showConflictDialog(context, local: saver.text, server: server);
+    if (!mounted || !identical(_saver, saver)) return;
+    switch (action) {
+      case ConflictAction.keepMine:
+        await saver.keepMine(server.version);
+      case ConflictAction.takeTheirs:
+        _start(server);
+      case null:
+        break; // stays in conflict; the status chip reopens the dialog
+    }
+  }
+
+  /// Save pending text now (note switch, app pause, before structural changes).
+  Future<void> flush() => _saver?.flush() ?? Future.value();
+
+  /// Stop autosaving (the note was deleted).
+  void discard() {
+    _saver?.dispose();
+    _saver = null;
+  }
+
+  /// Rename or move this note. Returns an error message to show, or null on success.
+  Future<String?> moveTo(String newPath) async {
+    final saver = _saver;
+    if (saver == null) return _note == null ? 'The note is still loading.' : 'This vault is read-only for you.';
+    await saver.flush();
+    if (saver.state.status == AutosaveStatus.conflict) return 'Resolve the save conflict first.';
+    final body = saver.text;
+    try {
+      final r = await _api.saveNote(widget.vault.id, widget.noteId, saver.state.version, body, path: newPath);
+      switch (r) {
+        case Saved(:final meta):
+          saver.setVersion(meta.version, body);
+          if (mounted) setState(() => _path = meta.path);
+          widget.onMeta?.call(meta);
+          return null;
+        case Conflict():
+          return 'This note was changed on another device. Reopen it, then try again.';
+        case Deleted():
+          return 'This note no longer exists.';
+      }
+    } on PathTakenException {
+      return 'That name is taken: there is already a note at “${titleFromPath(newPath)}”.';
+    }
+  }
+
+  /// Restore an older [restoreVersion]. Returns an error message to show, or null.
+  Future<String?> restore(int restoreVersion) async {
+    final saver = _saver;
+    if (saver == null) return 'This vault is read-only for you.';
+    await saver.flush();
+    if (saver.state.status == AutosaveStatus.conflict) return 'Resolve the save conflict first.';
+    final r = await _api.restore(widget.vault.id, widget.noteId, saver.state.version, restoreVersion);
+    switch (r) {
+      case Saved(:final meta):
+        widget.onMeta?.call(meta);
+        final fresh = await _api.getNote(widget.vault.id, widget.noteId);
+        if (mounted) _start(fresh);
+        return null;
+      case Conflict(:final current):
+        return 'This note changed meanwhile (now version ${current.version}). '
+            'Check the latest text, then restore again.';
+      case Deleted():
+        return 'This note no longer exists.';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final note = _note;
+    if (note == null) {
+      final err = _loadError;
+      if (err == null) return const Center(child: CircularProgressIndicator());
+      return Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(err is NotFoundException ? 'This note no longer exists.' : 'Couldn’t open this note.'),
+          if (err is! NotFoundException)
+            TextButton(onPressed: _load, child: const Text('Try again')),
+        ]),
+      );
+    }
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+          child: Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(titleFromPath(_path), style: theme.textTheme.titleLarge, overflow: TextOverflow.ellipsis),
+                Text(_path, style: theme.textTheme.bodySmall, overflow: TextOverflow.ellipsis),
+              ]),
+            ),
+            SaveStatusChip(
+              state: _save,
+              readOnly: readOnly,
+              onRetry: () => unawaited(_saver?.retry()),
+              onResolve: openConflictDialog,
+            ),
+            if (!readOnly)
+              IconButton(
+                key: const Key('toggle-preview'),
+                tooltip: _preview ? 'Edit' : 'Preview',
+                icon: Icon(_preview ? Icons.edit : Icons.visibility),
+                onPressed: () => setState(() => _preview = !_preview),
+              ),
+          ]),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: _preview || readOnly
+              ? NotePreview(
+                  vault: widget.vault,
+                  body: _saver?.text ?? note.body,
+                  isResolved: widget.isResolved,
+                  onWikilink: widget.onWikilink,
+                )
+              : Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: TextField(
+                    key: const Key('note-editor'),
+                    controller: _text,
+                    maxLines: null,
+                    expands: true,
+                    textAlignVertical: TextAlignVertical.top,
+                    keyboardType: TextInputType.multiline,
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 14, height: 1.4),
+                    decoration: const InputDecoration(border: InputBorder.none, hintText: 'Start writing…'),
+                    onChanged: (t) => _saver?.edit(t),
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+extension on Note {
+  Note withBody(String body) => Note(
+        id: id, path: path, title: title, tags: tags, version: version,
+        updatedAt: updatedAt, updatedBy: updatedBy, body: body,
+      );
+}
+
+/// Saved / Saving… / Unsaved / Conflict / Error-retry.
+class SaveStatusChip extends StatelessWidget {
+  const SaveStatusChip({
+    super.key,
+    required this.state,
+    required this.readOnly,
+    required this.onRetry,
+    required this.onResolve,
+  });
+  final AutosaveState? state;
+  final bool readOnly;
+  final VoidCallback onRetry;
+  final VoidCallback onResolve;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    if (readOnly) return _label(context, Icons.lock_outline, 'Read-only', scheme.outline);
+    final s = state;
+    if (s == null) return const SizedBox.shrink();
+    return switch (s.status) {
+      AutosaveStatus.saved => _label(context, Icons.check, 'Saved', scheme.outline),
+      AutosaveStatus.dirty => _label(context, Icons.edit_note, 'Unsaved', scheme.outline),
+      AutosaveStatus.saving => _label(context, Icons.sync, 'Saving…', scheme.outline),
+      AutosaveStatus.conflict => TextButton.icon(
+          key: const Key('save-status'),
+          onPressed: onResolve,
+          icon: Icon(Icons.warning_amber, color: scheme.error),
+          label: Text('Conflict', style: TextStyle(color: scheme.error)),
+        ),
+      AutosaveStatus.error => TextButton.icon(
+          key: const Key('save-status'),
+          onPressed: onRetry,
+          icon: Icon(Icons.error_outline, color: scheme.error),
+          label: Text('Error — retry', style: TextStyle(color: scheme.error)),
+        ),
+    };
+  }
+
+  Widget _label(BuildContext context, IconData icon, String text, Color color) => Padding(
+        key: const Key('save-status'),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 4),
+          Text(text, style: TextStyle(color: color)),
+        ]),
+      );
+}
