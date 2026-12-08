@@ -1,6 +1,36 @@
-// Note and folder downloads: pure helpers (file names, which attachments a note embeds).
+// Note and folder downloads: pure helpers (file names, which attachments a note embeds, the
+// note's zip).
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart';
+
 import '../../api/models.dart';
 import '../../core/notetext.dart';
+
+/// Where a zip keeps attachments: backend/src/jobs/export.ts ATTACHMENTS_DIR, so the embeds
+/// resolve unchanged when the zip is opened as an Obsidian vault (or imported again).
+const attachmentsDir = 'attachments';
+
+typedef ZipAttachment = ({String name, List<int> bytes});
+
+/// A zip of one note: [body] as `<noteName>` at the root, each attachment under
+/// `attachments/<name>`. A name used twice (case-insensitive, as the export does) is kept
+/// once, the first one winning; '/' and '\' in a name become '_'.
+Uint8List buildNoteZip({
+  required String noteName,
+  required String body,
+  required List<ZipAttachment> attachments,
+}) {
+  final archive = Archive()..add(ArchiveFile.string(noteName, body));
+  final used = <String>{noteName.toLowerCase()};
+  for (final a in attachments) {
+    final path = '$attachmentsDir/${a.name.replaceAll(RegExp(r'[/\\]'), '_')}';
+    if (!used.add(path.toLowerCase())) continue;
+    // Most attachments (images, pdfs, media) are compressed already.
+    archive.add(ArchiveFile.bytes(path, a.bytes)..compression = CompressionType.none);
+  }
+  return ZipEncoder().encodeBytes(archive);
+}
 
 final _unsafe = RegExp(r'[/\\:*?"<>|\x00-\x1f\x7f]');
 final _spaces = RegExp(r' {2,}');
