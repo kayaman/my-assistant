@@ -66,7 +66,16 @@ export function jwtVerifier(): Verifier {
 }
 
 export type AuthResult =
-  | { ok: true; sub: string; token: string; scopes: string[]; clientId: string; exp?: number }
+  | {
+      ok: true;
+      sub: string;
+      token: string;
+      scopes: string[];
+      clientId: string;
+      exp?: number;
+      /** Same for every token of one sign-in (refreshes included): the Claude connection. */
+      originJti?: string;
+    }
   | {
       ok: false;
       status: 401 | 403 | 503;
@@ -110,7 +119,16 @@ export async function authenticate(authorization: string | undefined): Promise<A
         challenge: challenge('insufficient_scope'),
       };
     }
-    return { ok: true, sub: p.sub, token, scopes, clientId: String(p.client_id), exp: p.exp };
+    const originJti = typeof p.origin_jti === 'string' && p.origin_jti ? p.origin_jti : undefined;
+    return {
+      ok: true,
+      sub: p.sub,
+      token,
+      scopes,
+      clientId: String(p.client_id),
+      exp: p.exp,
+      ...(originJti ? { originJti } : {}),
+    };
   } catch (err) {
     if (err instanceof FetchError) {
       // The pool's JWKS could not be fetched: our problem, not the token's.

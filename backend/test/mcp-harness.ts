@@ -23,6 +23,8 @@ export const { call, mkNote, world } = harness;
 export type { World } from './harness';
 
 const { handler } = await import('../src/handlers/mcp');
+const { ddb, TABLE } = await import('../src/db/client');
+const { PutCommand } = await import('@aws-sdk/lib-dynamodb');
 const { jwtVerifier } = await import('../src/mcp/auth');
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -51,6 +53,8 @@ export function token(over: Record<string, unknown> = {}): string {
     username: 'google_1',
     ...over,
   };
+  // One Claude connection per user by default (see tool(), which approves it).
+  if (!('origin_jti' in over)) claims.origin_jti = `conn-${String(claims.sub)}`;
   for (const [k, v] of Object.entries(claims)) if (v === undefined) delete claims[k];
   const head = b64({ alg: 'RS256', kid: KID });
   const body = b64(claims);
@@ -116,12 +120,41 @@ export type ToolRes = {
   json: any;
 };
 
-/** tools/call; `json` is the text content parsed as JSON when it is JSON. */
+/** Stores `sub`'s default connection (token()'s origin_jti) as approved, unless it exists. */
+export async function approveDefaultConnection(sub: string): Promise<void> {
+  const id = `conn-${sub}`;
+  try {
+    await ddb.send(
+      new PutCommand({
+        TableName: TABLE,
+        Item: {
+          PK: `USER#${sub}`,
+          SK: `MCPCONN#${id}`,
+          type: 'McpConn',
+          id,
+          userId: sub,
+          status: 'approved',
+          createdAt: new Date().toISOString(),
+          approvedAt: new Date().toISOString(),
+        },
+        ConditionExpression: 'attribute_not_exists(PK)',
+      }),
+    );
+  } catch (err) {
+    if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+  }
+}
+
+/**
+ * tools/call as `sub`'s default (approved) connection; `json` is the text content parsed as
+ * JSON when it is JSON.
+ */
 export async function tool(
   name: string,
   args: Record<string, unknown>,
   sub = 'u1',
 ): Promise<ToolRes> {
+  await approveDefaultConnection(sub);
   const res = await rpc('tools/call', { name, arguments: args }, { sub });
   if (res.status !== 200) throw new Error(`tools/call ${name}: HTTP ${res.status} ${res.body}`);
   const result = res.json.result as
