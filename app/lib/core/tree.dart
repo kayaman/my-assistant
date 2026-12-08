@@ -1,0 +1,69 @@
+// Dart port of web/src/tree.ts: nest the flat `GET /tree` lists.
+import '../api/models.dart';
+
+sealed class TreeNode {
+  const TreeNode(this.name, this.path);
+  final String name;
+  final String path;
+}
+
+class FolderNode extends TreeNode {
+  FolderNode(super.name, super.path);
+  final List<TreeNode> children = [];
+}
+
+class NoteNode extends TreeNode {
+  NoteNode(this.note) : super(note.title, note.path);
+  final NoteMeta note;
+}
+
+int _compareNames(String a, String b) {
+  final c = a.toLowerCase().compareTo(b.toLowerCase());
+  return c != 0 ? c : a.compareTo(b);
+}
+
+/// Folders sort before notes, each alphabetically (case-insensitive).
+/// With [tag], only notes carrying it are kept, and only folders that contain one.
+List<TreeNode> buildTree(List<String> folders, List<NoteMeta> notes, {String? tag}) {
+  final root = FolderNode('', '');
+  // Keyed case-insensitively: 'Projects' and 'projects/x.md' share one node. The first
+  // casing seen wins, and the folder list is read before note paths, so its casing is preferred.
+  final byPath = <String, FolderNode>{'': root};
+
+  FolderNode ensure(String path) {
+    final hit = byPath[path.toLowerCase()];
+    if (hit != null) return hit;
+    final cut = path.lastIndexOf('/');
+    final parent = ensure(cut < 0 ? '' : path.substring(0, cut));
+    final name = path.substring(cut + 1);
+    final f = FolderNode(name, parent.path.isEmpty ? name : '${parent.path}/$name');
+    parent.children.add(f);
+    byPath[path.toLowerCase()] = f;
+    return f;
+  }
+
+  final shown = tag == null ? notes : notes.where((n) => n.tags.contains(tag));
+  if (tag == null) {
+    for (final f in folders) {
+      ensure(f);
+    }
+  }
+  for (final n in shown) {
+    final cut = n.path.lastIndexOf('/');
+    ensure(cut < 0 ? '' : n.path.substring(0, cut)).children.add(NoteNode(n));
+  }
+
+  void sort(List<TreeNode> nodes) {
+    nodes.sort((a, b) {
+      if (a is FolderNode && b is NoteNode) return -1;
+      if (a is NoteNode && b is FolderNode) return 1;
+      return _compareNames(a.name, b.name);
+    });
+    for (final n in nodes) {
+      if (n is FolderNode) sort(n.children);
+    }
+  }
+
+  sort(root.children);
+  return root.children;
+}
