@@ -11,7 +11,7 @@ Vaults: every tool except list_vaults takes a "vault" argument: the vault id or 
 
 Notes: a "note" argument may be the note id, its path inside the vault ("Projects/Plan.md"; ".md" optional, any case) or its title (the file name without ".md", resolved like a [[wikilink]]). When a title matches several notes you get the candidate paths: retry with the full path or the id.
 
-Versions: every note has a version number that grows by one on each save. update_note needs expected_version = the version you last read; if the note changed meanwhile you get a conflict with the current version: read it again with read_note, merge, and retry. Nothing is ever overwritten blindly. To add text without replacing the note, prefer append_to_note (it handles concurrent edits itself). To tick a task, use set_task with the line and text from list_tasks or read_note.
+Versions: every note has a version number that grows by one on each save. update_note needs expected_version = the version you last read, and you should also pass expected_id = the id of the note you read, so a different note now at that path or title is never overwritten; if the note changed meanwhile you get a conflict with the current version: read it again with read_note, merge, and retry. Nothing is ever overwritten blindly. To add text without replacing the note, prefer append_to_note (it handles concurrent edits itself). To tick a task, use set_task with the line and text from list_tasks or read_note.
 
 Search and the task list are updated a few seconds after a change. There are no tools to delete, move or share notes.`;
 

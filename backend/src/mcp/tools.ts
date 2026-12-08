@@ -359,7 +359,7 @@ export function registerTools(server: McpServer, sub: string): void {
     'update_note',
     {
       title: 'Replace a note',
-      description: `Replaces a note's whole body. expected_version must be the version you last read; if the note changed since, nothing is saved and you get the current version to re-read and merge. Notes longer than ${MAX_BODY_CHARS} characters (truncated by read_note) cannot be replaced: use append_to_note or set_task.`,
+      description: `Replaces a note's whole body. expected_version must be the version you last read; if the note changed since, nothing is saved and you get the current version to re-read and merge. Pass expected_id = the note id you read (read_note and list_notes return it) so that a different note now at the same path or title is refused instead of overwritten. Notes longer than ${MAX_BODY_CHARS} characters (truncated by read_note) cannot be replaced: use append_to_note or set_task.`,
       inputSchema: z.object({
         vault: vaultArg,
         note: noteArg,
@@ -369,13 +369,25 @@ export function registerTools(server: McpServer, sub: string): void {
           .int()
           .min(1)
           .describe('The version from your last read_note of this note.'),
+        expected_id: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'The note id from your last read_note (recommended): if the path or title now names another note, nothing is saved.',
+          ),
       }),
       annotations: REPLACE,
     },
-    ({ vault, note, body, expected_version }) =>
+    ({ vault, note, body, expected_version, expected_id }) =>
       run('update_note', async () => {
         const vr = await resolveVault(sub, vault, 'editor');
         const item = await resolveNote(vr, note);
+        if (expected_id !== undefined && item.id !== expected_id) {
+          throw new ToolError(
+            `This note was replaced since you read it; re-read it. ${quoted(note)} is now the note ${item.id} (${quoted(item.path)}), not ${expected_id}; nothing was saved.`,
+          );
+        }
         // read_note cut this body, so a replacement built from it would drop the rest.
         const cur = await readNote(vr.id, item);
         if (cur.body.length > MAX_BODY_CHARS) {

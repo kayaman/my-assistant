@@ -330,6 +330,53 @@ describe('update_note', () => {
     expect((await body(n.id)).body).toBe('two');
   });
 
+  it('expected_id: a note replaced at the same path since the read is refused', async () => {
+    const old = await mkNote('a.md', 'one');
+    await call('DELETE /api/vaults/{vaultId}/notes/{noteId}', { params: { noteId: old.id } });
+    const fresh = await mkNote('a.md', 'someone else');
+    expect(fresh.id).not.toBe(old.id);
+    const res = await tool('update_note', {
+      vault: 'v1',
+      note: 'a.md',
+      body: 'mine',
+      expected_version: 1,
+      expected_id: old.id,
+    });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/replaced since you read it; re-read it/);
+    expect((await body(fresh.id)).body).toBe('someone else');
+  });
+
+  it('expected_id: the matching id saves', async () => {
+    const n = await mkNote('a.md', 'one');
+    const res = await tool('update_note', {
+      vault: 'v1',
+      note: 'a',
+      body: 'two',
+      expected_version: 1,
+      expected_id: n.id,
+    });
+    expect(res.isError).toBe(false);
+    expect((await body(n.id)).body).toBe('two');
+  });
+
+  it('expected_id is in the schema; the description and instructions ask for it', async () => {
+    const list = await rpc('tools/list');
+    const upd = (
+      list.json.result as {
+        tools: { name: string; description: string; inputSchema: { properties: object } }[];
+      }
+    ).tools.find((t) => t.name === 'update_note');
+    expect(upd?.inputSchema.properties).toHaveProperty('expected_id');
+    expect(upd?.description).toMatch(/expected_id/);
+    const init = await rpc('initialize', {
+      protocolVersion: '2025-11-25',
+      capabilities: {},
+      clientInfo: { name: 'test', version: '1' },
+    });
+    expect((init.json.result as { instructions: string }).instructions).toMatch(/expected_id/);
+  });
+
   it('a note longer than read_note shows is refused (its body was cut), nothing saved', async () => {
     const big = 'x'.repeat(100_001);
     const n = await mkNote('big.md', big);
