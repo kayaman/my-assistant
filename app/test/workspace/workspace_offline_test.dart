@@ -373,6 +373,29 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('on a phone the status is a strip under the app bar, not another action', (tester) async {
+    await pump(tester);
+    await unmount(tester);
+    goOffline();
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1.0;
+    container = ProviderContainer(
+      overrides: [apiProvider.overrideWithValue(api), offlineStorageProvider.overrideWithValue(storage)],
+      retry: (_, _) => null,
+    );
+    await container.read(meProvider.future);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: const MaterialApp(home: WorkspaceScreen(vault: editorVault)),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Offline'), findsOneWidget);
+    final bar = tester.widget<AppBar>(find.byType(AppBar));
+    expect(bar.bottom, isNotNull);
+    expect(find.descendant(of: find.byType(Chip), matching: find.text('Offline')), findsNothing);
+    await unmount(tester);
+  });
+
   testWidgets('online with changes waiting shows Syncing…', (tester) async {
     await pump(tester);
     await openNote(tester, 'Ideas');

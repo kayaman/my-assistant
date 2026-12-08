@@ -901,10 +901,14 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     final online = sync?.online ?? true;
     String hint(String label) => online ? label : '$label ($onlineOnlyHint)';
     final wide = MediaQuery.sizeOf(context).width >= wideLayoutBreakpoint;
+    final strip = !wide && sync != null && describeSync(sync) != null;
     final appBar = AppBar(
       title: Text(_vault.name),
+      bottom: strip
+          ? PreferredSize(preferredSize: const Size.fromHeight(28), child: SyncStatusChip(status: sync, banner: true))
+          : null,
       actions: [
-        if (sync != null) SyncStatusChip(status: sync),
+        if (wide && sync != null) SyncStatusChip(status: sync),
         IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: _openSearch),
         if (_canEdit) IconButton(tooltip: 'Today’s note', icon: const Icon(Icons.today), onPressed: _openDaily),
         if (wide) ...[
@@ -960,41 +964,67 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   }
 }
 
-/// App bar status of the vault's sync (M10): nothing while online with nothing waiting.
+/// What the sync status says: (icon, label, tooltip), or null when there is nothing to
+/// say (online, nothing waiting).
+(IconData, String, String)? describeSync(SyncStatus s) {
+  final waiting = s.pending - s.conflicts;
+  if (!s.online) {
+    return (
+      Icons.cloud_off,
+      s.pending == 0 ? 'Offline' : 'Offline · ${s.pending} waiting',
+      'No connection. Notes open from this device; edits and new notes are kept here '
+          'and sent when you are back online.',
+    );
+  }
+  if (waiting > 0) return (Icons.sync, 'Syncing…', 'Sending changes made offline.');
+  if (s.conflicts > 0) {
+    return (
+      Icons.warning_amber,
+      s.conflicts == 1 ? '1 conflict' : '${s.conflicts} conflicts',
+      'Changes made offline met newer versions. Open the note to choose.',
+    );
+  }
+  return null;
+}
+
+/// The vault's sync status (M10): a chip in the app bar on wide screens, a strip under it
+/// ([banner]) on phones, where the app bar has no room left. Nothing while online with
+/// nothing waiting.
 class SyncStatusChip extends StatelessWidget {
-  const SyncStatusChip({super.key, required this.status});
+  const SyncStatusChip({super.key, required this.status, this.banner = false});
   final SyncStatus status;
+  final bool banner;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final s = status;
-    final waiting = s.pending - s.conflicts;
-    final (IconData, String, String)? shown = !s.online
-        ? (
-            Icons.cloud_off,
-            s.pending == 0 ? 'Offline' : 'Offline · ${s.pending} waiting',
-            'No connection. Notes open from this device; edits and new notes are kept here '
-                'and sent when you are back online.',
-          )
-        : waiting > 0
-            ? (Icons.sync, 'Syncing…', 'Sending changes made offline.')
-            : s.conflicts > 0
-                ? (
-                    Icons.warning_amber,
-                    s.conflicts == 1 ? '1 conflict' : '${s.conflicts} conflicts',
-                    'Changes made offline met newer versions. Open the note to choose.',
-                  )
-                : null;
+    final shown = describeSync(status);
     if (shown == null) return const SizedBox.shrink();
     final (icon, label, tip) = shown;
+    final scheme = Theme.of(context).colorScheme;
+    final color = status.online ? scheme.primary : scheme.error;
+    if (banner) {
+      return Tooltip(
+        message: tip,
+        child: Container(
+          key: const Key('sync-status'),
+          height: 28,
+          color: scheme.surfaceContainerHighest,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(children: [
+            Icon(icon, size: 16, color: color),
+            const SizedBox(width: 8),
+            Expanded(child: Text(label, overflow: TextOverflow.ellipsis)),
+          ]),
+        ),
+      );
+    }
     return Tooltip(
       message: tip,
       child: Padding(
         key: const Key('sync-status'),
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: Chip(
-          avatar: Icon(icon, size: 16, color: s.online ? scheme.primary : scheme.error),
+          avatar: Icon(icon, size: 16, color: color),
           label: Text(label),
           visualDensity: VisualDensity.compact,
         ),
