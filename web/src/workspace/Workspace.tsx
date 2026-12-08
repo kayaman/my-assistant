@@ -13,6 +13,7 @@ import type { PaletteMode } from '../search/fullText';
 import { nextVaultAfterLeaving } from '../sharing/model';
 import { ShareDialog } from '../sharing/ShareDialog';
 import { ConfirmDialog, PromptDialog } from '../ui/Modal';
+import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { Header } from './Header';
 import { HistoryDrawer } from './HistoryDrawer';
 import { type NoteController, NotePane } from './NotePane';
@@ -31,7 +32,8 @@ type Dialog =
   | { kind: 'delete'; changed?: Note }
   | { kind: 'history' }
   | { kind: 'switcher'; mode?: PaletteMode }
-  | { kind: 'share' };
+  | { kind: 'share' }
+  | { kind: 'deleteAccount' };
 
 const NARROW = '(max-width: 860px)';
 const isNarrow = () => matchMedia(NARROW).matches;
@@ -277,6 +279,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         onRetrySave={() => void ctl.current?.flush()}
         onFolder={() => setPanes({ ...panes, left: true })}
         onSignOut={onSignOut}
+        onDeleteAccount={() => {
+          void meQ.refetch(); // list the vaults the user owns right now, not 15 s ago
+          setDialog({ kind: 'deleteAccount' });
+        }}
       />
 
       {narrowDrawer && (
@@ -550,6 +556,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           }}
         />
       )}
+      {dialog?.kind === 'deleteAccount' && <DeleteAccountDialog me={me} onClose={close} />}
+
       {dialog?.kind === 'share' && vault && (
         <ShareDialog
           vault={vault}

@@ -16,7 +16,7 @@ export function oidcSettings(origin: string, env: AuthEnv): UserManagerSettings 
     redirect_uri: `${origin}/callback`,
     response_type: 'code',
     scope: 'openid email profile',
-    // Skip the Cognito provider chooser: Google is the only way in.
+    // Skip the Cognito provider chooser: Google by default; signIn() overrides it per button.
     extraQueryParams: { identity_provider: 'Google' },
     automaticSilentRenew: true,
   };
@@ -40,9 +40,51 @@ export function userManager(): UserManager {
   return manager;
 }
 
-export async function signOut(): Promise<void> {
+/** Cognito federated identity providers the sign-in screen can start at. */
+export type IdentityProvider = 'Google' | 'SignInWithApple';
+
+/** Per-call args replace the settings' extraQueryParams, so each button picks its provider. */
+export function signinArgs(provider: IdentityProvider) {
+  return { extraQueryParams: { identity_provider: provider } };
+}
+
+const PROVIDER_KEY = 'notes.identityProvider';
+
+/** The provider this device last signed in with, so a re-sign-in after a 401 goes back to it. */
+function lastProvider(): IdentityProvider {
+  try {
+    return globalThis.localStorage.getItem(PROVIDER_KEY) === 'SignInWithApple'
+      ? 'SignInWithApple'
+      : 'Google';
+  } catch {
+    return 'Google';
+  }
+}
+
+export function signIn(provider: IdentityProvider = 'Google'): Promise<void> {
+  try {
+    globalThis.localStorage.setItem(PROVIDER_KEY, provider);
+  } catch {
+    // storage disabled: a later re-sign-in falls back to Google
+  }
+  return userManager().signinRedirect(signinArgs(provider));
+}
+
+/** Sign in with Apple is opt-in per build: VITE_APPLE_ENABLED=1. */
+export function appleSignInEnabled(
+  env: { VITE_APPLE_ENABLED?: string } = import.meta.env,
+): boolean {
+  return env.VITE_APPLE_ENABLED === '1';
+}
+
+/** Drops the tokens on this device only, without the Cognito hosted-UI logout redirect. */
+export async function signOutLocally(): Promise<void> {
   await userManager().removeUser();
   resetRedirect(globalThis.sessionStorage);
+}
+
+export async function signOut(): Promise<void> {
+  await signOutLocally();
   globalThis.location.assign(logoutUrl(globalThis.location.origin, authEnv));
 }
 
@@ -69,8 +111,19 @@ async function redirectToSignIn(): Promise<never> {
       'Signed in, but the API still rejects the session (401). Sign out and try again.',
     );
   }
-  await userManager().signinRedirect();
+  await userManager().signinRedirect(signinArgs(lastProvider()));
   throw new Error('redirecting to sign-in');
+}
+
+/** 401 { error: 'account_deleted' }; reads a clone, so the body stays readable. */
+export async function isAccountDeletedResponse(res: Response): Promise<boolean> {
+  if (res.status !== 401) return false;
+  try {
+    const body = (await res.clone().json()) as { error?: unknown } | null;
+    return body?.error === 'account_deleted';
+  } catch {
+    return false;
+  }
 }
 
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
@@ -79,6 +132,9 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${user.access_token}`);
   const res = await fetch(path, { ...init, headers });
+  // A deleted account must not bounce through sign-in (Google SSO would silently create a
+  // fresh account): hand the 401 to the API client, which ends the session locally.
+  if (await isAccountDeletedResponse(res)) return res;
   if (res.status === 401) return redirectToSignIn();
   resetRedirect(globalThis.sessionStorage);
   return res;

@@ -18,6 +18,7 @@ type Props = {
   onRetrySave: () => void;
   onFolder: (path: string) => void;
   onSignOut: () => void;
+  onDeleteAccount: () => void;
 };
 
 function useOnline() {
@@ -122,7 +123,12 @@ export function Header(props: Props) {
           buttonClassName="avatar"
           button={<span aria-hidden="true">{initials || '?'}</span>}
           align="end"
-          items={[{ heading: props.user.email }, { label: 'Sign out', onSelect: props.onSignOut }]}
+          items={[
+            { heading: props.user.email },
+            { label: 'Sign out', onSelect: props.onSignOut },
+            { separator: true },
+            { label: 'Delete account…', onSelect: props.onDeleteAccount, danger: true },
+          ]}
         />
       </div>
     </header>

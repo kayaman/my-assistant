@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { logoutUrl, oidcSettings, resetRedirect, takeRedirect } from '../src/auth';
+import {
+  appleSignInEnabled,
+  isAccountDeletedResponse,
+  logoutUrl,
+  oidcSettings,
+  resetRedirect,
+  signinArgs,
+  takeRedirect,
+} from '../src/auth';
 
 const env = { poolId: 'us-east-1_abc', clientId: 'client123', authDomain: 'auth.notes.magj.dev' };
 
@@ -51,5 +59,39 @@ describe('sign-in redirect guard', () => {
     takeRedirect(s);
     resetRedirect(s);
     expect(takeRedirect(s)).toBe(true);
+  });
+});
+
+describe('sign-in providers', () => {
+  it('starts the PKCE flow straight at Google by default', () => {
+    expect(signinArgs('Google')).toEqual({ extraQueryParams: { identity_provider: 'Google' } });
+  });
+  it('sends identity_provider SignInWithApple for the Apple button', () => {
+    expect(signinArgs('SignInWithApple')).toEqual({
+      extraQueryParams: { identity_provider: 'SignInWithApple' },
+    });
+  });
+  it('offers Apple only when VITE_APPLE_ENABLED is exactly "1"', () => {
+    expect(appleSignInEnabled({})).toBe(false);
+    expect(appleSignInEnabled({ VITE_APPLE_ENABLED: '' })).toBe(false);
+    expect(appleSignInEnabled({ VITE_APPLE_ENABLED: '0' })).toBe(false);
+    expect(appleSignInEnabled({ VITE_APPLE_ENABLED: 'true' })).toBe(false);
+    expect(appleSignInEnabled({ VITE_APPLE_ENABLED: '1' })).toBe(true);
+  });
+});
+
+describe('isAccountDeletedResponse', () => {
+  const res = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+  it('recognises 401 account_deleted without consuming the body', async () => {
+    const r = res(401, { error: 'account_deleted' });
+    expect(await isAccountDeletedResponse(r)).toBe(true);
+    expect(await r.json()).toEqual({ error: 'account_deleted' });
+  });
+  it('treats other 401s (expired or bad token) as a normal sign-in redirect', async () => {
+    expect(await isAccountDeletedResponse(res(401, { message: 'Unauthorized' }))).toBe(false);
+    expect(await isAccountDeletedResponse(new Response('nope', { status: 401 }))).toBe(false);
+    expect(await isAccountDeletedResponse(res(403, { error: 'account_deleted' }))).toBe(false);
   });
 });
