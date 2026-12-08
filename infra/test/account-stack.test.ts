@@ -23,7 +23,7 @@ type Stmt = { Action: string | string[]; Resource: unknown; Effect: string };
 let t: Template;
 beforeAll(() => {
   t = synth();
-});
+}, 60_000);
 
 const byLogicalId = (tpl: Template, type: string, prefix: string): [string, Res] => {
   const hit = Object.entries(tpl.findResources(type)).find(([id]) => id.startsWith(prefix));

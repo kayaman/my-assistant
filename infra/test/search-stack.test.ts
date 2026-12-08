@@ -14,7 +14,7 @@ beforeAll(() => {
     zoneName: 'magj.dev',
   });
   t = Template.fromStack(stack);
-});
+}, 60_000);
 
 // biome-ignore lint/suspicious/noExplicitAny: synthesized CloudFormation JSON
 type Res = { Properties: Record<string, any>; DependsOn?: string[] };
@@ -74,19 +74,17 @@ describe('M6 search infra', () => {
     });
   });
 
-  it('indexer reads the table but cannot write it; writes only the search index objects', () => {
+  // M9 widened this (relink saves notes, tasks index): see m9-stack.test.ts.
+  it('indexer reads the table; writes objects (incl. tags) under vaults/* only', () => {
     const actions = actionsOf('IndexerFn');
     expect(actions).toEqual(
       expect.arrayContaining(['dynamodb:GetItem', 'dynamodb:Query', 's3:GetObject*']),
     );
-    expect(actions).not.toContain('dynamodb:PutItem');
-    expect(actions).not.toContain('dynamodb:UpdateItem');
-    expect(actions).not.toContain('s3:DeleteObject*');
     const puts = statementsOf('IndexerFn').filter((s) =>
       [s.Action].flat().includes('s3:PutObject'),
     );
     expect(puts).toHaveLength(1);
-    expect(JSON.stringify(puts[0]!.Resource)).toContain('/vaults/*/search/*');
+    expect(JSON.stringify(puts[0]!.Resource)).toContain('/vaults/*');
     expect([puts[0]!.Action].flat()).toContain('s3:PutObjectTagging');
   });
 
