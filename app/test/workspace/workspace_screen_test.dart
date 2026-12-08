@@ -353,6 +353,52 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('reopening the vault in the same session fetches a fresh tree', (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final show = ValueNotifier(true);
+    addTearDown(show.dispose);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [apiProvider.overrideWithValue(api)],
+      retry: (_, _) => null,
+      child: MaterialApp(
+        home: ValueListenableBuilder<bool>(
+          valueListenable: show,
+          builder: (_, on, _) => on ? const WorkspaceScreen(vault: editorVault) : const Text('picker'),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Todo'), findsOneWidget);
+    show.value = false;
+    await tester.pumpAndSettle();
+    stubTree([ideas, plan]);
+    show.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('Todo'), findsNothing);
+    verify(() => api.tree('v1')).called(2);
+  });
+
+  testWidgets('the tree is fetched again when the app resumes', (tester) async {
+    await pumpWorkspace(tester, editorVault);
+    clearInteractions(api);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    verify(() => api.tree('v1')).called(1);
+  });
+
+  testWidgets('the refresh action fetches the tree again', (tester) async {
+    await pumpWorkspace(tester, editorVault);
+    clearInteractions(api);
+    stubTree([ideas, plan]);
+    await tester.tap(find.byTooltip('Refresh notes'));
+    await tester.pumpAndSettle();
+    verify(() => api.tree('v1')).called(1);
+    expect(find.text('Todo'), findsNothing);
+  });
+
   testWidgets('viewer sees no edit, create, rename or delete controls', (tester) async {
     await pumpWorkspace(tester, viewerVault);
     expect(find.byKey(const Key('new-note')), findsNothing);
@@ -563,6 +609,21 @@ void main() {
     await openNote(tester, 'Todo');
     expect(find.text('todo body'), findsOneWidget);
     expect(find.byType(Drawer), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('narrow layout still resolves wikilinks while the tree drawer is closed', (tester) async {
+    await pumpWorkspace(tester, editorVault, size: const Size(600, 900));
+    await tester.tap(find.byTooltip('Open navigation menu'));
+    await tester.pumpAndSettle();
+    await openNote(tester, 'Ideas');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.byKey(const Key('toggle-preview')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('the plan'));
+    await tester.pumpAndSettle();
+    verifyNever(() => api.createNote(any(), any(), body: any(named: 'body')));
+    expect(find.text('The plan body'), findsOneWidget);
     await unmount(tester);
   });
 

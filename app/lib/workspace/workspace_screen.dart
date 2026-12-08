@@ -44,6 +44,9 @@ class WorkspaceScreen extends ConsumerStatefulWidget {
 
 class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
+
+  /// Others may have changed the vault while the app was in the background.
+  late final AppLifecycleListener _lifecycle;
   GlobalKey<NotePaneState> _paneKey = GlobalKey();
   String? _openId;
   String? _tag;
@@ -60,6 +63,21 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     ref.invalidate(treeProvider(_vault.id));
     ref.invalidate(tagsProvider(_vault.id));
   }
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _refreshTree);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pullToRefresh() =>
+      ref.refresh(treeProvider(_vault.id).future).then((_) {}, onError: (_) {});
 
   void _toast(String text) {
     if (!mounted) return;
@@ -378,6 +396,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
           padding: const EdgeInsets.fromLTRB(16, 8, 4, 0),
           child: Row(children: [
             Expanded(child: Text('Notes', style: theme.textTheme.titleSmall)),
+            IconButton(
+              tooltip: 'Refresh notes',
+              icon: const Icon(Icons.refresh),
+              onPressed: _refreshTree,
+            ),
             if (_canEdit) ...[
               IconButton(
                 key: const Key('new-note'),
@@ -407,7 +430,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
               ),
             ),
           ),
-        Expanded(child: tree),
+        Expanded(child: RefreshIndicator(onRefresh: _pullToRefresh, child: tree)),
         const Divider(height: 1),
         SizedBox(
           height: 220,
@@ -454,6 +477,9 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Keep the (auto-disposed) tree alive while the workspace is open, even when the narrow
+    // layout's drawer isn't built: wikilink resolution reads it.
+    ref.watch(treeProvider(_vault.id));
     final wide = MediaQuery.sizeOf(context).width >= wideLayoutBreakpoint;
     final appBar = AppBar(
       title: Text(_vault.name),
