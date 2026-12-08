@@ -1,10 +1,13 @@
 // The editor for one note: header, edit/preview, autosave and its conflict handling.
 // Port of web/src/workspace/NotePane.tsx. One NotePane per open note: the workspace keys it
-// by note id, so switching notes disposes this state, which flushes pending text.
+// by note id, so switching notes disposes this state, which flushes pending text. Every way
+// of leaving the note (another note, back, All vaults, closing the app) first runs
+// [NotePaneState.confirmLeave] or the exit check, so unsaved text is never dropped silently.
 import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
@@ -17,8 +20,9 @@ import 'conflict_policy.dart';
 import 'dialogs.dart';
 import 'note_preview.dart';
 
-/// How long closing the app waits for pending text to reach the server before asking.
-const exitFlushTimeout = Duration(seconds: 10);
+/// How long leaving a note (or closing the app) waits for pending text to reach the server
+/// before asking.
+const leaveFlushTimeout = Duration(seconds: 10);
 
 class NotePane extends ConsumerStatefulWidget {
   const NotePane({
@@ -106,10 +110,45 @@ class NotePaneState extends ConsumerState<NotePane> {
     return s != null && s != AutosaveStatus.saved;
   }
 
+  Future<void> _flushBounded() => flush().timeout(leaveFlushTimeout, onTimeout: () {});
+
+  Future<bool>? _leaving;
+
+  /// Before leaving this note (another note, back, All vaults): save what's pending and, if
+  /// text would still be lost (failed save, conflict), ask. True when it is fine to leave.
+  /// Concurrent calls share one check.
+  Future<bool> confirmLeave() => _leaving ??= _confirmLeave().whenComplete(() => _leaving = null);
+
+  Future<bool> _confirmLeave() async {
+    await _flushBounded();
+    if (!mounted || !hasUnsavedChanges) return true;
+    final title = titleFromPath(_path);
+    return showConfirmDialog(
+      context,
+      title: 'Discard unsaved changes to $title?',
+      message: 'Your latest changes to “$title” haven’t reached the server. '
+          'Stay to retry or resolve them, or discard them and leave.',
+      confirmLabel: 'Discard',
+      cancelLabel: 'Stay',
+      danger: true,
+    );
+  }
+
+  /// Back / route pop while text is unsaved: check first, then pop for real.
+  Future<void> _onPopBlocked(bool didPop, Object? _) async {
+    if (didPop || !await confirmLeave() || !mounted) return;
+    final nav = Navigator.of(context);
+    if (nav.canPop()) {
+      nav.pop();
+    } else {
+      await SystemNavigator.pop();
+    }
+  }
+
   /// The desktop window is closing: save what's pending (bounded), and ask before quitting
   /// if text would still be lost.
   Future<AppExitResponse> _onExitRequested() async {
-    await flush().timeout(exitFlushTimeout, onTimeout: () {});
+    await _flushBounded();
     if (!mounted || !hasUnsavedChanges) return AppExitResponse.exit;
     final quit = await showConfirmDialog(
       context,
@@ -266,7 +305,14 @@ class NotePaneState extends ConsumerState<NotePane> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<Object?>(
+        // Saved text leaves freely; anything else goes through confirmLeave first.
+        canPop: !hasUnsavedChanges,
+        onPopInvokedWithResult: _onPopBlocked,
+        child: _body(context),
+      );
+
+  Widget _body(BuildContext context) {
     final note = _note;
     if (note == null) {
       final err = _loadError;

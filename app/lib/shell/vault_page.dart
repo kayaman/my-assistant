@@ -4,13 +4,19 @@ import '../api/models.dart';
 import '../workspace/workspace_screen.dart';
 import 'account_menu.dart';
 
-/// The workspace with the account menu added to its app bar.
+/// The workspace with the account menu added to its app bar. "All vaults" leaves through
+/// the workspace's unsaved-changes check.
 class VaultPage extends StatelessWidget {
   const VaultPage({super.key, required this.vault, required this.onAllVaults});
   final VaultSummary vault;
   final VoidCallback onAllVaults;
 
   @override
-  Widget build(BuildContext context) =>
-      WorkspaceScreen(vault: vault, trailingActions: [AccountMenu(onAllVaults: onAllVaults)]);
+  Widget build(BuildContext context) => WorkspaceScreen(vault: vault, trailingActions: [
+        Builder(
+          builder: (context) => AccountMenu(onAllVaults: () async {
+            if (await WorkspaceScreen.confirmLeave(context) && context.mounted) onAllVaults();
+          }),
+        ),
+      ]);
 }

@@ -33,6 +33,11 @@ class WorkspaceScreen extends ConsumerStatefulWidget {
   /// Appended to the app bar (the shell's account menu). The workspace owns the only app bar.
   final List<Widget> trailingActions;
 
+  /// Before leaving the workspace around [context] without a route pop (route pops are
+  /// guarded already): saves the open note and asks if text would be lost. True to go on.
+  static Future<bool> confirmLeave(BuildContext context) =>
+      context.findAncestorStateOfType<_WorkspaceScreenState>()?._confirmLeaveNote() ?? Future.value(true);
+
   @override
   ConsumerState<WorkspaceScreen> createState() => _WorkspaceScreenState();
 }
@@ -63,12 +68,14 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     if (s.isEndDrawerOpen) s.closeEndDrawer();
   }
 
-  void _open(String noteId) {
+  /// The single guard for leaving the open note: flush, and ask before dropping text that
+  /// didn't save. True when it is fine to leave.
+  Future<bool> _confirmLeaveNote() => _pane?.confirmLeave() ?? Future.value(true);
+
+  Future<void> _open(String noteId) async {
     _closeDrawers();
     if (noteId == _openId) return;
-    // The old pane also flushes when it is disposed; flushing here starts it a frame sooner.
-    final old = _pane;
-    if (old != null) unawaited(old.flush());
+    if (!await _confirmLeaveNote() || !mounted || noteId == _openId) return;
     setState(() {
       _openId = noteId;
       _paneKey = GlobalKey();
@@ -124,6 +131,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   /* ── tree actions (editor+) ── */
 
   Future<void> _newNote(String folder) async {
+    String? createdId;
     await showPromptDialog(
       context,
       title: 'New note',
@@ -144,13 +152,16 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         try {
           final note = await _api.createNote(_vault.id, path);
           _refreshTree();
-          _open(note.id);
+          createdId = note.id;
           return null;
         } on PathTakenException {
           return 'That name is taken: there is already a note called “$name” here.';
         }
       },
     );
+    // Opened once the prompt is gone, so a leave confirmation can't stack under it.
+    final id = createdId;
+    if (id != null && mounted) await _open(id);
   }
 
   Future<void> _newFolder(String parent) async {
@@ -300,7 +311,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     Navigator.of(context).push(MaterialPageRoute<void>(builder: screen));
   }
 
-  // SearchScreen pops itself after onOpen.
+  // SearchScreen pops itself, then calls onOpen.
   void _openSearch() => _push((_) => SearchScreen(vault: _vault, onOpen: _open));
 
   void _openHistory() {
