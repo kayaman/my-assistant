@@ -1,0 +1,151 @@
+// Dart port of packages/core/src/notetext.ts (tasks, templates, daily notes). Keep the two
+// in step; test/core/notetext_test.dart mirrors packages/core/test/m9.test.ts.
+// rewriteWikilinks is not ported: relinking happens on the server.
+import '../api/models.dart';
+
+/* ── tasks ── */
+
+class TaskLine {
+  const TaskLine({required this.line, required this.text, required this.done});
+
+  /// 1-based line number in the body.
+  final int line;
+  final String text;
+  final bool done;
+
+  @override
+  bool operator ==(Object other) =>
+      other is TaskLine && other.line == line && other.text == text && other.done == done;
+
+  @override
+  int get hashCode => Object.hash(line, text, done);
+
+  @override
+  String toString() => 'TaskLine($line, "$text", done: $done)';
+}
+
+/// `- [ ] text`, `* [x] text`, `1. [X] text` (also `+` and `1)`), any indentation.
+final _task = RegExp(r'^(\s*(?:[-*+]|\d+[.)])\s+\[)( |x|X)(\]\s*)(.*?)\s*$');
+final _fenceOpen = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
+final _fenceClose = RegExp(r'^ {0,3}(`{3,}|~{3,})\s*$');
+
+String _stripCr(String l) => l.endsWith('\r') ? l.substring(0, l.length - 1) : l;
+
+/// For each line, whether it belongs to a fenced code block (fence lines included). An
+/// unclosed fence runs to the end. Port of fenceMask in packages/core/src/markdown.ts.
+List<bool> fenceMask(List<String> lines) {
+  final mask = <bool>[];
+  String? ch;
+  var len = 0;
+  for (final line in lines) {
+    if (ch != null) {
+      mask.add(true);
+      final run = _fenceClose.firstMatch(line)?.group(1) ?? '';
+      if (run.isNotEmpty && run[0] == ch && run.length >= len) ch = null;
+      continue;
+    }
+    final open = _fenceOpen.firstMatch(line);
+    final run = open?.group(1);
+    if (run != null && !(run[0] == '`' && (open!.group(2) ?? '').contains('`'))) {
+      ch = run[0];
+      len = run.length;
+      mask.add(true);
+      continue;
+    }
+    mask.add(false);
+  }
+  return mask;
+}
+
+/// Every task line outside fenced code, in document order.
+List<TaskLine> extractTasks(String body) {
+  final ls = [for (final l in body.split('\n')) _stripCr(l)];
+  final inFence = fenceMask(ls);
+  final out = <TaskLine>[];
+  for (var i = 0; i < ls.length; i++) {
+    if (inFence[i]) continue;
+    final m = _task.firstMatch(ls[i]);
+    if (m == null) continue;
+    out.add(TaskLine(line: i + 1, text: m.group(4) ?? '', done: m.group(2) != ' '));
+  }
+  return out;
+}
+
+/// Flip the checkbox on 1-based [line]. Null when that line is not a task outside code (or,
+/// with [expectedText], when its text no longer matches: the note changed since the task
+/// list was built). Line endings and everything else are preserved.
+({String body, bool done})? toggleTaskLine(String body, int line, {String? expectedText}) {
+  final ls = body.split('\n');
+  final i = line - 1;
+  if (i < 0 || i >= ls.length) return null;
+  if (fenceMask([for (final l in ls) _stripCr(l)])[i]) return null;
+  final raw = ls[i];
+  final cr = raw.endsWith('\r') ? '\r' : '';
+  final text = _stripCr(raw);
+  final m = _task.firstMatch(text);
+  if (m == null) return null;
+  if (expectedText != null && (m.group(4) ?? '') != expectedText.trim()) return null;
+  final done = m.group(2) == ' ';
+  final prefixLen = (m.group(1) ?? '').length;
+  ls[i] = '${text.substring(0, prefixLen)}${done ? 'x' : ' '}${text.substring(prefixLen + 1)}$cr';
+  return (body: ls.join('\n'), done: done);
+}
+
+/* ── templates / daily ── */
+
+const _days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const _months = [
+  'January', 'February', 'March', 'April', 'May', 'June', //
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+String _pad(int n, [int w = 2]) => n.toString().padLeft(w, '0');
+
+final _dateToken = RegExp(r'\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|dddd|ddd|DD|D|HH|mm|ss');
+
+/// Local-time date formatting with moment-style tokens: YYYY YY MMMM MMM MM M DD D dddd ddd
+/// HH mm ss. Text in `[brackets]` is literal.
+String formatDate(DateTime d, String fmt) {
+  // DateTime.weekday: Monday = 1 .. Sunday = 7; JS getDay: Sunday = 0.
+  final day = _days[d.weekday % 7];
+  final month = _months[d.month - 1];
+  return fmt.replaceAllMapped(_dateToken, (m) {
+    final literal = m.group(1);
+    if (literal != null) return literal;
+    return switch (m.group(0)!) {
+      'YYYY' => '${d.year}',
+      'YY' => _pad(d.year % 100),
+      'MMMM' => month,
+      'MMM' => month.substring(0, 3),
+      'MM' => _pad(d.month),
+      'M' => '${d.month}',
+      'dddd' => day,
+      'ddd' => day.substring(0, 3),
+      'DD' => _pad(d.day),
+      'D' => '${d.day}',
+      'HH' => _pad(d.hour),
+      'mm' => _pad(d.minute),
+      'ss' => _pad(d.second),
+      final t => t,
+    };
+  });
+}
+
+final _templateVar = RegExp(r'\{\{\s*(date|time|title)(?::([^}]*))?\s*\}\}');
+
+/// `{{date}}` (YYYY-MM-DD), `{{date:FORMAT}}`, `{{time}}` (HH:mm), `{{title}}`; others kept.
+String applyTemplate(String tpl, {required DateTime now, required String title}) =>
+    tpl.replaceAllMapped(_templateVar, (m) {
+      final name = m.group(1);
+      final fmt = m.group(2)?.trim() ?? '';
+      if (name == 'title') return title;
+      if (name == 'time') return formatDate(now, fmt.isEmpty ? 'HH:mm' : fmt);
+      return formatDate(now, fmt.isEmpty ? 'YYYY-MM-DD' : fmt);
+    });
+
+/// Vault-relative path of the daily note for [now].
+String dailyNotePath(VaultSettings settings, DateTime now) {
+  final name = '${formatDate(now, settings.dailyFormat)}.md';
+  final folder = settings.dailyFolder.replaceAll(RegExp(r'^/+|/+$'), '');
+  return folder.isEmpty ? name : '$folder/$name';
+}

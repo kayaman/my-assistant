@@ -407,13 +407,6 @@ String _linkTargets(String body) {
   return (targets.toList()..sort()).join('\n');
 }
 
-extension on Note {
-  Note withBody(String body) => Note(
-        id: id, path: path, title: title, tags: tags, version: version,
-        updatedAt: updatedAt, updatedBy: updatedBy, body: body,
-      );
-}
-
 /// Saved / Saving… / Unsaved / Conflict / Error-retry.
 class SaveStatusChip extends StatelessWidget {
   const SaveStatusChip({

@@ -12,16 +12,74 @@ enum Role {
   bool atLeast(Role need) => index >= need.index;
 }
 
+/// M9 vault-wide settings (daily notes, templates). Defaults apply to unset fields.
+class VaultSettings {
+  const VaultSettings({
+    required this.dailyFolder,
+    required this.dailyFormat,
+    this.dailyTemplate,
+    required this.templatesFolder,
+  });
+
+  /// DEFAULT_VAULT_SETTINGS.
+  static const defaults = VaultSettings(dailyFolder: 'Journal', dailyFormat: 'YYYY-MM-DD', templatesFolder: 'Templates');
+
+  /// Folder for daily notes; '' = vault root.
+  final String dailyFolder;
+
+  /// formatDate pattern for the daily note's file name (may contain '/').
+  final String dailyFormat;
+
+  /// Note path used as the daily note template, if any.
+  final String? dailyTemplate;
+
+  /// Folder whose notes are offered as templates.
+  final String templatesFolder;
+
+  factory VaultSettings.fromJson(Map<String, dynamic>? j) {
+    if (j == null) return defaults;
+    final tpl = j['dailyTemplate'] as String?;
+    return VaultSettings(
+      dailyFolder: j['dailyFolder'] as String? ?? defaults.dailyFolder,
+      dailyFormat: j['dailyFormat'] as String? ?? defaults.dailyFormat,
+      dailyTemplate: tpl == null || tpl.isEmpty ? null : tpl,
+      templatesFolder: j['templatesFolder'] as String? ?? defaults.templatesFolder,
+    );
+  }
+}
+
 class VaultSummary {
-  const VaultSummary({required this.id, required this.name, required this.role});
+  const VaultSummary({
+    required this.id,
+    required this.name,
+    required this.role,
+    this.settings = VaultSettings.defaults,
+    this.pins = const [],
+  });
   final String id;
   final String name;
   final Role role;
+
+  /// M9: vault-wide settings.
+  final VaultSettings settings;
+
+  /// M9: the caller's pinned note ids in this vault, in pin order.
+  final List<String> pins;
 
   factory VaultSummary.fromJson(Map<String, dynamic> j) => VaultSummary(
         id: j['id'] as String,
         name: j['name'] as String,
         role: Role.parse(j['role'] as String),
+        settings: VaultSettings.fromJson(j['settings'] as Map<String, dynamic>?),
+        pins: [for (final p in (j['pins'] as List? ?? const [])) p as String],
+      );
+
+  VaultSummary copyWith({String? name, VaultSettings? settings, List<String>? pins}) => VaultSummary(
+        id: id,
+        name: name ?? this.name,
+        role: role,
+        settings: settings ?? this.settings,
+        pins: pins ?? this.pins,
       );
 }
 
@@ -52,6 +110,7 @@ class NoteMeta {
     required this.version,
     required this.updatedAt,
     required this.updatedBy,
+    this.publicToken,
   });
   final String id;
 
@@ -67,6 +126,9 @@ class NoteMeta {
   final String updatedAt;
   final String updatedBy;
 
+  /// M9: set while the note is published at `/p/<publicToken>`.
+  final String? publicToken;
+
   factory NoteMeta.fromJson(Map<String, dynamic> j) => NoteMeta(
         id: j['id'] as String,
         path: j['path'] as String,
@@ -75,6 +137,7 @@ class NoteMeta {
         version: (j['version'] as num).toInt(),
         updatedAt: j['updatedAt'] as String? ?? '',
         updatedBy: j['updatedBy'] as String? ?? '',
+        publicToken: j['publicToken'] as String?,
       );
 }
 
@@ -87,6 +150,7 @@ class Note extends NoteMeta {
     required super.version,
     required super.updatedAt,
     required super.updatedBy,
+    super.publicToken,
     required this.body,
   });
   final String body;
@@ -101,13 +165,16 @@ class Note extends NoteMeta {
       version: m.version,
       updatedAt: m.updatedAt,
       updatedBy: m.updatedBy,
+      publicToken: m.publicToken,
       body: j['body'] as String? ?? '',
     );
   }
 
-  Note withVersion(int v) => Note(
-        id: id, path: path, title: title, tags: tags, version: v,
-        updatedAt: updatedAt, updatedBy: updatedBy, body: body,
+  Note withVersion(int v) => withBody(body, version: v);
+
+  Note withBody(String body, {int? version}) => Note(
+        id: id, path: path, title: title, tags: tags, version: version ?? this.version,
+        updatedAt: updatedAt, updatedBy: updatedBy, publicToken: publicToken, body: body,
       );
 }
 
