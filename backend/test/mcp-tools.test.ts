@@ -544,6 +544,16 @@ describe('open_daily_note', () => {
     expect(bad.isError).toBe(true);
   });
 
+  it('years before 1000 are refused, not read as 19xx', async () => {
+    for (const date of ['0099-01-31', '0026-12-08', '0999-12-31']) {
+      const res = await tool('open_daily_note', { vault: 'v1', date });
+      expect(res.isError).toBe(true);
+      expect(res.text).toMatch(/Invalid date/);
+    }
+    const ok = await tool('open_daily_note', { vault: 'v1', date: '1000-01-01' });
+    expect(ok.json).toEqual(expect.objectContaining({ path: 'Journal/1000-01-01.md' }));
+  });
+
   it('a viewer can open an existing daily note but not create one', async () => {
     const res = await tool('open_daily_note', { vault: 'v1' }, 'u3');
     expect(res.isError).toBe(true);
