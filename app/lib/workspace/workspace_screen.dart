@@ -803,6 +803,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             onNewNote: _newNote,
             onNewFolder: _newFolder,
             onDeleteFolder: _deleteFolder,
+            onDownloadFolder: (folder) => exportFolder(context, _vault, folder),
             online: online,
             noteMenu: (n) => _noteMenu(n, pins),
             header: tag != null

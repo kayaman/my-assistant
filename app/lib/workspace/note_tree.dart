@@ -3,9 +3,10 @@ import 'package:flutter/material.dart';
 
 import '../api/models.dart';
 import '../core/tree.dart';
+import '../providers.dart' show onlineOnlyHint;
 import 'note_actions.dart';
 
-enum _FolderAction { newNote, newFolder, delete }
+enum _FolderAction { newNote, newFolder, delete, download }
 
 class NoteTreeView extends StatelessWidget {
   const NoteTreeView({
@@ -17,6 +18,7 @@ class NoteTreeView extends StatelessWidget {
     required this.onNewNote,
     required this.onNewFolder,
     required this.onDeleteFolder,
+    required this.onDownloadFolder,
     required this.noteMenu,
     this.header = const [],
     this.expandAll = false,
@@ -31,6 +33,9 @@ class NoteTreeView extends StatelessWidget {
   final void Function(String parent) onNewFolder;
   final void Function(String folder) onDeleteFolder;
 
+  /// "Download folder (.zip)": every role, online only.
+  final void Function(String folder) onDownloadFolder;
+
   /// The actions menu for a note row (every role gets one: pins are per user).
   final Widget Function(NoteMeta note) noteMenu;
 
@@ -40,7 +45,7 @@ class NoteTreeView extends StatelessWidget {
   /// Open every folder (used while a tag filter is on).
   final bool expandAll;
 
-  /// False disables the folder actions that need the server (new folder, delete).
+  /// False disables the folder actions that need the server (new folder, delete, download).
   final bool online;
 
   @override
@@ -69,22 +74,30 @@ class NoteTreeView extends StatelessWidget {
           dense: true,
           leading: const Icon(Icons.folder_outlined, size: 20),
           title: Text(node.name),
-          trailing: canEdit
-              ? PopupMenuButton<_FolderAction>(
-                  key: ValueKey('folder-menu:${node.path}'),
-                  tooltip: 'Folder actions',
-                  onSelected: (a) => switch (a) {
-                    _FolderAction.newNote => onNewNote(node.path),
-                    _FolderAction.newFolder => onNewFolder(node.path),
-                    _FolderAction.delete => onDeleteFolder(node.path),
-                  },
-                  itemBuilder: (_) => [
-                    const PopupMenuItem(value: _FolderAction.newNote, child: Text('New note here')),
-                    PopupMenuItem(value: _FolderAction.newFolder, enabled: online, child: const Text('New folder here')),
-                    PopupMenuItem(value: _FolderAction.delete, enabled: online, child: const Text('Delete folder')),
-                  ],
-                )
-              : null,
+          // Every role: viewers can download a folder too.
+          trailing: PopupMenuButton<_FolderAction>(
+            key: ValueKey('folder-menu:${node.path}'),
+            tooltip: 'Folder actions',
+            onSelected: (a) => switch (a) {
+              _FolderAction.newNote => onNewNote(node.path),
+              _FolderAction.newFolder => onNewFolder(node.path),
+              _FolderAction.delete => onDeleteFolder(node.path),
+              _FolderAction.download => onDownloadFolder(node.path),
+            },
+            itemBuilder: (_) => [
+              if (canEdit) ...[
+                const PopupMenuItem(value: _FolderAction.newNote, child: Text('New note here')),
+                PopupMenuItem(value: _FolderAction.newFolder, enabled: online, child: const Text('New folder here')),
+                PopupMenuItem(value: _FolderAction.delete, enabled: online, child: const Text('Delete folder')),
+                const PopupMenuDivider(),
+              ],
+              PopupMenuItem(
+                value: _FolderAction.download,
+                enabled: online,
+                child: Text(online ? 'Download folder (.zip)' : 'Download folder (.zip) ($onlineOnlyHint)'),
+              ),
+            ],
+          ),
           children: [for (final c in node.children) _node(context, c, depth + 1)],
         );
       case NoteNode(:final note):

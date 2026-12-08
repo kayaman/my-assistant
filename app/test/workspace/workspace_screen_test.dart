@@ -415,7 +415,15 @@ void main() {
     expect(find.byKey(const Key('new-from-template')), findsNothing);
     expect(find.byKey(const Key('daily-empty')), findsNothing);
     expect(find.byTooltip('Today’s note'), findsNothing);
-    expect(find.byTooltip('Folder actions'), findsNothing);
+    // The folder menu only offers the download.
+    await tester.tap(find.byTooltip('Folder actions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Download folder (.zip)'), findsOneWidget);
+    for (final w in ['New note here', 'New folder here', 'Delete folder']) {
+      expect(find.text(w), findsNothing);
+    }
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
     // The note menu offers only what doesn't write to the vault.
     await tester.tap(find.byKey(const ValueKey('note-menu:n1')));
     await tester.pumpAndSettle();
@@ -476,6 +484,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(saver.saved.single.$1, 'Todo.md');
     expect(utf8.decode(saver.saved.single.$2), 'see ![[cat.png]]');
+    await unmount(tester);
+  });
+
+  testWidgets('folder menu → Download folder starts a folder export', (tester) async {
+    when(() => api.startExport('v1', folder: 'Projects')).thenAnswer((_) async =>
+        const Job(id: 'j1', kind: 'export', status: JobStatus.failed, createdAt: '', error: 'boom'));
+    await pumpWorkspace(tester, editorVault);
+    await tester.tap(find.byTooltip('Folder actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Download folder (.zip)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Download “Projects”'), findsOneWidget);
+    expect(find.text('The job failed (boom).'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    verify(() => api.startExport('v1', folder: 'Projects')).called(1);
     await unmount(tester);
   });
 
