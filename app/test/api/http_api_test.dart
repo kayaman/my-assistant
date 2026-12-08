@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -9,8 +11,21 @@ import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/http_api.dart';
 import 'package:notes_app/api/models.dart';
 import 'package:notes_app/auth/auth.dart';
+import 'package:notes_app/auth/oauth.dart';
+import 'package:notes_app/auth/token_store.dart';
+import 'package:notes_app/auth/tokens.dart';
+
+import '../auth/helpers.dart';
 
 class MockAuth extends Mock implements AuthService {}
+
+/// The real token logic (refresh, sign-out rules) without a browser step.
+class _NoBrowserAuth extends OAuthAuthService {
+  _NoBrowserAuth(http.Client client, TokenStore store, DateTime Function() now)
+      : super(config: config, client: client, store: store, now: now);
+  @override
+  Future<Tokens> authorize() => throw const AuthException('no browser in tests');
+}
 
 const config = AppConfig(apiBase: 'https://api.test', authDomain: 'auth.test', clientId: 'cid');
 
@@ -159,6 +174,58 @@ void main() {
       final a = api((r) async => http.Response('', 200));
       await expectLater(a.tree('v1'), throwsA(isA<UnauthorizedException>()));
       expect(requests, isEmpty);
+    });
+
+    test('401 and refresh throws offline -> network error, no sign-out', () async {
+      when(() => auth.refresh()).thenAnswer((_) async => throw const SocketException('offline'));
+      when(() => auth.signOut()).thenAnswer((_) async {});
+      final a = api((r) async => http.Response('', 401));
+      await expectLater(a.tree('v1'), throwsA(isA<SocketException>()));
+      verifyNever(() => auth.signOut());
+    });
+
+    group('with the real OAuth service', () {
+      final idToken = fakeJwt({'email': 'ana@x.y', 'name': 'Ana'});
+      final now = DateTime.utc(2026, 1, 1, 12);
+
+      test('token endpoint offline near expiry -> ordinary error, still signed in', () async {
+        final store = MemoryTokenStore()
+          ..tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+        var t = now;
+        final late = _NoBrowserAuth(MockClient((_) async => throw const SocketException('offline')), store, () => t);
+        await late.restore();
+        t = now.add(const Duration(minutes: 59, seconds: 30));
+        final a = HttpNotesApi(config, MockClient((r) async => json({'folders': <String>[], 'notes': <Object>[]}, 200)), late);
+        final e = await a.tree('v1').then<Object?>((_) => null, onError: (Object e) => e);
+        expect(e, isNotNull);
+        expect(e, isNot(isA<UnauthorizedException>()));
+        expect(late.current, isA<SignedIn>());
+        expect(store.tokens!.refreshToken, 'r1');
+      });
+
+      test('401 then token endpoint offline -> ordinary error, still signed in', () async {
+        final store = MemoryTokenStore()
+          ..tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+        final real = _NoBrowserAuth(MockClient((_) async => throw const SocketException('offline')), store, () => now);
+        await real.restore();
+        final a = HttpNotesApi(config, MockClient((r) async => http.Response('', 401)), real);
+        final e = await a.tree('v1').then<Object?>((_) => null, onError: (Object e) => e);
+        expect(e, isNotNull);
+        expect(e, isNot(isA<UnauthorizedException>()));
+        expect(real.current, isA<SignedIn>());
+        expect(store.tokens, isNotNull);
+      });
+
+      test('401 then invalid_grant -> UnauthorizedException and signed out', () async {
+        final store = MemoryTokenStore()
+          ..tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+        final real = _NoBrowserAuth(MockClient((_) async => http.Response('{"error":"invalid_grant"}', 400)), store, () => now);
+        await real.restore();
+        final a = HttpNotesApi(config, MockClient((r) async => http.Response('', 401)), real);
+        await expectLater(a.tree('v1'), throwsA(isA<UnauthorizedException>()));
+        expect(real.current, isA<SignedOut>());
+        expect(store.tokens, isNull);
+      });
     });
 
     test('retried request resends the body', () async {
@@ -310,6 +377,64 @@ void main() {
       final hits = await a.search('v1', 'hello');
       expect(requests.single.url.toString(), endsWith('/search?q=hello'));
       expect(hits.single.highlights.single, (0, 5));
+    });
+  });
+
+  group('timeouts', () {
+    const short = Duration(milliseconds: 50);
+
+    HttpNotesApi timed(MockClient client, {Duration request = short, Duration upload = short}) =>
+        HttpNotesApi(config, client, auth, requestTimeout: request, uploadTimeout: upload);
+
+    test('a request that never answers times out as an ordinary error', () async {
+      final a = timed(MockClient((r) => Completer<http.Response>().future));
+      await expectLater(a.saveNote('v1', 'n1', 3, 'x'), throwsA(isA<TimeoutException>()));
+    });
+
+    test('a body that never finishes streaming times out', () async {
+      final a = timed(MockClient.streaming((r, _) async {
+        final body = StreamController<List<int>>()..add(utf8.encode('{"folders":'));
+        return http.StreamedResponse(body.stream, 200, headers: {'content-type': 'application/json'});
+      }));
+      await expectLater(a.tree('v1'), throwsA(isA<TimeoutException>()));
+    });
+
+    test('the S3 upload uses its own (longer) timeout', () async {
+      final a = timed(
+        MockClient((r) async {
+          if (r.url.host == 's3.test') {
+            await Future<void>.delayed(const Duration(milliseconds: 150));
+            return http.Response('', 204);
+          }
+          if (r.url.path.endsWith('/complete')) {
+            return json({'id': 'f1', 'name': 'a', 'size': 1, 'contentType': 'x/y', 'status': 'ready', 'createdAt': 't', 'createdBy': 'u'}, 200);
+          }
+          return json({
+            'file': {'id': 'f1', 'name': 'a', 'size': 1, 'contentType': 'x/y', 'status': 'pending', 'createdAt': 't', 'createdBy': 'u'},
+            'upload': {'url': 'https://s3.test/b', 'fields': <String, String>{}},
+          }, 201);
+        }),
+        request: const Duration(milliseconds: 100),
+        upload: const Duration(seconds: 5),
+      );
+      expect((await a.uploadFile('v1', 'a', 'x/y', [1])).ready, isTrue);
+    });
+
+    test('an S3 upload that never answers times out', () async {
+      final a = timed(MockClient((r) {
+        if (r.url.host == 's3.test') return Completer<http.Response>().future;
+        return Future.value(json({
+          'file': {'id': 'f1', 'name': 'a', 'size': 1, 'contentType': 'x/y', 'status': 'pending', 'createdAt': 't', 'createdBy': 'u'},
+          'upload': {'url': 'https://s3.test/b', 'fields': <String, String>{}},
+        }, 201));
+      }), request: const Duration(seconds: 5));
+      await expectLater(a.uploadFile('v1', 'a', 'x/y', [1]), throwsA(isA<TimeoutException>()));
+    });
+
+    test('defaults: 30 s for API calls, 10 min for uploads', () {
+      final a = HttpNotesApi(config, MockClient((r) async => http.Response('', 200)), auth);
+      expect(a.requestTimeout, const Duration(seconds: 30));
+      expect(a.uploadTimeout, const Duration(minutes: 10));
     });
   });
 

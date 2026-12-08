@@ -4,8 +4,17 @@
 // libsecret at build time, which this project's dev machine lacks; so every platform uses
 // a JSON file in the app support directory, readable only by the user (mode 0600). On
 // Android/iOS that directory is inside the app sandbox.
+//
+// The refresh token must not leave the device in a backup:
+// - Android: AndroidManifest.xml disables backup (allowBackup, fullBackupContent,
+//   dataExtractionRules -> res/xml/data_extraction_rules.xml).
+// - iOS: after every write the file is flagged isExcludedFromBackup through
+//   [FileTokenStore.backupChannel], handled in ios/Runner/AppDelegate.swift.
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'tokens.dart';
 
@@ -16,10 +25,15 @@ abstract interface class TokenStore {
 }
 
 class FileTokenStore implements TokenStore {
-  FileTokenStore(this._dir);
+  /// [excludeFromBackup] defaults to true on iOS, the only platform with a handler.
+  FileTokenStore(this._dir, {bool? excludeFromBackup}) : _excludeFromBackup = excludeFromBackup ?? Platform.isIOS;
+
+  /// Native side: AppDelegate.swift, method `excludeFromBackup` with `{path}`.
+  static const backupChannel = MethodChannel('notes_app/backup');
 
   /// Usually path_provider's getApplicationSupportDirectory.
   final Future<Directory> Function() _dir;
+  final bool _excludeFromBackup;
 
   static const fileName = 'session.json';
 
@@ -36,21 +50,43 @@ class FileTokenStore implements TokenStore {
     }
   }
 
+  /// Atomic: the tokens go to a fresh temp file, restricted to 0600 before any secret is
+  /// written, which then replaces the session file by rename. A crash mid-write leaves the
+  /// previous session intact, and the mode is enforced on every write.
   @override
   Future<void> write(Tokens tokens) async {
     final f = await _file();
     await f.parent.create(recursive: true);
-    if (!await f.exists()) {
-      // Create empty and restrict before any secret is written to it. Mobile sandboxes
-      // are already per-app (and iOS cannot spawn processes); Windows relies on the
-      // per-user profile ACL.
-      await f.create();
+    final tmp = File('${f.path}.tmp');
+    // A leftover from a crash may have any mode: never reuse it.
+    if (await tmp.exists()) await tmp.delete();
+    await tmp.create(exclusive: true);
+    try {
+      // Mobile sandboxes are already per-app (and iOS cannot spawn processes); Windows
+      // relies on the per-user profile ACL.
       if (Platform.isLinux || Platform.isMacOS) {
-        final r = await Process.run('chmod', ['600', f.path]);
-        if (r.exitCode != 0) throw FileSystemException('chmod 600 failed: ${r.stderr}', f.path);
+        final r = await Process.run('chmod', ['600', tmp.path]);
+        if (r.exitCode != 0) throw FileSystemException('chmod 600 failed: ${r.stderr}', tmp.path);
       }
+      await tmp.writeAsString(jsonEncode(tokens.toJson()), flush: true);
+      await tmp.rename(f.path);
+    } catch (_) {
+      if (await tmp.exists()) await tmp.delete();
+      rethrow;
     }
-    await f.writeAsString(jsonEncode(tokens.toJson()), flush: true);
+    if (_excludeFromBackup) await _exclude(f);
+  }
+
+  /// Best effort: a missing handler (tests, other embedders) or a native failure must
+  /// not break sign-in.
+  Future<void> _exclude(File f) async {
+    try {
+      await backupChannel.invokeMethod<void>('excludeFromBackup', {'path': f.path});
+    } on MissingPluginException {
+      // no native side on this platform
+    } on PlatformException catch (e) {
+      debugPrint('could not exclude ${f.path} from backup: ${e.message}');
+    }
   }
 
   @override

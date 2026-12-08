@@ -1,9 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- No backup of any kind: session.json in the app's files holds the refresh token
+         (lib/auth/token_store.dart). allowBackup/fullBackupContent cover Android <= 11;
+         dataExtractionRules covers cloud backup and device-to-device transfer on 12+. -->
     <application
         android:label="notes_app"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules">
         <activity
             android:name=".MainActivity"
             android:exported="true"

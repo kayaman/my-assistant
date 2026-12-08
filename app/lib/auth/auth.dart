@@ -50,9 +50,14 @@ abstract interface class AuthService {
   Future<void> signIn();
   Future<void> signOut();
 
-  /// A valid access token, refreshed when within 60 s of expiry; null when signed out.
+  /// A valid access token, refreshed when within 60 s of expiry; null when signed out
+  /// (including when the refresh token was just rejected). Throws, keeping the session,
+  /// when the refresh could not reach the token endpoint (see [refresh]).
   Future<String?> accessToken();
 
-  /// Force a refresh after a 401; returns false (and signs out) if refresh fails.
+  /// Force a refresh after a 401. Returns false (and signs out) only when the token
+  /// endpoint rejects the refresh token (4xx, e.g. invalid_grant). Any other failure
+  /// (offline, timeout, 5xx) rethrows and keeps the tokens, so callers see an ordinary,
+  /// retryable error and unsaved work is not lost to a sign-out.
   Future<bool> refresh();
 }
