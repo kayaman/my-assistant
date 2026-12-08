@@ -1,5 +1,7 @@
 // Read-only markdown rendering of a note, with Obsidian syntax on top of GFM:
 // `[[target#heading|alias]]` becomes a tappable link and `![[name.ext]]` embeds an attachment.
+// Markdown images (`![alt](url)`) never load on their own: https ones wait for a tap, any
+// other scheme is not loaded at all (no read receipts, no requests to LAN addresses).
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 // markdown is markdown_widget's parser; it is not re-exported, and pubspec is not ours.
@@ -74,6 +76,7 @@ class NotePreview extends StatelessWidget {
         style: TextStyle(color: Theme.of(context).colorScheme.primary, decoration: TextDecoration.underline),
         onTap: openExternal,
       ),
+      ImgConfig(builder: (url, attributes) => RemoteImage(url: url, alt: attributes['alt'] ?? '')),
     ]);
     final generator = MarkdownGenerator(
       inlineSyntaxList: [_WikiSyntax()],
@@ -96,6 +99,56 @@ class NotePreview extends StatelessWidget {
       config: config,
       markdownGenerator: generator,
       padding: const EdgeInsets.all(16),
+    );
+  }
+}
+
+/// A markdown image from outside the vault. https: a placeholder naming the host that loads
+/// the image on tap. Anything else (http, file, relative paths): a placeholder only.
+class RemoteImage extends StatefulWidget {
+  const RemoteImage({super.key, required this.url, required this.alt});
+  final String url;
+  final String alt;
+
+  @override
+  State<RemoteImage> createState() => _RemoteImageState();
+}
+
+class _RemoteImageState extends State<RemoteImage> {
+  bool _load = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final uri = Uri.tryParse(widget.url.trim());
+    final host = uri?.host ?? '';
+    final https = uri != null && uri.scheme == 'https' && host.isNotEmpty;
+    final muted = Theme.of(context).textTheme.bodySmall;
+    if (https && _load) {
+      return ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 480),
+        child: Image.network(
+          uri.toString(),
+          semanticLabel: widget.alt.isEmpty ? null : widget.alt,
+          errorBuilder: (_, _, _) => const Icon(Icons.broken_image),
+        ),
+      );
+    }
+    final detail = host.isNotEmpty ? host : widget.alt;
+    final label = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(https ? 'Remote image — tap to load' : 'Image not loaded'),
+        if (detail.isNotEmpty) Text(detail, style: muted),
+      ],
+    );
+    return Tooltip(
+      message: https ? widget.url : 'Only https images can be shown.',
+      child: OutlinedButton.icon(
+        onPressed: https ? () => setState(() => _load = true) : null,
+        icon: Icon(https ? Icons.image_outlined : Icons.hide_image_outlined, size: 18),
+        label: label,
+      ),
     );
   }
 }

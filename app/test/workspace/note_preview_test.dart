@@ -80,4 +80,37 @@ void main() {
     expect(find.byTooltip('No attachment named “missing.png”'), findsOneWidget);
     await unmount(tester);
   });
+
+  Iterable<String> networkUrls(WidgetTester tester) => tester
+      .widgetList<Image>(find.byType(Image))
+      .map((i) => i.image)
+      .whereType<NetworkImage>()
+      .map((n) => n.url);
+
+  testWidgets('external https images load only after a tap', (tester) async {
+    await pumpPreview(tester, 'Look: ![pic](https://cdn.example.com/p.png)', api);
+    expect(networkUrls(tester), isEmpty);
+    expect(find.text('Remote image — tap to load'), findsOneWidget);
+    expect(find.text('cdn.example.com'), findsOneWidget);
+    await tester.tap(find.text('Remote image — tap to load'));
+    await tester.pump();
+    expect(networkUrls(tester), ['https://cdn.example.com/p.png']);
+    await unmount(tester);
+  });
+
+  testWidgets('http and other image schemes are never loaded', (tester) async {
+    await pumpPreview(
+      tester,
+      '![a](http://192.168.1.1/p.png)\n\n![b](file:///etc/passwd)\n\n![c](assets/x.png)',
+      api,
+    );
+    expect(find.text('Remote image — tap to load'), findsNothing);
+    for (final t in ['192.168.1.1', 'Image not loaded']) {
+      expect(find.textContaining(t), findsWidgets);
+    }
+    await tester.tap(find.textContaining('192.168.1.1').first);
+    await tester.pump();
+    expect(find.byType(Image), findsNothing);
+    await unmount(tester);
+  });
 }
