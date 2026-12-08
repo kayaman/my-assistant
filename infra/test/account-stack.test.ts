@@ -197,13 +197,13 @@ describe('Sign in with Apple', () => {
     }
     // Same template either way: the flag adds nothing when false.
     expect(synth(false).toJSON()).toEqual(t.toJSON());
-  });
+  }, 60_000); // two synths, slow when the test files run in parallel
 
   describe('on', () => {
     let a: Template;
     beforeAll(() => {
       a = synth(true);
-    });
+    }, 60_000);
 
     it('reads the Apple credentials from Secrets Manager notes/{stage}/apple-oauth', () => {
       const [p] = appleProviders(a);

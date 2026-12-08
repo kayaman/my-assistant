@@ -182,7 +182,8 @@ describe('NotesStack', () => {
     }
     const all = Object.values(t.findResources('AWS::ApiGatewayV2::Route'));
     // + GET/DELETE /api/me + the two unauthenticated public-link routes (m9-stack.test.ts)
-    expect(all).toHaveLength(routeKeys.length + SHARING_ROUTES.length + 2 + 2);
+    // + the five MCP routes, which McpFn authorizes itself (mcp-stack.test.ts)
+    expect(all).toHaveLength(routeKeys.length + SHARING_ROUTES.length + 2 + 2 + 5);
   });
 
   it('every M7 sharing route exists behind the JWT authorizer, on the notes API Lambda', () => {
