@@ -31,6 +31,7 @@ import {
 import { createVault, renameVault } from '../repo/vaults';
 import { parseSearchParams, searchVault } from '../search/query';
 import { fileRoutes } from './files';
+import { jobRoutes } from './jobs';
 
 type Event = APIGatewayProxyEventV2WithJWTAuthorizer;
 type Ctx = { event: Event; sub: string; params: Record<string, string> };
@@ -159,6 +160,7 @@ export const routes: Record<string, Route> = {
   },
   // M5 attachments (handlers/files.ts).
   ...fileRoutes,
+  ...jobRoutes,
   // M6: full-text search (search/query.ts).
   'GET /api/vaults/{vaultId}/search': async (c) => {
     await requireRole(vault(c), c.sub, 'viewer');
