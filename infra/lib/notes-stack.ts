@@ -271,7 +271,12 @@ export class NotesStack extends Stack {
     purgeFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['s3:DeleteObject', 's3:DeleteObjectVersion'],
-        resources: [dataBucket.arnForObjects('vaults/*')],
+        resources: [
+          dataBucket.arnForObjects('vaults/*'),
+          // M9: a deleted vault's export / import zips (exports/{v}/, imports/{v}/).
+          dataBucket.arnForObjects('exports/*'),
+          dataBucket.arnForObjects('imports/*'),
+        ],
       }),
     );
     // Continuations: a resource policy (an identity policy on its own ARN would be circular).
@@ -497,8 +502,20 @@ export class NotesStack extends Stack {
     );
     exportFn.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: ['s3:PutObject', 's3:AbortMultipartUpload'],
+        actions: [
+          's3:PutObject',
+          's3:AbortMultipartUpload',
+          // A zip finished after its vault was marked deleting is deleted again.
+          's3:DeleteObject',
+          's3:DeleteObjectVersion',
+        ],
         resources: [dataBucket.arnForObjects('exports/*')],
+      }),
+    );
+    exportFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:ListBucketVersions'],
+        resources: [dataBucket.bucketArn],
       }),
     );
     table.grantReadWriteData(importFn);

@@ -199,19 +199,25 @@ describe('ExportFn / ImportFn', () => {
     });
   });
 
-  it('ExportFn reads vaults/* and writes exports/* only', () => {
+  it('ExportFn reads vaults/* and writes (and deletes) exports/* only', () => {
     expect(actionsOn('ExportFn', '/vaults/*')).toEqual(
       expect.arrayContaining(['s3:GetObject', 's3:GetObjectVersion']),
     );
     expect(actionsOn('ExportFn', '/vaults/*')).not.toContain('s3:PutObject');
     expect(actionsOn('ExportFn', '/exports/*')).toEqual(
-      expect.arrayContaining(['s3:PutObject', 's3:AbortMultipartUpload']),
+      expect.arrayContaining([
+        's3:PutObject',
+        's3:AbortMultipartUpload',
+        's3:DeleteObject',
+        's3:DeleteObjectVersion',
+      ]),
     );
+    expect(actionsOn('ExportFn', '/vaults/*')).not.toContain('s3:DeleteObjectVersion');
     expect(actionsOf('ExportFn')).toEqual(
       expect.arrayContaining(['dynamodb:Query', 'dynamodb:UpdateItem']),
     );
     for (const s of statementsOf('ExportFn').filter((x) =>
-      [x.Action].flat().some((a) => a.startsWith('s3:')),
+      [x.Action].flat().some((a) => a.startsWith('s3:') && a !== 's3:ListBucketVersions'),
     )) {
       expect(JSON.stringify(s.Resource)).toMatch(/\/(vaults|exports)\/\*/);
     }

@@ -5,6 +5,8 @@
  * at its pinned s3VersionId, plus every ready attachment under 'attachments/<name>'. The zip is
  * streamed: yazl pulls one object at a time (lazy read streams) and lib-storage's Upload sends
  * the output as a multipart upload, so memory stays bounded whatever the vault's size.
+ * Vault liveness is checked before and again after the upload: a vault deleted meanwhile gets
+ * no 'done' export, and its zip (every version) is deleted.
  */
 import { Readable } from 'node:stream';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
@@ -14,7 +16,7 @@ import { ZipFile } from 'yazl';
 import { queryAll } from '../db/batch';
 import { isVaultLive } from '../db/guards';
 import { fileObjectKey, noteObjectKey } from '../db/keys';
-import { BUCKET, s3 } from '../db/s3';
+import { BUCKET, deleteAllVersions, s3 } from '../db/s3';
 import { checkAborted, JobError, type JobEvent, runJob } from './run';
 import { exportObjectKey, type JobStats } from './store';
 
@@ -127,6 +129,12 @@ export async function exportVault(job: JobEvent, signal: AbortSignal): Promise<J
     await upload.abort().catch(() => {});
     (zip.outputStream as Readable).destroy?.();
     throw err;
+  }
+  // The vault may have been marked deleting while we zipped it. Its purge sweeps exports/{v}/,
+  // but a sweep that ran before the upload finished would miss the zip: delete it ourselves.
+  if (!(await isVaultLive(v))) {
+    await deleteAllVersions(Key, { exactKey: true });
+    throw new JobError('forbidden');
   }
   return { notes, files, skipped, renamed: 0 };
 }
