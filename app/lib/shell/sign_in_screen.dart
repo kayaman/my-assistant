@@ -5,7 +5,10 @@ import '../auth/oauth.dart';
 import '../providers.dart';
 
 class SignInScreen extends ConsumerStatefulWidget {
-  const SignInScreen({super.key});
+  const SignInScreen({super.key, this.accountDeleted = false});
+
+  /// Shows "Your account was deleted." (SignedOut.accountDeleted).
+  final bool accountDeleted;
 
   @override
   ConsumerState<SignInScreen> createState() => _SignInScreenState();
@@ -45,6 +48,10 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
                 Icon(Icons.sticky_note_2_outlined, size: 56, color: theme.colorScheme.primary),
                 const SizedBox(height: 16),
                 Text('Notes', style: theme.textTheme.headlineMedium),
+                if (widget.accountDeleted) ...[
+                  const SizedBox(height: 16),
+                  Text('Your account was deleted.', textAlign: TextAlign.center, style: theme.textTheme.bodyLarge),
+                ],
                 const SizedBox(height: 32),
                 FilledButton.icon(
                   onPressed: _busy ? null : _signIn,

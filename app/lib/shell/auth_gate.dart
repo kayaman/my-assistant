@@ -41,7 +41,9 @@ class _AuthGateState extends ConsumerState<AuthGate> {
 
   void _onState(AuthState s) {
     if (!mounted) return;
-    if (s.runtimeType == _state.runtimeType && s is SignedOut) return;
+    // Repeated sign-outs are no-ops, except one that adds the "account deleted" notice.
+    final old = _state;
+    if (s is SignedOut && old is SignedOut && (old.accountDeleted || !s.accountDeleted)) return;
     if (s is SignedOut) Navigator.of(context).popUntil((r) => r.isFirst);
     // Reload /me on entering SignedIn, so a new user never sees the previous user's
     // vaults. (Invalidating on sign-out instead would refetch while HomeScreen is still
@@ -61,7 +63,7 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     if (_restoring) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     return switch (_state) {
       SignedIn() => const HomeScreen(),
-      SignedOut() => const SignInScreen(),
+      SignedOut(:final accountDeleted) => SignInScreen(accountDeleted: accountDeleted),
     };
   }
 }
