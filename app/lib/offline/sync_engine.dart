@@ -476,10 +476,11 @@ class VaultSync {
     } on NotFoundException {
       // Deleted on the server while edited here: keep the text as a new note at its last
       // known path rather than lose it.
+      final path = (await store.readNote(entry.noteId))?.path ?? _metaFor(entry.noteId, 0).path;
+      // Looked up after the await: the outbox may have moved (entries dropped, text typed).
       final i = _outbox.indexWhere((e) => e is SaveEntry && e.noteId == entry.noteId);
       if (i < 0) return;
       final cur = _outbox[i] as SaveEntry;
-      final path = (await store.readNote(entry.noteId))?.path ?? _metaFor(entry.noteId, 0).path;
       _outbox[i] = CreateEntry(
         tempId: entry.noteId,
         path: path.isEmpty ? 'Recovered.md' : path,

@@ -84,6 +84,34 @@ void open(FakeAsync async, VaultSync e) {
 
 const offline = SocketException('no network');
 
+/// A store whose reads of notes wait for [gate] while one is set (to interleave work with
+/// an engine's awaits).
+class GatedStore implements VaultStore {
+  GatedStore(this.inner);
+  final VaultStore inner;
+  Completer<void>? gate;
+
+  @override
+  Future<Note?> readNote(String id) async {
+    final g = gate;
+    if (g != null) await g.future;
+    return inner.readNote(id);
+  }
+
+  @override
+  Future<LocalTree?> readTree() => inner.readTree();
+  @override
+  Future<void> writeTree(LocalTree tree) => inner.writeTree(tree);
+  @override
+  Future<void> writeNotes(List<Note> notes) => inner.writeNotes(notes);
+  @override
+  Future<void> deleteNotes(List<String> ids) => inner.deleteNotes(ids);
+  @override
+  Future<List<OutboxEntry>> readOutbox() => inner.readOutbox();
+  @override
+  Future<void> writeOutbox(List<OutboxEntry> entries) => inner.writeOutbox(entries);
+}
+
 void main() {
   setUpAll(() {
     registerFallbackValue(<String>[]);
@@ -570,6 +598,43 @@ void main() {
         final remap = events.whereType<NoteRemapped>().single;
         expect((remap.oldId, remap.note.id), ('n1', 'r1'));
         expect(e.status.pending, 0);
+        e.dispose();
+      });
+    });
+
+    test('a deleted-meanwhile save keeps the right entry and the latest text when the outbox moves during the lookup', () {
+      fakeAsync((async) {
+        final gated = GatedStore(store);
+        setServer([note('n0'), note('n1', version: 3)]);
+        final e = VaultSync(api: api, store: gated, vaultId: 'v1');
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        // n0: a conflict waiting for the user (skipped by replay); n1: an offline save.
+        when(() => api.saveNote('v1', any(), any(), any())).thenThrow(offline);
+        unawaited(e.save('n0', 1, 'zero'));
+        async.flushMicrotasks();
+        unawaited(e.save('n1', 3, 'mine'));
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'n0', 1, 'zero')).thenAnswer((_) async => Conflict(note('n0', version: 2)));
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(NotFoundException(404, 'not_found'));
+        when(() => api.createNote('v1', any(), body: any(named: 'body')))
+            .thenAnswer((inv) async => note('r1', body: inv.namedArguments[#body] as String));
+        setServer([note('n0', version: 2)], etag: '"e2"');
+        gated.gate = Completer<void>();
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        expect(e.conflictFor('n0'), isNotNull);
+        // While the engine looks up n1's path: the n0 conflict is dropped and more is typed.
+        unawaited(e.dropConflict('n0'));
+        unawaited(e.save('n1', 3, 'mine, more'));
+        async.flushMicrotasks();
+        gated.gate!.complete();
+        gated.gate = null;
+        async.flushMicrotasks();
+        verify(() => api.createNote('v1', 'n1.md', body: 'mine, more')).called(1);
+        expect(e.status.pending, 0);
+        expect(e.status.error, isNull);
         e.dispose();
       });
     });
