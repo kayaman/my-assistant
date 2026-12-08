@@ -156,16 +156,26 @@ export function openLocalStore(userId: string) {
       const all = await (await db()).getAllFromIndex('outbox', 'byUser', userId);
       return all.filter((r) => vaultId === undefined || r.vaultId === vaultId).map(toItem);
     },
-    /** Queue the note's text; folds into a pending save or create for the same note. */
-    async queueSave(vaultId: string, noteId: string, baseVersion: number, body: string) {
+    /**
+     * Queue the note's text; folds into a pending save or create for the same note. `aliases`
+     * are other ids of the same note (the temp id of a create being acknowledged).
+     */
+    async queueSave(
+      vaultId: string,
+      noteId: string,
+      baseVersion: number,
+      body: string,
+      aliases: string[] = [],
+    ) {
       const d = await db();
       const tx = d.transaction('outbox', 'readwrite');
       const all = await tx.store.index('byUser').getAll(userId);
+      const ids = [noteId, ...aliases];
       const same = all.find(
         (r) =>
           r.vaultId === vaultId &&
-          ((r.entry.kind === 'save' && r.entry.noteId === noteId) ||
-            (r.entry.kind === 'create' && r.entry.tempId === noteId)),
+          ((r.entry.kind === 'save' && ids.includes(r.entry.noteId)) ||
+            (r.entry.kind === 'create' && ids.includes(r.entry.tempId))),
       );
       if (same) await tx.store.put({ ...same, entry: { ...same.entry, body } });
       else

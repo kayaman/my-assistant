@@ -431,8 +431,9 @@ export class SyncEngine {
     }
     this.reachable = true;
     await store.markWritten(vaultId, [note.id], this.now());
-    await store.ackCreate(seq, e.body, note);
+    // Before the ack: a save racing it must already name the real note (see `save`).
     this.remapped.set(`${vaultId}/${e.tempId}`, note.id);
+    await store.ackCreate(seq, e.body, note);
     const draft = this.drafts.take(vaultId, e.tempId);
     if (draft) {
       this.drafts.clear(vaultId, e.tempId);
@@ -479,11 +480,16 @@ export class SyncEngine {
   ): Promise<SaveResult> {
     const { store, api } = this.deps;
     const id = this.resolve(vaultId, noteId);
+    // A temp id whose create was sent: the text goes to the real note. Until the create's
+    // ack is stored, its entry (under the temp id) still takes the text; queueSave matches
+    // both names in one transaction, so the ack can't slip in between.
+    const aliases = id === noteId ? [] : [noteId];
     let base = baseVersion;
     if (id !== noteId) base = Math.max(base, (await store.getNote(vaultId, id))?.version ?? 0);
-    const queued = (await this.pendingIds(vaultId)).has(id);
+    const pending = await this.pendingIds(vaultId);
+    const queued = pending.has(id) || aliases.some((a) => pending.has(a));
     if (queued || !this.online) {
-      await store.queueSave(vaultId, id, base, body);
+      await store.queueSave(vaultId, id, base, body, aliases);
       this.setStatus({ online: this.online });
       await this.countPending();
       if (queued && this.online) void this.sync();

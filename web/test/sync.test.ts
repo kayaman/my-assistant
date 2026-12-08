@@ -416,6 +416,33 @@ describe('sync engine: creating', () => {
     expect(mine && t.server.notes.get(mine.id)?.body).toBe('typed offline, then more');
   });
 
+  it.each(['before', 'after'] as const)(
+    'a save racing the create’s ack (%s it is stored) goes to the real id',
+    async (when) => {
+      const t = setup();
+      await t.engine.sync();
+      t.net.online = false;
+      await t.engine.create('v', 'Race.md', 'one');
+      t.net.online = true;
+      const ack = t.store.ackCreate.bind(t.store);
+      const results: unknown[] = [];
+      t.store.ackCreate = async (seq, sent, note) => {
+        if (when === 'before') results.push(await t.engine.save('v', 'tmp-1', 0, 'one two'));
+        await ack(seq, sent, note);
+        if (when === 'after') results.push(await t.engine.save('v', 'tmp-1', 0, 'one two'));
+      };
+      await t.engine.sync();
+      await t.engine.sync();
+      const notes = [...t.server.notes.values()];
+      expect(
+        notes.map((n) => [n.path, n.body]),
+        when,
+      ).toEqual([['Race.md', 'one two']]);
+      expect(t.events.filter((e) => e.kind === 'conflict' || e.kind === 'failed')).toEqual([]);
+      expect(await t.store.outbox()).toEqual([]);
+    },
+  );
+
   it('picks a free name locally when creating offline', async () => {
     const t = setup();
     t.server.add('Idea.md', '');
