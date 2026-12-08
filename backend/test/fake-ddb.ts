@@ -1,7 +1,7 @@
 /**
  * A small in-memory stand-in for the single table, wired into an aws-sdk-client-mock of
  * DynamoDBDocumentClient. It understands exactly the expression vocabulary the backend uses
- * (attribute_exists / attribute_not_exists / `a = :v` / `a <> :v` joined by AND, `SET a = :v | if_not_exists(a, :v), ... [REMOVE b, ...]`,
+ * (attribute_exists / attribute_not_exists / `a = :v` / `a <> :v` joined by AND, `SET a = :v[, b = if_not_exists(b, :w)] [REMOVE c, d]`,
  * `PK = :pk [AND begins_with(SK, :sk)]` on the table or GSI1), so multi-step flows such as
  * account deletion and the vault purge can be tested end to end, including partial failures.
  */
@@ -49,23 +49,40 @@ export function evalCondition(
   });
 }
 
+/** Splits on `sep` outside parentheses. */
+function splitTop(s: string, sep: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of s) {
+    if (ch === '(') depth++;
+    if (ch === ')') depth--;
+    if (ch === sep && depth === 0) {
+      out.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
 function applyUpdate(item: Item, expr: string, names: Names, values: Values): Item {
-  const m = /^SET\s+(.+?)(?:\s+REMOVE\s+(.+))?$/i.exec(expr.trim());
-  if (!m) throw new Error(`fake-ddb: unsupported update '${expr}'`);
+  const m = /^(?:SET\s+(.+?))?\s*(?:REMOVE\s+(.+))?$/i.exec(expr.trim());
+  if (!m || (!m[1] && !m[2])) throw new Error(`fake-ddb: unsupported update '${expr}'`);
   const out = { ...item };
-  for (const part of (m[1] as string).split(/,(?![^(]*\))/)) {
-    const [lhs, rhs] = part.split('=').map((s) => s.trim()) as [string, string];
+  for (const part of m[1] ? splitTop(m[1], ',') : []) {
+    const eq = part.indexOf('=');
+    const lhs = part.slice(0, eq).trim();
+    const rhs = part.slice(eq + 1).trim();
     const ine = /^if_not_exists\((\S+),\s*(:\S+)\)$/.exec(rhs);
-    const name = attr(lhs, names);
-    if (ine) out[name] = item[attr(ine[1] as string, names)] ?? values?.[ine[2] as string];
-    else out[name] = values?.[rhs];
+    if (ine) {
+      const a = attr(ine[1] as string, names);
+      out[attr(lhs, names)] = item[a] !== undefined ? item[a] : values?.[ine[2] as string];
+    } else {
+      out[attr(lhs, names)] = values?.[rhs];
+    }
   }
-  for (const r of (m[2] ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)) {
-    delete out[attr(r, names)];
-  }
+  for (const a of m[2] ? splitTop(m[2], ',') : []) delete out[attr(a.trim(), names)];
   return out;
 }
 

@@ -1,5 +1,6 @@
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import {
+  BatchGetCommand,
   DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
@@ -26,7 +27,11 @@ const memberItem = (vaultId: string, vaultName: string, role: string) => ({
   role,
 });
 
-beforeEach(() => ddb.reset());
+beforeEach(() => {
+  ddb.reset();
+  // M9: vault settings come from META (BatchGet); none stored = defaults.
+  ddb.on(BatchGetCommand).resolves({ Responses: { T: [] } });
+});
 
 describe('bootstrapUser', () => {
   it('creates user, default vault "My Notes", owner member on first call', async () => {
@@ -85,7 +90,7 @@ describe('bootstrapUser', () => {
     const res = await bootstrapUser(me);
 
     expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(0);
-    expect(res.vaults).toEqual([{ id: 'v1', name: 'My Notes', role: 'owner' }]);
+    expect(res.vaults).toMatchObject([{ id: 'v1', name: 'My Notes', role: 'owner' }]);
   });
 
   it('bootstrapUser race: concurrent first login returns the winner’s vaults', async () => {
@@ -121,7 +126,7 @@ describe('bootstrapUser', () => {
 
     const res = await bootstrapUser(me);
 
-    expect(res.vaults).toEqual([{ id: 'v1', name: 'My Notes', role: 'owner' }]);
+    expect(res.vaults).toMatchObject([{ id: 'v1', name: 'My Notes', role: 'owner' }]);
     expect(res.user.id).toBe('u1');
   });
 
@@ -161,7 +166,7 @@ describe('bootstrapUser', () => {
     });
     expect(allItems.length).toBeGreaterThan(0);
     expect(res.vaults.map((v) => v.id)).toContain('v2');
-    expect(res.vaults.find((v) => v.id === 'v2')).toEqual({
+    expect(res.vaults.find((v) => v.id === 'v2')).toMatchObject({
       id: 'v2',
       name: 'Shared',
       role: 'editor',
@@ -199,7 +204,7 @@ describe('bootstrapUser', () => {
     // The vault was renamed after the invite: the membership takes the current name.
     const put = accept.find((i) => i.Put)!.Put!.Item!;
     expect(put).toMatchObject({ SK: 'MEMBER#u1', vaultName: 'Renamed', role: 'viewer' });
-    expect(res.vaults.find((v) => v.id === 'v2')).toEqual({
+    expect(res.vaults.find((v) => v.id === 'v2')).toMatchObject({
       id: 'v2',
       name: 'Renamed',
       role: 'viewer',
@@ -248,7 +253,7 @@ describe('bootstrapUser', () => {
 
     const res = await bootstrapUser(me);
 
-    expect(res.vaults).toEqual([{ id: 'v1', name: 'My Notes', role: 'owner' }]);
+    expect(res.vaults).toMatchObject([{ id: 'v1', name: 'My Notes', role: 'owner' }]);
     expect(ddb.commandCalls(GetCommand).every((c) => c.args[0].input.ConsistentRead === true)).toBe(
       true,
     );
@@ -302,7 +307,7 @@ describe('refreshMe (returning user)', () => {
     const res = await refreshMe(profile);
 
     expect(res.user).toEqual({ id: 'u1', email: 'marco@gmail.com', name: 'Marco' });
-    expect(res.vaults).toEqual([
+    expect(res.vaults).toMatchObject([
       { id: 'v1', name: 'My Notes', role: 'owner' },
       { id: 'v2', name: 'Shared', role: 'viewer' },
     ]);
@@ -398,7 +403,7 @@ describe('acceptInvites: races with the owner and with existing memberships', ()
     expect(cleanup[0]!.Delete!.ExpressionAttributeValues).toEqual({ ':role': 'editor' });
     expect(cleanup[1]!.Delete!.ConditionExpression).toBe('attribute_exists(PK)');
     // The real role, from the membership, not the invite's.
-    expect(res.vaults).toEqual([{ id: 'v2', name: 'Vault v2', role: 'viewer' }]);
+    expect(res.vaults).toMatchObject([{ id: 'v2', name: 'Vault v2', role: 'viewer' }]);
   });
 
   it('an invite changed or cancelled since it was read is skipped; the rest go through', async () => {
@@ -414,7 +419,7 @@ describe('acceptInvites: races with the owner and with existing memberships', ()
 
     // Only the two acceptance attempts: no cleanup and no member write for v2.
     expect(txCalls()).toHaveLength(2);
-    expect(res.vaults).toEqual([
+    expect(res.vaults).toMatchObject([
       { id: 'v1', name: 'My Notes', role: 'owner' },
       { id: 'v3', name: 'Vault v3', role: 'viewer' },
     ]);
@@ -471,6 +476,6 @@ describe('acceptInvites: races with the owner and with existing memberships', ()
     const res = await refreshMe(profile);
 
     expect(txCalls()).toHaveLength(2);
-    expect(res.vaults).toEqual([{ id: 'v2', name: 'Vault v2', role: 'editor' }]);
+    expect(res.vaults).toMatchObject([{ id: 'v2', name: 'Vault v2', role: 'editor' }]);
   });
 });

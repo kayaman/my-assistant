@@ -8,7 +8,7 @@ import {
   QueryCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { MAX_NOTE_BYTES } from '@notes/core';
+import { DEFAULT_VAULT_SETTINGS, MAX_NOTE_BYTES } from '@notes/core';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer } from 'aws-lambda';
 import { mockClient } from 'aws-sdk-client-mock';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -595,24 +595,28 @@ describe('PUT note', () => {
 });
 
 describe('DELETE note', () => {
-  it('deletes note + lock, then index items: 204', async () => {
+  it('moves the note to the trash with its lock freed, then drops index items: 204', async () => {
     role('editor');
     withNote(noteItem());
     ddb.on(TransactWriteCommand).resolves({});
-    ddb.on(QueryCommand).resolves({ Items: [{ PK: 'VAULT#v1', SK: 'NOTEVER#n1#00000001' }] });
     ddb.on(BatchWriteCommand).resolves({});
     const res = await call('DELETE /api/vaults/{vaultId}/notes/{noteId}', {
       params: { noteId: 'n1' },
     });
     expect(res.status).toBe(204);
-    const sks = txItems().map((i) => i.Delete!.Key!.SK);
-    expect(sks).toEqual(['NOTE#n1', 'PATH#a/foo.md']);
-    const reqs = ddb.commandCalls(BatchWriteCommand)[0]!.args[0].input.RequestItems!.T!;
-    expect(reqs.map((r) => r.DeleteRequest!.Key!.SK).sort()).toEqual([
-      'LINK#n1#bar',
-      'NOTEVER#n1#00000001',
-      'TAG#old#n1',
+    const items = txItems();
+    expect(items.map((i) => (i.Delete?.Key ?? i.Put?.Item ?? i.ConditionCheck?.Key)!.SK)).toEqual([
+      'NOTE#n1',
+      'PATH#a/foo.md',
+      'TRASH#NOTE#n1',
+      'META',
     ]);
+    expect(items[2]!.Put!.Item).toMatchObject({ id: 'n1', version: 3, s3VersionId: 'sv3' });
+    expect(items[3]).toEqual(vaultGuard);
+    // History stays with the trashed note; only tags and links go.
+    const reqs = ddb.commandCalls(BatchWriteCommand)[0]!.args[0].input.RequestItems!.T!;
+    expect(reqs.map((r) => r.DeleteRequest!.Key!.SK).sort()).toEqual(['LINK#n1#bar', 'TAG#old#n1']);
+    expect(s3.calls()).toHaveLength(0);
   });
 
   const del = (headers: Record<string, string> = {}) =>
@@ -938,9 +942,18 @@ describe('vaults', () => {
       ],
     });
     ddb.on(TransactWriteCommand).resolves({});
+    ddb.on(GetCommand, { Key: { PK: 'VAULT#v1', SK: 'META' } }).resolves({
+      Item: { PK: 'VAULT#v1', SK: 'META', id: 'v1', name: 'Old' },
+    });
     const res = await call('PATCH /api/vaults/{vaultId}', { body: { name: 'New' } });
     expect(res.status).toBe(200);
-    expect(res.json).toEqual({ id: 'v1', name: 'New', role: 'owner' });
+    expect(res.json).toEqual({
+      id: 'v1',
+      name: 'New',
+      role: 'owner',
+      settings: DEFAULT_VAULT_SETTINGS,
+      pins: [],
+    });
     const items = txItems();
     expect(items.map((i) => i.Update!.Key!.SK)).toEqual(['META', 'MEMBER#u1', 'MEMBER#u2']);
     expect(items[1]!.Update!.ExpressionAttributeValues).toMatchObject({ ':name': 'New' });

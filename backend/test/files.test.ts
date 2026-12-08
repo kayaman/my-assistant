@@ -330,39 +330,20 @@ describe('GET url', () => {
 });
 
 describe('DELETE file', () => {
-  it('deletes meta + name lock in one transaction, then every S3 version', async () => {
+  it('moves meta to the trash and frees the name lock in one transaction; S3 untouched', async () => {
     role('editor');
     withFile(fileItem());
     ddb.on(TransactWriteCommand).resolves({});
-    s3.on(ListObjectVersionsCommand).resolves({
-      Versions: [
-        { Key: 'vaults/v1/files/f1', VersionId: 'a' },
-        { Key: 'vaults/v1/files/f10', VersionId: 'z' },
-      ],
-      DeleteMarkers: [{ Key: 'vaults/v1/files/f1', VersionId: 'm' }],
-    });
-    s3.on(DeleteObjectCommand).resolves({});
     const res = await call(DELETE, { params: { fileId: 'f1' } });
     expect(res.status).toBe(204);
     const items = ddb.commandCalls(TransactWriteCommand)[0]!.args[0].input.TransactItems!;
-    expect(items.map((i) => i.Delete?.Key)).toEqual([
+    expect(items.map((i) => i.Delete?.Key ?? i.Put?.Item?.SK ?? i.ConditionCheck?.Key)).toEqual([
       { PK: 'VAULT#v1', SK: 'FILE#f1' },
       { PK: 'VAULT#v1', SK: 'FILENAME#diagram.png' },
+      'TRASH#FILE#f1',
+      { PK: 'VAULT#v1', SK: 'META' },
     ]);
-    const deleted = s3.commandCalls(DeleteObjectCommand).map((c) => c.args[0].input);
-    expect(deleted).toEqual([
-      { Bucket: 'B', Key: 'vaults/v1/files/f1', VersionId: 'a' },
-      { Bucket: 'B', Key: 'vaults/v1/files/f1', VersionId: 'm' },
-    ]);
-  });
-
-  it('still 204 when S3 cleanup fails (best effort)', async () => {
-    role('editor');
-    withFile(fileItem());
-    ddb.on(TransactWriteCommand).resolves({});
-    s3.on(ListObjectVersionsCommand).rejects(new Error('boom'));
-    const res = await call(DELETE, { params: { fileId: 'f1' } });
-    expect(res.status).toBe(204);
+    expect(s3.calls()).toHaveLength(0);
   });
 
   it('404 for an unknown file; viewer gets 403', async () => {

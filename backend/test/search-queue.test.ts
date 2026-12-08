@@ -116,13 +116,27 @@ describe('enqueueIndex on every note write', () => {
     expect(log).toEqual(['tx', 'sqs']);
   });
 
-  it('rename: one upsert', async () => {
+  it('rename: one upsert, then a relink (M9) in the same group, dedup id per version', async () => {
     const res = await call('PUT /api/vaults/{vaultId}/notes/{noteId}', {
       body: { body: 'same', path: 'Renamed.md' },
       ifMatch: 3,
     });
     expect(res.status).toBe(200);
-    expect(sent().map((m) => m.body)).toEqual([{ vaultId: 'v1', noteId: 'n1', op: 'upsert' }]);
+    expect(sent().map((m) => m.body)).toEqual([
+      { vaultId: 'v1', noteId: 'n1', op: 'upsert' },
+      {
+        type: 'relink',
+        vaultId: 'v1',
+        noteId: 'n1',
+        fromPath: 'Foo.md',
+        toPath: 'Renamed.md',
+        userId: 'u1',
+      },
+    ]);
+    expect(sent()[1]).toMatchObject({
+      MessageGroupId: 'v1',
+      MessageDeduplicationId: 'relink-n1-4',
+    });
   });
 
   it('restore: one upsert', async () => {

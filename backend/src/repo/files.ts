@@ -27,7 +27,7 @@ export const UPLOAD_TTL = 600;
 /** Presigned GET lifetime (s); the contract says 5 min. */
 export const URL_TTL = 300;
 
-type FileItem = FileMeta & { nameKey: string };
+export type FileItem = FileMeta & { nameKey: string };
 
 export function toFileMeta(i: Record<string, unknown>): FileMeta {
   return {
@@ -125,7 +125,7 @@ export function downloadHeaders(
 
 // ---- data access ----
 
-async function getFileItem(v: string, id: string): Promise<FileItem> {
+export async function getFileItem(v: string, id: string): Promise<FileItem> {
   const { Item } = await ddb.send(
     new GetCommand({ TableName: TABLE, Key: keys.file(v, id), ConsistentRead: true }),
   );
@@ -134,7 +134,7 @@ async function getFileItem(v: string, id: string): Promise<FileItem> {
 }
 
 /** Deletes every version and delete marker of one object (the bucket is versioned). */
-async function purgeObject(key: string): Promise<void> {
+export async function purgeObject(key: string): Promise<void> {
   let KeyMarker: string | undefined;
   let VersionIdMarker: string | undefined;
   do {
@@ -262,48 +262,24 @@ export async function listFiles(v: string): Promise<FileMeta[]> {
   return items.map(toFileMeta).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export async function fileUrl(v: string, id: string, download: boolean): Promise<FileUrlRes> {
-  const item = await getFileItem(v, id);
-  if (item.status !== 'ready') throw new HttpError(409, 'upload_missing');
+/** A URL_TTL presigned GET of a file's object, with downloadHeaders' disposition and type. */
+export function signedFileUrl(v: string, item: FileItem, download: boolean): Promise<string> {
   const h = downloadHeaders(item.name, item.contentType, download);
-  const expiresAt = new Date(Date.now() + URL_TTL * 1000).toISOString();
-  const url = await getSignedUrl(
+  return getSignedUrl(
     s3,
     new GetObjectCommand({
       Bucket: BUCKET,
-      Key: fileObjectKey(v, id),
+      Key: fileObjectKey(v, item.id),
       ResponseContentDisposition: h.disposition,
       ResponseContentType: h.contentType,
     }),
     { expiresIn: URL_TTL },
   );
-  return { url, expiresAt };
 }
 
-export async function deleteFile(v: string, id: string): Promise<void> {
+export async function fileUrl(v: string, id: string, download: boolean): Promise<FileUrlRes> {
   const item = await getFileItem(v, id);
-  try {
-    await transact([
-      {
-        Delete: {
-          TableName: TABLE,
-          Key: keys.file(v, id),
-          ConditionExpression: 'attribute_exists(PK)',
-        },
-      },
-      {
-        Delete: {
-          TableName: TABLE,
-          Key: keys.fileName(v, item.nameKey),
-          ConditionExpression: 'fileId = :id',
-          ExpressionAttributeValues: { ':id': id },
-        },
-      },
-    ]);
-  } catch (err) {
-    if (canceledAt(err, 0) || canceledAt(err, 1)) throw new HttpError(404, 'not_found');
-    if (isTxConflict(err)) throw new HttpError(503, 'busy');
-    throw err;
-  }
-  await purgeQuietly(fileObjectKey(v, id));
+  if (item.status !== 'ready') throw new HttpError(409, 'upload_missing');
+  const expiresAt = new Date(Date.now() + URL_TTL * 1000).toISOString();
+  return { url: await signedFileUrl(v, item, download), expiresAt };
 }

@@ -2,7 +2,8 @@ import type { CreateFileRes, FileMeta, FilesRes, FileUrlRes } from '@notes/core'
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { requireRole } from '../auth';
 import { empty, json, readJson } from '../http';
-import { completeFile, createFile, deleteFile, fileUrl, listFiles } from '../repo/files';
+import { completeFile, createFile, fileUrl, listFiles } from '../repo/files';
+import { trashFile } from '../repo/trash';
 
 type Ctx = {
   event: APIGatewayProxyEventV2WithJWTAuthorizer;
@@ -48,7 +49,7 @@ export const fileRoutes: Record<string, Route> = {
 
   'DELETE /api/vaults/{vaultId}/files/{fileId}': async (c) => {
     await requireRole(vault(c), c.sub, 'editor');
-    await deleteFile(vault(c), file(c));
+    await trashFile(vault(c), c.sub, file(c));
     return empty(204);
   },
 };

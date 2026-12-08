@@ -1,11 +1,16 @@
 import type {
   BacklinksRes,
+  FileMeta,
   HistoryRes,
   Member,
   MembersRes,
   Note,
   NoteMeta,
+  PinsRes,
+  PublishRes,
   TagsRes,
+  TasksRes,
+  TrashRes,
   Tree,
   VaultSummary,
 } from '@notes/core';
@@ -18,7 +23,6 @@ import { changeRole, inviteMember, listMembers, removeMember } from '../repo/mem
 import {
   backlinks,
   createNote,
-  deleteNote,
   getNoteItem,
   getVersion,
   listHistory,
@@ -28,8 +32,18 @@ import {
   saveNote,
   tagCounts,
 } from '../repo/notes';
-import { createVault, renameVault } from '../repo/vaults';
+import { publishNote, unpublishNote } from '../repo/publish';
+import {
+  emptyTrash,
+  listTrash,
+  purgeTrashed,
+  restoreTrashedFile,
+  restoreTrashedNote,
+  trashNote,
+} from '../repo/trash';
+import { createVault, setPins, updateVault } from '../repo/vaults';
 import { parseSearchParams, searchVault } from '../search/query';
+import { listTasks, parseTaskStatus } from '../search/tasks';
 import { fileRoutes } from './files';
 
 type Event = APIGatewayProxyEventV2WithJWTAuthorizer;
@@ -48,8 +62,13 @@ export const routes: Record<string, Route> = {
 
   'PATCH /api/vaults/{vaultId}': async (c) => {
     const role = await requireRole(vault(c), c.sub, 'owner');
-    const name = await renameVault(vault(c), readJson(c.event).name);
-    const res: VaultSummary = { id: vault(c), name, role };
+    const res: VaultSummary = await updateVault(vault(c), c.sub, role, readJson(c.event));
+    return json(200, res);
+  },
+
+  'PUT /api/vaults/{vaultId}/pins': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const res: PinsRes = await setPins(vault(c), c.sub, readJson(c.event));
     return json(200, res);
   },
 
@@ -97,7 +116,7 @@ export const routes: Record<string, Route> = {
 
   'DELETE /api/vaults/{vaultId}/notes/{noteId}': async (c) => {
     await requireRole(vault(c), c.sub, 'editor');
-    await deleteNote(vault(c), note(c), optionalIfMatch(c.event));
+    await trashNote(vault(c), c.sub, note(c), optionalIfMatch(c.event));
     return empty(204);
   },
 
@@ -157,6 +176,64 @@ export const routes: Record<string, Route> = {
     await removeMember(vault(c), c.sub, role, c.params.memberKey ?? '');
     return empty(204);
   },
+  // M9: tasks view (search/tasks.ts; built by the indexer).
+  'GET /api/vaults/{vaultId}/tasks': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const status = parseTaskStatus(c.event.queryStringParameters);
+    const res: TasksRes = { tasks: await listTasks(vault(c), status) };
+    return json(200, res);
+  },
+
+  // M9: public links (repo/publish.ts; the public routes are handlers/public.ts).
+  'POST /api/vaults/{vaultId}/notes/{noteId}/publish': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    const res: PublishRes = await publishNote(vault(c), note(c));
+    return json(200, res);
+  },
+
+  'DELETE /api/vaults/{vaultId}/notes/{noteId}/publish': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    await unpublishNote(vault(c), note(c));
+    return empty(204);
+  },
+
+  // M9: trash (repo/trash.ts).
+  'GET /api/vaults/{vaultId}/trash': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const res: TrashRes = await listTrash(vault(c));
+    return json(200, res);
+  },
+
+  'POST /api/vaults/{vaultId}/trash/notes/{noteId}/restore': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    const res: NoteMeta = await restoreTrashedNote(vault(c), note(c));
+    return json(200, res, { etag: `"${res.version}"` });
+  },
+
+  'POST /api/vaults/{vaultId}/trash/files/{fileId}/restore': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    const res: FileMeta = await restoreTrashedFile(vault(c), c.params.fileId ?? '');
+    return json(200, res);
+  },
+
+  'DELETE /api/vaults/{vaultId}/trash/notes/{noteId}': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    await purgeTrashed(vault(c), 'NOTE', note(c));
+    return empty(204);
+  },
+
+  'DELETE /api/vaults/{vaultId}/trash/files/{fileId}': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    await purgeTrashed(vault(c), 'FILE', c.params.fileId ?? '');
+    return empty(204);
+  },
+
+  'DELETE /api/vaults/{vaultId}/trash': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    await emptyTrash(vault(c));
+    return empty(204);
+  },
+
   // M5 attachments (handlers/files.ts).
   ...fileRoutes,
   // M6: full-text search (search/query.ts).

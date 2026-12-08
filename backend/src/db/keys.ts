@@ -50,6 +50,15 @@
  *            { fileId }. Unique-name guard (Put with attribute_not_exists(PK)), written in
  *            the same transaction as the File item. nameKey = lowercased name.
  *
+ *   Trashed  VAULT#v            TRASH#NOTE#id | TRASH#FILE#id  -
+ *            (M9) The Note / File item moved aside by DELETE, plus { deletedAt (ISO),
+ *            deletedBy, expiresAt (epoch s, the TTL attribute: deletedAt + 30 d) }. Its
+ *            NoteVer items and S3 object versions stay until restore or purge; the PathLock /
+ *            FileName, Tag and Link items and any public link (GSI1) are gone. When TTL
+ *            removes it, handlers/trashExpiry.ts purges the history and S3 versions.
+ *   Note.publicToken (M9): while published, the Note item also carries
+ *            GSI1PK = PUBLIC#<token>, GSI1SK = NOTE (looked up by handlers/public.ts).
+ *
  * Note.tags / Note.linkTargets mirror exactly the Tag / Link items that exist, so a save can
  * diff old vs new and only write the changes (capped so a transaction stays <= 100 items).
  */
@@ -102,7 +111,12 @@ export const keys = {
     PK: `VAULT#${v}`,
     SK: `FILENAME#${nameKey}`,
   }),
+  trashNote: (v: string, id: string): Key => ({ PK: `VAULT#${v}`, SK: `TRASH#NOTE#${id}` }),
+  trashFile: (v: string, id: string): Key => ({ PK: `VAULT#${v}`, SK: `TRASH#FILE#${id}` }),
 };
+
+/** DynamoDB TTL attribute of the table (epoch seconds); Tombstone and trash items use it. */
+export const TTL_ATTR = 'expiresAt';
 
 export const noteObjectKey = (v: string, id: string) => `vaults/${v}/notes/${id}.md`;
 export const fileObjectKey = (v: string, id: string) => `vaults/${v}/files/${id}`;

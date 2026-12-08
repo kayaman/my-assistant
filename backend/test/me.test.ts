@@ -2,6 +2,7 @@ import {
   AdminGetUserCommand,
   CognitoIdentityProviderClient,
 } from '@aws-sdk/client-cognito-identity-provider';
+import { DEFAULT_VAULT_SETTINGS } from '@notes/core';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer } from 'aws-lambda';
 import { mockClient } from 'aws-sdk-client-mock';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,7 +31,15 @@ const event = {
 
 const me = {
   user: { id: 'u1', email: 'marco@gmail.com', name: 'Marco' },
-  vaults: [{ id: 'v1', name: 'My Notes', role: 'owner' as const }],
+  vaults: [
+    {
+      id: 'v1',
+      name: 'My Notes',
+      role: 'owner' as const,
+      settings: { ...DEFAULT_VAULT_SETTINGS },
+      pins: [],
+    },
+  ],
 };
 
 beforeEach(() => {
