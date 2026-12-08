@@ -11,7 +11,11 @@
  *      (INVITE#email / VAULT#v) with it, in one transaction.
  *   2. Every object version and delete marker under vaults/{v}/ in DATA_BUCKET
  *      (ListObjectVersions + DeleteObjects, up to 1000 keys per call).
- *   3. META last, so `deleting` stays visible (write guards, indexer) until the end.
+ *   3. META last, so `deleting` stays visible (write guards, indexer) until the end, and only
+ *      once FINAL_SWEEP_AFTER_MS have passed since META.deletingAt: a presigned upload issued
+ *      before the deletion stays valid for UPLOAD_TTL, and an indexer run that read the vault
+ *      before it was marked can still save its index. Until then the sweep schedules itself
+ *      again on the delayed queue; that final sweep re-lists every item and object version.
  *
  * Idempotent: every step only deletes, so a Lambda retry or a duplicate event starts over and
  * finishes. A vault whose META exists without `deleting` is never purged. When the remaining
@@ -30,15 +34,21 @@ import { type Key, keys, vaultPrefix } from '../db/keys';
 import { BUCKET, s3 } from '../db/s3';
 import { type TxItem, transact } from '../db/tx';
 import { type AccountResult, runAccountDeletion } from '../repo/account';
-import type { PurgeFnEvent, VaultPurgeEvent } from '../repo/purgeEvents';
+import { UPLOAD_TTL } from '../repo/files';
+import { type PurgeFnEvent, sendDelayed, type VaultPurgeEvent } from '../repo/purgeEvents';
 
 export type PurgeEvent = VaultPurgeEvent;
 export type PurgeResult = {
   vaultId: string;
   done: boolean;
   continued?: boolean;
+  /** Swept, but too soon after the deletion to finish: a final sweep is queued. */
+  scheduled?: boolean;
   skipped?: 'vault_live';
 };
+
+/** META is deleted only this long after the vault was marked: upload TTL + 5 min margin. */
+export const FINAL_SWEEP_AFTER_MS = (UPLOAD_TTL + 5 * 60) * 1000;
 
 export const purgeLimits = {
   /** Stop and continue in a fresh invocation when less than this is left (ms). */
@@ -161,6 +171,17 @@ async function purgeVault(event: PurgeEvent, clock: Clock): Promise<PurgeResult>
   const outOfTime = () => clock.getRemainingTimeInMillis() < purgeLimits.reserveMs;
   if (!(await purgeItems(v, outOfTime))) return continueLater(event, hop, clock);
   if (!(await purgeObjects(v, outOfTime))) return continueLater(event, hop, clock);
+  if (meta) {
+    const markedAt =
+      typeof meta.deletingAt === 'number' ? meta.deletingAt : Date.parse(String(meta.deleting));
+    const waitMs =
+      (Number.isNaN(markedAt) ? Date.now() : markedAt) + FINAL_SWEEP_AFTER_MS - Date.now();
+    if (waitMs > 0) {
+      await sendDelayed({ vaultId: v }, waitMs / 1000 + 5);
+      console.info(`purge of ${v}: swept, final sweep in ${Math.ceil(waitMs / 1000)} s`);
+      return { vaultId: v, done: false, scheduled: true };
+    }
+  }
   await ddb.send(new DeleteCommand({ TableName: TABLE, Key: keys.vault(v) }));
   console.info(`purge of ${v}: done`);
   return { vaultId: v, done: true };

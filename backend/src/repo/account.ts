@@ -96,19 +96,31 @@ async function deleteInvitePairs(pairs: { email: string; vaultId: string }[]): P
 }
 
 /**
- * Marks META deleting (keeping the first mark); false when it is gone already or belongs to
- * someone else.
+ * Marks META deleting (`deleting` ISO time, `deletingAt` epoch ms; a retry keeps the first
+ * mark, which starts the purge's wait for late uploads); false when it is gone already or
+ * belongs to someone else.
  */
 async function markDeleting(v: string, sub: string): Promise<boolean> {
+  const now = Date.now();
   try {
     await ddb.send(
       new UpdateCommand({
         TableName: TABLE,
         Key: keys.vault(v),
-        UpdateExpression: 'SET #deleting = if_not_exists(#deleting, :now)',
+        UpdateExpression:
+          'SET #deleting = if_not_exists(#deleting, :now), ' +
+          '#deletingAt = if_not_exists(#deletingAt, :nowMs)',
         ConditionExpression: 'attribute_exists(PK) AND #ownerId = :sub',
-        ExpressionAttributeNames: { '#deleting': 'deleting', '#ownerId': 'ownerId' },
-        ExpressionAttributeValues: { ':now': new Date().toISOString(), ':sub': sub },
+        ExpressionAttributeNames: {
+          '#deleting': 'deleting',
+          '#deletingAt': 'deletingAt',
+          '#ownerId': 'ownerId',
+        },
+        ExpressionAttributeValues: {
+          ':now': new Date(now).toISOString(),
+          ':nowMs': now,
+          ':sub': sub,
+        },
       }),
     );
     return true;

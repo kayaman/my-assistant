@@ -6,6 +6,7 @@ import {
   type ListObjectVersionsCommandInput,
   S3Client,
 } from '@aws-sdk/client-s3';
+import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -13,7 +14,9 @@ import { type FakeTable, fakeTable } from './fake-ddb';
 
 process.env.TABLE_NAME = 'T';
 process.env.DATA_BUCKET = 'B';
-const { handler, purgeLimits } = await import('../src/handlers/purge');
+process.env.PURGE_QUEUE_URL = 'https://sqs.us-east-1.amazonaws.com/111/purge';
+const { handler, purgeLimits, FINAL_SWEEP_AFTER_MS } = await import('../src/handlers/purge');
+const { UPLOAD_TTL } = await import('../src/repo/files');
 const { batchRetry } = await import('../src/db/batch');
 const { txRetry } = await import('../src/db/tx');
 batchRetry.sleep = async () => {};
@@ -22,7 +25,9 @@ txRetry.sleep = async () => {};
 const ddb = mockClient(DynamoDBDocumentClient);
 const s3 = mockClient(S3Client);
 const lambda = mockClient(LambdaClient);
+const sqs = mockClient(SQSClient);
 let table: FakeTable;
+const HOUR = 3_600_000;
 
 const FN_ARN = 'arn:aws:lambda:us-east-1:111:function:notes-dev-purge';
 const ctx = (remainingMs = 900_000) => ({
@@ -63,13 +68,15 @@ function fakeBucket(objects: Obj[], page = 1000) {
   return live;
 }
 
-function seedVault(v: string, deleting = true) {
+/** `deletingAgoMs`: how long ago the vault was marked deleting (default: long enough). */
+function seedVault(v: string, deleting = true, deletingAgoMs = HOUR) {
+  const at = Date.now() - deletingAgoMs;
   table.put({
     PK: `VAULT#${v}`,
     SK: 'META',
     id: v,
     ownerId: 'u1',
-    ...(deleting ? { deleting: '2026-12-08T00:00:00.000Z' } : {}),
+    ...(deleting ? { deleting: new Date(at).toISOString(), deletingAt: at } : {}),
   });
   table.put({ PK: `VAULT#${v}`, SK: 'NOTE#n1', id: 'n1' });
   table.put({ PK: `VAULT#${v}`, SK: 'NOTEVER#n1#00000001' });
@@ -102,8 +109,10 @@ beforeEach(() => {
   ddb.reset();
   s3.reset();
   lambda.reset();
+  sqs.reset();
   table = fakeTable(ddb);
   lambda.on(InvokeCommand).resolves({ StatusCode: 202 });
+  sqs.on(SendMessageCommand).resolves({});
 });
 
 describe('purge: DynamoDB', () => {
@@ -239,5 +248,63 @@ describe('purge: large vaults', () => {
       /hops/,
     );
     expect(partition('v1')).toHaveLength(12);
+  });
+});
+
+describe('purge: late writers (presigned uploads, in-flight index saves)', () => {
+  it('waits out the presigned-upload lifetime plus a margin before finishing', () => {
+    expect(FINAL_SWEEP_AFTER_MS).toBe((UPLOAD_TTL + 300) * 1000);
+  });
+
+  it('a recent deletion is swept but META stays and a final sweep is scheduled', async () => {
+    seedVault('v1', true, 60_000); // marked a minute ago
+    fakeBucket([{ Key: 'vaults/v1/notes/n1.md', VersionId: 'a' }]);
+
+    const res = await handler({ vaultId: 'v1' }, ctx());
+
+    expect(res).toMatchObject({ vaultId: 'v1', done: false, scheduled: true });
+    expect(partition('v1').map((i) => i.SK)).toEqual(['META']);
+    const msgs = sqs.commandCalls(SendMessageCommand).map((c) => c.args[0].input);
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]?.QueueUrl).toBe('https://sqs.us-east-1.amazonaws.com/111/purge');
+    expect(JSON.parse(String(msgs[0]?.MessageBody))).toEqual({ vaultId: 'v1' });
+    // Due at deletingAt + FINAL_SWEEP_AFTER_MS (14 min from now), never past SQS's 15 min cap.
+    const due = (FINAL_SWEEP_AFTER_MS - 60_000) / 1000;
+    expect(msgs[0]?.DelaySeconds).toBeGreaterThanOrEqual(due);
+    expect(msgs[0]?.DelaySeconds).toBeLessThanOrEqual(900);
+  });
+
+  it('the final sweep (an SQS record) re-lists every version, catching a late upload, then deletes META', async () => {
+    seedVault('v1', true, 60_000);
+    const bucket = fakeBucket([{ Key: 'vaults/v1/notes/n1.md', VersionId: 'a' }]);
+    await handler({ vaultId: 'v1' }, ctx());
+    expect(bucket).toEqual([]);
+
+    // A presigned POST issued before the deletion lands; an in-flight indexer saves its index.
+    bucket.push({ Key: 'vaults/v1/files/late', VersionId: 'b' });
+    bucket.push({ Key: 'vaults/v1/search/index.json', VersionId: 'c' });
+    // Time passes: the vault was marked long enough ago.
+    const meta = table.get('VAULT#v1', 'META');
+    if (meta) meta.deletingAt = Date.now() - FINAL_SWEEP_AFTER_MS - 1000;
+
+    const sqsEvent = {
+      Records: [{ messageId: 'm1', body: JSON.stringify({ vaultId: 'v1' }) }],
+    } as never;
+    const res = await handler(sqsEvent, ctx());
+
+    expect(res).toEqual([expect.objectContaining({ vaultId: 'v1', done: true })]);
+    expect(bucket).toEqual([]);
+    expect(partition('v1')).toEqual([]);
+    expect(sqs.commandCalls(SendMessageCommand)).toHaveLength(1); // only the first pass's
+  });
+
+  it('falls back to the ISO `deleting` mark when META has no deletingAt', async () => {
+    seedVault('v1', true, 60_000);
+    const meta = table.get('VAULT#v1', 'META');
+    if (meta) delete meta.deletingAt;
+    fakeBucket([]);
+    const res = await handler({ vaultId: 'v1' }, ctx());
+    expect(res).toMatchObject({ done: false, scheduled: true });
+    expect(table.get('VAULT#v1', 'META')).toBeDefined();
   });
 });

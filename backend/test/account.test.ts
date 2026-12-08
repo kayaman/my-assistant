@@ -216,6 +216,11 @@ describe('DELETE /api/me: the request', () => {
     });
     expect(payloadOf(invokes()[0]?.Payload)).toEqual({ kind: 'account', sub: 'u1' });
     expect(cognito.calls()).toHaveLength(0);
+    // deletingAt (epoch ms) starts the purge's wait for late uploads; a retry keeps it.
+    const at = table.get('VAULT#v1', 'META')?.deletingAt as number;
+    expect(Math.abs(at - Date.now())).toBeLessThan(5000);
+    await del({ confirm: 'marco@gmail.com' });
+    expect(table.get('VAULT#v1', 'META')?.deletingAt).toBe(at);
   });
 
   it('a repeated DELETE re-triggers the worker while the deletion is pending', async () => {
