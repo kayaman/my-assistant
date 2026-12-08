@@ -76,13 +76,18 @@ function pathKeyNoMd(p: string): string {
  *   if it was written).
  * - Bare title links (`[[b]]`) matching the old title get the new title, but only when the
  *   title changed; a pure move leaves them alone because they still resolve.
+ * - With `bareAs: 'path'` (the caller found that another note wins the new title, so a bare
+ *   `[[New]]` would resolve to it), bare title links get the new path instead, even on a pure
+ *   move. `toPath` must then be in a folder: a root path has no path-link form.
  * Alias (`|x`), heading (`#h`) and embeds (`![[…]]`) are kept; code is never touched.
  */
 export function rewriteWikilinks(
   body: string,
   fromPath: string,
   toPath: string,
+  opts: { bareAs?: 'title' | 'path' } = {},
 ): { body: string; count: number } {
+  const bareAsPath = opts.bareAs === 'path';
   const oldKey = pathKeyNoMd(fromPath);
   const newPathNoMd = toPath.replace(/^\/+/, '').replace(/\.md$/i, '');
   const oldTitle = titleFromPath(fromPath).toLowerCase();
@@ -115,8 +120,11 @@ export function rewriteWikilinks(
       let replacement: string | undefined;
       if (target.includes('/')) {
         if (pathKeyNoMd(target) === oldKey) replacement = newPathNoMd + (hadMd ? '.md' : '');
-      } else if (titleChanged && target.replace(/\.md$/i, '').toLowerCase() === oldTitle) {
-        replacement = newTitle + (hadMd ? '.md' : '');
+      } else if (
+        (titleChanged || bareAsPath) &&
+        target.replace(/\.md$/i, '').toLowerCase() === oldTitle
+      ) {
+        replacement = (bareAsPath ? newPathNoMd : newTitle) + (hadMd ? '.md' : '');
       }
       if (replacement === undefined) continue;
       count++;

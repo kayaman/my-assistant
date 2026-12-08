@@ -126,7 +126,7 @@ describe('account deletion infra', () => {
     });
   });
 
-  it('PurgeFn: 15 min, table + bucket env, deletes versions under vaults/* only', () => {
+  it('PurgeFn: 15 min, table + bucket env, deletes versions under vaults/*, exports/*, imports/*', () => {
     const [, fn] = byLogicalId(t, 'AWS::Lambda::Function', 'PurgeFn');
     expect(fn.Properties).toMatchObject({
       Runtime: 'nodejs22.x',
@@ -144,6 +144,12 @@ describe('account deletion infra', () => {
       [s.Action].flat().includes('s3:DeleteObjectVersion'),
     );
     expect(JSON.stringify(del?.Resource)).toContain('/vaults/*');
+    // A deleted vault's export / import zips (jobs/store.ts) go with it.
+    const dels = statementsOf('PurgeFn').filter((s) =>
+      [s.Action].flat().includes('s3:DeleteObjectVersion'),
+    );
+    expect(JSON.stringify(dels.map((s) => s.Resource))).toContain('/exports/*');
+    expect(JSON.stringify(dels.map((s) => s.Resource))).toContain('/imports/*');
     const list = statementsOf('PurgeFn').find((s) =>
       [s.Action].flat().includes('s3:ListBucketVersions'),
     );

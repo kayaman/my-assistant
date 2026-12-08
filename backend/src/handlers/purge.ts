@@ -2,20 +2,24 @@
  * PurgeFn: the asynchronous half of account deletion (events: repo/purgeEvents.ts). An event
  * `{ kind: 'account', sub }` runs the account-deletion worker (repo/account.ts); an event
  * `{ vaultId }` (one per owned vault, sent by that worker) deletes everything the vault left
- * behind. Events arrive as async invocations or, when delayed, as SQS records (batch size 1).
+ * behind; `{ kind: 'trash', vaultId, sk }` purges one trash item the API marked `purging`
+ * (repo/trash.ts runTrashPurge). Events arrive as async invocations or as SQS records (batch
+ * size 1).
  *
  * Vault purge:
  *
  *   1. Every item in partition VAULT#v (Query + BatchWriteItem, unprocessed items retried with
  *      backoff; GSI entries go with their base items). An invite mirror takes its Invite
  *      (INVITE#email / VAULT#v) with it, in one transaction.
- *   2. Every object version and delete marker under vaults/{v}/ in DATA_BUCKET
- *      (ListObjectVersions + DeleteObjects, up to 1000 keys per call).
+ *   2. Every object version and delete marker under vaults/{v}/, exports/{v}/ and imports/{v}/
+ *      (the M9 job zips) in DATA_BUCKET (ListObjectVersions + DeleteObjects, up to 1000 keys
+ *      per call).
  *   3. META last, so `deleting` stays visible (write guards, indexer) until the end, and only
  *      once FINAL_SWEEP_AFTER_MS have passed since META.deletingAt: a presigned upload issued
  *      before the deletion stays valid for UPLOAD_TTL, and an indexer run that read the vault
  *      before it was marked can still save its index. Until then the sweep schedules itself
- *      again on the delayed queue; that final sweep re-lists every item and object version.
+ *      again on the delayed queue; that final sweep re-lists every item and object version (an
+ *      export that was running when the vault was marked may write its zip meanwhile).
  *
  * Idempotent: every step only deletes, so a Lambda retry or a duplicate event starts over and
  * finishes. A vault whose META exists without `deleting` is never purged. When the remaining
@@ -25,17 +29,17 @@
  * destination keeps it for a manual re-drive.
  */
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
-import { DeleteObjectsCommand, ListObjectVersionsCommand } from '@aws-sdk/client-s3';
 import { DeleteCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import type { Context, SQSEvent } from 'aws-lambda';
 import { batchDelete } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
 import { type Key, keys, vaultPrefix } from '../db/keys';
-import { BUCKET, s3 } from '../db/s3';
+import { deleteAllVersions } from '../db/s3';
 import { type TxItem, transact } from '../db/tx';
 import { type AccountResult, runAccountDeletion } from '../repo/account';
 import { UPLOAD_TTL } from '../repo/files';
 import { type PurgeFnEvent, sendDelayed, type VaultPurgeEvent } from '../repo/purgeEvents';
+import { runTrashPurge } from '../repo/trash';
 
 export type PurgeEvent = VaultPurgeEvent;
 export type PurgeResult = {
@@ -97,43 +101,14 @@ async function purgeItems(v: string, outOfTime: () => boolean): Promise<boolean>
   return true;
 }
 
-/** Deletes every version and delete marker under the vault's prefix; false when out of time. */
+/**
+ * Every version and delete marker the vault owns in the bucket: its data under vaults/{v}/ and
+ * its export / import zips (jobs/store.ts); false when out of time.
+ */
 async function purgeObjects(v: string, outOfTime: () => boolean): Promise<boolean> {
-  let KeyMarker: string | undefined;
-  let VersionIdMarker: string | undefined;
-  do {
-    const res = await s3.send(
-      new ListObjectVersionsCommand({
-        Bucket: BUCKET,
-        Prefix: vaultPrefix(v),
-        MaxKeys: 1000,
-        KeyMarker,
-        VersionIdMarker,
-      }),
-    );
-    const objects = [...(res.Versions ?? []), ...(res.DeleteMarkers ?? [])].map((o) => ({
-      Key: o.Key as string,
-      VersionId: o.VersionId,
-    }));
-    for (let i = 0; i < objects.length; i += 1000) {
-      const out = await s3.send(
-        new DeleteObjectsCommand({
-          Bucket: BUCKET,
-          Delete: { Objects: objects.slice(i, i + 1000), Quiet: true },
-        }),
-      );
-      if (out.Errors?.length) {
-        const e = out.Errors[0];
-        throw new Error(
-          `DeleteObjects: ${out.Errors.length} failed, e.g. ${e?.Key}@${e?.VersionId}: ${e?.Code} ${e?.Message ?? ''}`,
-        );
-      }
-    }
-    const more = res.IsTruncated === true;
-    KeyMarker = more ? res.NextKeyMarker : undefined;
-    VersionIdMarker = more ? res.NextVersionIdMarker : undefined;
-    if (more && outOfTime()) return false;
-  } while (KeyMarker);
+  for (const prefix of [vaultPrefix(v), `exports/${v}/`, `imports/${v}/`]) {
+    if (!(await deleteAllVersions(prefix, { outOfTime }))) return false;
+  }
   return true;
 }
 
@@ -189,7 +164,13 @@ async function purgeVault(event: PurgeEvent, clock: Clock): Promise<PurgeResult>
 
 const SUB = /^[A-Za-z0-9-]{1,128}$/;
 
-function dispatch(event: PurgeFnEvent, clock: Clock): Promise<PurgeResult | AccountResult> {
+type TrashResult = { trash: string; outcome: 'done' | 'gone' | 'skipped' };
+type Result = PurgeResult | AccountResult | TrashResult;
+
+async function dispatch(event: PurgeFnEvent, clock: Clock): Promise<Result> {
+  if (event && 'kind' in event && event.kind === 'trash') {
+    return { trash: `${event.vaultId}/${event.sk}`, outcome: await runTrashPurge(event) };
+  }
   if (event && 'kind' in event && event.kind === 'account') {
     if (typeof event.sub !== 'string' || !SUB.test(event.sub)) {
       throw new Error(`purge: invalid sub ${JSON.stringify(event.sub)}`);
@@ -203,9 +184,9 @@ function dispatch(event: PurgeFnEvent, clock: Clock): Promise<PurgeResult | Acco
 export async function handler(
   event: PurgeFnEvent | SQSEvent,
   clock: Clock,
-): Promise<PurgeResult | AccountResult | (PurgeResult | AccountResult)[]> {
+): Promise<Result | Result[]> {
   if (event && 'Records' in event) {
-    const out: (PurgeResult | AccountResult)[] = [];
+    const out: Result[] = [];
     for (const r of event.Records) out.push(await dispatch(JSON.parse(r.body), clock));
     return out;
   }

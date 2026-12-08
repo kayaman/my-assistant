@@ -8,13 +8,12 @@
  * or purge also removes the trash item, and must never purge a live note's data), only
  * TRASH#NOTE# / TRASH#FILE# keys, and a note or file that is live again under the same id is
  * left alone. Every step is idempotent; a failure is thrown so the stream retries the batch.
+ * The data purge is repo/trash.ts purgeTrashedData, which PurgeFn's trash worker shares (an
+ * item the user purged is due at once, so TTL may get to it before or after the worker).
  * Env: TABLE_NAME, DATA_BUCKET.
  */
-import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import type { AttributeValue, DynamoDBRecord, DynamoDBStreamEvent } from 'aws-lambda';
-import { ddb, TABLE } from '../db/client';
-import { keys } from '../db/keys';
-import { purgeFileData, purgeNoteData } from '../repo/trash';
+import { purgeTrashedData } from '../repo/trash';
 
 type Image = Record<string, AttributeValue>;
 
@@ -28,11 +27,6 @@ function byTtl(r: DynamoDBRecord): boolean {
   return u?.type === 'Service' && u.principalId === 'dynamodb.amazonaws.com';
 }
 
-async function exists(key: { PK: string; SK: string }): Promise<boolean> {
-  const res = await ddb.send(new GetCommand({ TableName: TABLE, Key: key, ConsistentRead: true }));
-  return !!res?.Item;
-}
-
 async function expire(r: DynamoDBRecord): Promise<void> {
   if (r.eventName !== 'REMOVE' || !byTtl(r)) return;
   const img = (r.dynamodb?.OldImage ?? r.dynamodb?.Keys) as Image | undefined;
@@ -40,20 +34,11 @@ async function expire(r: DynamoDBRecord): Promise<void> {
   const sk = str(img?.SK);
   if (!pk?.startsWith('VAULT#') || !sk) return;
   const v = pk.slice('VAULT#'.length);
-  const note = /^TRASH#NOTE#(.+)$/.exec(sk)?.[1];
-  const file = /^TRASH#FILE#(.+)$/.exec(sk)?.[1];
-  if (note) {
-    if (await exists(keys.note(v, note))) return;
-    await purgeNoteData(v, note, {
-      tags: strings(img?.tags),
-      linkTargets: strings(img?.linkTargets),
-    });
-    console.info('trash expired: note purged', { vaultId: v, noteId: note });
-  } else if (file) {
-    if (await exists(keys.file(v, file))) return;
-    await purgeFileData(v, file);
-    console.info('trash expired: file purged', { vaultId: v, fileId: file });
-  }
+  const purged = await purgeTrashedData(v, sk, {
+    tags: strings(img?.tags),
+    linkTargets: strings(img?.linkTargets),
+  });
+  if (purged) console.info('trash expired: purged', { vaultId: v, sk });
 }
 
 export async function handler(event: DynamoDBStreamEvent): Promise<void> {

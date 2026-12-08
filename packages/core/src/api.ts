@@ -101,7 +101,8 @@ export type ErrorCode =
   | 'too_many_pins'
   | 'job_not_found'
   | 'import_too_large'
-  | 'invalid_archive';
+  | 'invalid_archive'
+  | 'job_running';
 export type ApiError = { error: ErrorCode | (string & {}) };
 
 /** Max note body size accepted by PUT/POST (bytes, UTF-8). */
@@ -230,10 +231,15 @@ export type DeleteAccountRes = { deletedVaults: string[] };
  *   DELETE /api/vaults/{vaultId}/trash/files/{fileId}          -> 204 purge one         (editor)
  *   DELETE /api/vaults/{vaultId}/trash                         -> 204 empty trash       (editor)
  *          404 'trash_not_found' for an unknown/expired trash item.
+ *          Purge is asynchronous: on 204 the item(s) are already gone from GET trash and can
+ *          no longer be restored (404 'trash_not_found'); the history and stored bytes are
+ *          deleted in the background shortly after. Repeating the DELETE is harmless.
  *
  * Rename relinks: a PUT that changes a note's path answers as before; the server then
  * asynchronously rewrites [[links]] in the notes linking to it (rewriteWikilinks), saving them as
  * new versions by the renaming user. Clients may see those notes change a few seconds later.
+ * Bare [[Old]] links become [[New]], or the path form [[folder/New]] when another note already
+ * wins the title New (lowest path among equal titles).
  *
  * Tasks
  *   GET    /api/vaults/{vaultId}/tasks?status=open|done|all (default open) -> TasksRes (viewer)
@@ -267,6 +273,10 @@ export type DeleteAccountRes = { deletedVaults: string[] };
  *          skipped. 'invalid_archive' in Job.error for a bad zip.
  *   GET    /api/vaults/{vaultId}/jobs/{jobId}                 -> 200 Job | 404 job_not_found
  *          Jobs are kept 7 days; export zips 1 day.
+ *          One queued/running job per vault and kind: POST export / POST import while another
+ *          is queued or running -> 409 JobRunningRes { error: 'job_running', jobId } (poll that
+ *          job instead). A job whose worker died is reported failed with error 'timeout' once
+ *          it has been running for over 16 minutes.
  */
 export type VaultSettings = {
   /** Folder for daily notes; '' = vault root. */
@@ -320,4 +330,6 @@ export type Job = {
   stats?: { notes: number; files: number; skipped: number; renamed: number };
 };
 export type JobRes = { job: Job };
+/** 409 body of POST export / import while a job of that kind is queued or running. */
+export type JobRunningRes = { error: 'job_running'; jobId: string };
 export type ImportStartRes = { job: Job; upload: { url: string; fields: Record<string, string> } };

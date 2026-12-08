@@ -271,7 +271,12 @@ export class NotesStack extends Stack {
     purgeFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['s3:DeleteObject', 's3:DeleteObjectVersion'],
-        resources: [dataBucket.arnForObjects('vaults/*')],
+        resources: [
+          dataBucket.arnForObjects('vaults/*'),
+          // M9: a deleted vault's export / import zips (exports/{v}/, imports/{v}/).
+          dataBucket.arnForObjects('exports/*'),
+          dataBucket.arnForObjects('imports/*'),
+        ],
       }),
     );
     // Continuations: a resource policy (an identity policy on its own ARN would be circular).
@@ -314,6 +319,9 @@ export class NotesStack extends Stack {
       },
     });
     table.grantReadWriteData(apiFn);
+    // M9: purging trash items is PurgeFn's work (repo/trash.ts); the API only queues it.
+    purgeQueue.grantSendMessages(apiFn);
+    apiFn.addEnvironment('PURGE_QUEUE_URL', purgeQueue.queueUrl);
     // Covers s3:GetObject* (incl. GetObjectVersion), PutObject and DeleteObject*.
     dataBucket.grantReadWrite(apiFn);
     // M5 attachments: presigned POST/GET carry this role's permissions; delete purges versions.
@@ -481,6 +489,9 @@ export class NotesStack extends Stack {
           NODE_OPTIONS: '--enable-source-maps',
         },
         retryAttempts: 0,
+        // Bounded parallel jobs (each may hold 1 GB and run 15 min); the API also allows one
+        // queued/running job per vault and kind. Throttled async events wait in Lambda's queue.
+        reservedConcurrentExecutions: 2,
         ...extra,
       });
     const exportFn = jobFn('ExportFn', '../../backend/src/jobs/export.ts');
@@ -497,8 +508,20 @@ export class NotesStack extends Stack {
     );
     exportFn.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: ['s3:PutObject', 's3:AbortMultipartUpload'],
+        actions: [
+          's3:PutObject',
+          's3:AbortMultipartUpload',
+          // A zip finished after its vault was marked deleting is deleted again.
+          's3:DeleteObject',
+          's3:DeleteObjectVersion',
+        ],
         resources: [dataBucket.arnForObjects('exports/*')],
+      }),
+    );
+    exportFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:ListBucketVersions'],
+        resources: [dataBucket.bucketArn],
       }),
     );
     table.grantReadWriteData(importFn);

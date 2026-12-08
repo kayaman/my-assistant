@@ -13,11 +13,15 @@ import { HttpError } from '../http';
 import type { JobEvent } from './run';
 import {
   createJob,
+  expireStale,
   exportObjectKey,
   importObjectKey,
+  isStale,
   type JobItem,
   type JobKind,
   markStarted,
+  refreshLock,
+  releaseLock,
   requireJob,
   toJob,
   transition,
@@ -57,6 +61,7 @@ async function dispatch(v: string, job: JobItem): Promise<void> {
       error: 'internal',
       finishedAt: new Date().toISOString(),
     }).catch(() => false);
+    await releaseLock(v, job.kind, job.id);
     throw err;
   }
 }
@@ -119,12 +124,16 @@ export async function startImport(v: string, jobId: string): Promise<JobRes> {
   if (size < 1) throw new HttpError(409, 'upload_missing');
   if (size > MAX_IMPORT_BYTES) throw new HttpError(400, 'import_too_large');
   if (!(await markStarted(v, jobId))) return { job: toJob(await requireJob(v, jobId)) };
+  // The lock was taken when the upload was requested; it must now outlast the run.
+  await refreshLock(v, 'import', jobId);
   await dispatch(v, job);
   return { job: toJob(job) };
 }
 
 export async function jobStatus(v: string, jobId: string): Promise<JobRes> {
-  const item = await requireJob(v, jobId);
+  let item = await requireJob(v, jobId);
+  // Its worker crashed or was killed: report (and record) the timeout it never could.
+  if (isStale(item)) item = await expireStale(v, item);
   const job: Job = toJob(item);
   const finished = item.finishedAt ? Date.parse(item.finishedAt) : Number.NaN;
   if (

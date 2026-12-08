@@ -180,7 +180,7 @@ describe('purge: S3', () => {
     expect(res).toMatchObject({ done: true });
     expect(bucket).toEqual([{ Key: 'vaults/v10/notes/keep.md', VersionId: 'k' }]);
     for (const c of s3.commandCalls(ListObjectVersionsCommand)) {
-      expect(c.args[0].input.Prefix).toBe('vaults/v1/');
+      expect(['vaults/v1/', 'exports/v1/', 'imports/v1/']).toContain(c.args[0].input.Prefix);
     }
     const deletes = s3.commandCalls(DeleteObjectsCommand).map((c) => c.args[0].input);
     for (const d of deletes) {
@@ -190,6 +190,28 @@ describe('purge: S3', () => {
       for (const o of d.Delete?.Objects ?? []) expect(o.VersionId).toBeTruthy();
     }
     expect(deletes.reduce((n, d) => n + (d.Delete?.Objects?.length ?? 0), 0)).toBe(2201);
+  });
+
+  it("also deletes the vault's export and import zips (exports/{v}/, imports/{v}/), every version", async () => {
+    seedVault('v1');
+    const bucket = fakeBucket([
+      { Key: 'exports/v1/j1.zip', VersionId: 'a' },
+      { Key: 'exports/v1/j1.zip', VersionId: 'm', marker: true },
+      { Key: 'imports/v1/j2.zip', VersionId: 'b' },
+      { Key: 'imports/v1/j2.zip', VersionId: 'c' },
+      { Key: 'exports/v10/j3.zip', VersionId: 'k' }, // another vault
+      { Key: 'imports/v10/j4.zip', VersionId: 'k' },
+    ]);
+
+    const res = await handler({ vaultId: 'v1' }, ctx());
+
+    expect(res).toMatchObject({ done: true });
+    expect(bucket).toEqual([
+      { Key: 'exports/v10/j3.zip', VersionId: 'k' },
+      { Key: 'imports/v10/j4.zip', VersionId: 'k' },
+    ]);
+    const prefixes = s3.commandCalls(ListObjectVersionsCommand).map((c) => c.args[0].input.Prefix);
+    expect(new Set(prefixes)).toEqual(new Set(['vaults/v1/', 'exports/v1/', 'imports/v1/']));
   });
 
   it('a DeleteObjects partial failure throws (Lambda retries; META stays for the retry)', async () => {
@@ -283,6 +305,8 @@ describe('purge: late writers (presigned uploads, in-flight index saves)', () =>
     // A presigned POST issued before the deletion lands; an in-flight indexer saves its index.
     bucket.push({ Key: 'vaults/v1/files/late', VersionId: 'b' });
     bucket.push({ Key: 'vaults/v1/search/index.json', VersionId: 'c' });
+    // An export that was running when the vault was marked writes its zip.
+    bucket.push({ Key: 'exports/v1/j9.zip', VersionId: 'd' });
     // Time passes: the vault was marked long enough ago.
     const meta = table.get('VAULT#v1', 'META');
     if (meta) meta.deletingAt = Date.now() - FINAL_SWEEP_AFTER_MS - 1000;

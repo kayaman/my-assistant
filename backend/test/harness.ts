@@ -4,7 +4,7 @@
  * from src/ (it sets the env the modules read at load time).
  */
 import { S3Client } from '@aws-sdk/client-s3';
-import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { SendMessageBatchCommand, SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer } from 'aws-lambda';
 import { mockClient } from 'aws-sdk-client-mock';
@@ -14,6 +14,7 @@ import { type FakeBucket, fakeBucket } from './fake-s3';
 process.env.TABLE_NAME = 'T';
 process.env.DATA_BUCKET = 'B';
 process.env.INDEX_QUEUE_URL = 'https://sqs/q.fifo';
+process.env.PURGE_QUEUE_URL = 'https://sqs/purge';
 process.env.PUBLIC_BASE_URL = 'https://notes.example';
 // Presigning needs a region and credentials, never a network call.
 process.env.AWS_REGION = 'us-east-1';
@@ -30,7 +31,14 @@ export const ddbMock = mockClient(DynamoDBDocumentClient);
 export const s3Mock = mockClient(S3Client);
 export const sqsMock = mockClient(SQSClient);
 
-export type World = { table: FakeTable; bucket: FakeBucket; sent: () => Record<string, unknown>[] };
+export type World = {
+  table: FakeTable;
+  bucket: FakeBucket;
+  /** Index queue messages (SendMessage to INDEX_QUEUE_URL). */
+  sent: () => Record<string, unknown>[];
+  /** PurgeQueue messages (SendMessage / SendMessageBatch to PURGE_QUEUE_URL), in order. */
+  purgeSent: () => Record<string, unknown>[];
+};
 
 /** Fresh table, bucket and queue; vault v1 owned by u1 with editor u2 and viewer u3. */
 export function world(): World {
@@ -40,6 +48,7 @@ export function world(): World {
   const table = fakeTable(ddbMock);
   const bucket = fakeBucket(s3Mock);
   sqsMock.on(SendMessageCommand).resolves({});
+  sqsMock.on(SendMessageBatchCommand).resolves({ Successful: [], Failed: [] });
   table.put({ PK: 'VAULT#v1', SK: 'META', type: 'Vault', id: 'v1', name: 'V', ownerId: 'u1' });
   for (const [sub, role] of [
     ['u1', 'owner'],
@@ -58,11 +67,23 @@ export function world(): World {
       userId: sub,
     });
   }
+  const parse = (body: unknown) => JSON.parse(String(body)) as Record<string, unknown>;
   const sent = () =>
     sqsMock
       .commandCalls(SendMessageCommand)
-      .map((c) => JSON.parse(String(c.args[0].input.MessageBody)) as Record<string, unknown>);
-  return { table, bucket, sent };
+      .filter((c) => c.args[0].input.QueueUrl !== process.env.PURGE_QUEUE_URL)
+      .map((c) => parse(c.args[0].input.MessageBody));
+  const purgeSent = () =>
+    sqsMock
+      .calls()
+      .map((c) => c.args[0].input as Record<string, unknown>)
+      .filter((i) => i.QueueUrl === process.env.PURGE_QUEUE_URL)
+      .flatMap((i) =>
+        Array.isArray(i.Entries)
+          ? (i.Entries as { MessageBody: string }[]).map((e) => parse(e.MessageBody))
+          : [parse(i.MessageBody)],
+      );
+  return { table, bucket, sent, purgeSent };
 }
 
 export type Opts = {

@@ -1,10 +1,12 @@
 /**
  * An in-memory versioned bucket wired into an aws-sdk-client-mock of S3Client: Put (returns a
  * new VersionId), Get (exact version or latest; IfNoneMatch on the ETag), Head, Delete (a
- * version, or a delete marker without one) and ListObjectVersions by prefix (one page).
+ * version, or a delete marker without one), DeleteObjects (exact versions) and ListObjectVersions
+ * by prefix (one page).
  */
 import {
   DeleteObjectCommand,
+  DeleteObjectsCommand,
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectVersionsCommand,
@@ -76,6 +78,14 @@ export function fakeBucket(s3: AwsClientStub<S3Client>): FakeBucket {
     }
     return {};
   });
+  s3.on(DeleteObjectsCommand).callsFake(
+    (input: { Delete?: { Objects?: { Key: string; VersionId?: string }[] } }) => {
+      for (const o of input.Delete?.Objects ?? []) {
+        b.versions = b.versions.filter((x) => !(x.Key === o.Key && x.VersionId === o.VersionId));
+      }
+      return {};
+    },
+  );
   s3.on(ListObjectVersionsCommand).callsFake((input: { Prefix?: string }) => {
     const all = b.versions.filter((x) => x.Key.startsWith(input.Prefix ?? ''));
     return {

@@ -94,6 +94,26 @@ describe('rewriteWikilinks', () => {
   it('is a no-op with count 0 when nothing matches', () => {
     expect(rewriteWikilinks('[[A]] text', from, to)).toEqual({ body: '[[A]] text', count: 0 });
   });
+
+  it("bareAs 'path': bare title links get the new path (another note owns the new title)", () => {
+    const body = '[[Old Name]] [[old name.md#H|alias]] ![[Old Name]] [[Projects/Old Name]] [[X]]';
+    const r = rewriteWikilinks(body, from, to, { bareAs: 'path' });
+    expect(r.body).toBe(
+      '[[Archive/New Name]] [[Archive/New Name.md#H|alias]] ![[Archive/New Name]] [[Archive/New Name]] [[X]]',
+    );
+    expect(r.count).toBe(4);
+  });
+
+  it("bareAs 'path' also rewrites bare links on a pure move (the title no longer resolves here)", () => {
+    const r = rewriteWikilinks('[[Old Name]]', from, 'Elsewhere/Old Name.md', { bareAs: 'path' });
+    expect(r.body).toBe('[[Elsewhere/Old Name]]');
+  });
+
+  it("bareAs 'title' is the default", () => {
+    expect(rewriteWikilinks('[[Old Name]]', from, to, { bareAs: 'title' })).toEqual(
+      rewriteWikilinks('[[Old Name]]', from, to),
+    );
+  });
 });
 
 describe('formatDate / applyTemplate / dailyNotePath', () => {

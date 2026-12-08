@@ -7,11 +7,13 @@
  *   running -> failed   with an error code: JobError's code, 'timeout' when the function is
  *                       about to hit its own timeout, else 'internal'
  *
+ * Either way the vault's lock for the kind (jobs/store.ts) is released afterwards.
+ *
  * The work gets an AbortSignal that fires shortly before the Lambda timeout; it must check it
  * between steps so nothing keeps writing after the job has been marked failed.
  */
 import type { Context } from 'aws-lambda';
-import { type JobKind, type JobStats, transition } from './store';
+import { type JobKind, type JobStats, releaseLock, transition } from './store';
 
 export type JobEvent = { vaultId: string; jobId: string };
 
@@ -78,6 +80,7 @@ export async function runJob(
     working.catch(() => {}); // after a timeout its rejection has nobody left to report to
     const stats = await Promise.race([working, deadline]);
     await transition(v, id, 'running', 'done', { stats, finishedAt: new Date().toISOString() });
+    await releaseLock(v, kind, id);
     return 'done';
   } catch (err) {
     controller.abort();
@@ -92,6 +95,7 @@ export async function runJob(
     } catch (e) {
       console.error(`${kind} ${v}/${id}: could not mark failed`, e);
     }
+    await releaseLock(v, kind, id);
     return 'failed';
   } finally {
     clearTimeout(timer);

@@ -3,8 +3,10 @@ import { Readable } from 'node:stream';
 import {
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
+  DeleteObjectsCommand,
   GetObjectCommand,
   type GetObjectCommandInput,
+  ListObjectVersionsCommand,
   PutObjectCommand,
   type PutObjectCommandInput,
   S3Client,
@@ -148,6 +150,26 @@ describe('ExportFn', () => {
     expect(await unzip(uploaded().body)).toEqual({});
   });
 
+  it("releases the vault's export lock when the job is done or failed", async () => {
+    job();
+    table.put({ PK: 'VAULT#v1', SK: 'JOBLOCK#export', jobId: 'j1', expiresAt: 9e9 });
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    expect(table.get('VAULT#v1', 'JOBLOCK#export')).toBeUndefined();
+
+    table.put({ PK: 'VAULT#v1', SK: 'JOB#j2', id: 'j2', kind: 'export', status: 'queued' });
+    table.put({ PK: 'VAULT#v1', SK: 'JOBLOCK#export', jobId: 'j2', expiresAt: 9e9 });
+    note('n1', 'a.md', 'missing');
+    expect(await handler({ vaultId: 'v1', jobId: 'j2' }, ctx as never)).toBe('failed');
+    expect(table.get('VAULT#v1', 'JOBLOCK#export')).toBeUndefined();
+  });
+
+  it('never releases a lock held by another job', async () => {
+    job();
+    table.put({ PK: 'VAULT#v1', SK: 'JOBLOCK#export', jobId: 'other', expiresAt: 9e9 });
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    expect(table.get('VAULT#v1', 'JOBLOCK#export')).toMatchObject({ jobId: 'other' });
+  });
+
   it('a duplicate delivery (job no longer queued) does nothing', async () => {
     job('running');
     expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('skipped');
@@ -166,6 +188,39 @@ describe('ExportFn', () => {
     table.put({ PK: 'VAULT#v1', SK: 'META', id: 'v1', deleting: 'x' });
     expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('failed');
     expect(jobItem()).toMatchObject({ status: 'failed', error: 'forbidden' });
+  });
+
+  it('the vault is deleted while the export runs: the zip is deleted (every version), job failed', async () => {
+    job();
+    note('n1', 'a.md', 'sv-a');
+    objects.set('vaults/v1/notes/n1.md@sv-a', '# A');
+    s3.on(PutObjectCommand).callsFake(() => {
+      // Account deletion marks the vault (and its purge sweeps exports/v1/) mid-upload.
+      table.put({ PK: 'VAULT#v1', SK: 'META', id: 'v1', deleting: 'x' });
+      return { ETag: '"e"', VersionId: 'z1' };
+    });
+    s3.on(ListObjectVersionsCommand).resolves({
+      Versions: [
+        { Key: 'exports/v1/j1.zip', VersionId: 'z1' },
+        { Key: 'exports/v1/j1.zip.other', VersionId: 'q' },
+      ],
+      DeleteMarkers: [{ Key: 'exports/v1/j1.zip', VersionId: 'z0' }],
+      IsTruncated: false,
+    });
+    s3.on(DeleteObjectsCommand).resolves({});
+
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('failed');
+    expect(jobItem()).toMatchObject({ status: 'failed', error: 'forbidden' });
+    expect(s3.commandCalls(ListObjectVersionsCommand)[0]!.args[0].input.Prefix).toBe(
+      'exports/v1/j1.zip',
+    );
+    const deleted = s3
+      .commandCalls(DeleteObjectsCommand)
+      .flatMap((c) => c.args[0].input.Delete?.Objects ?? []);
+    expect(deleted).toEqual([
+      { Key: 'exports/v1/j1.zip', VersionId: 'z1' },
+      { Key: 'exports/v1/j1.zip', VersionId: 'z0' },
+    ]);
   });
 
   it('runs out of time mid-export: marked failed with timeout', async () => {

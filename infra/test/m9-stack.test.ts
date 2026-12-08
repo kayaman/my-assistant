@@ -155,6 +155,13 @@ describe('ApiFn (M9)', () => {
     expect(res).toContain(importId);
   });
 
+  it('hands trash purges to PurgeFn: PURGE_QUEUE_URL + SendMessage on PurgeQueue', () => {
+    const [queueId] = byLogicalId('AWS::SQS::Queue', 'PurgeQueue');
+    expect(env('ApiFn').PURGE_QUEUE_URL).toEqual({ Ref: queueId });
+    const send = statementsOf('ApiFn').filter((s) => [s.Action].flat().includes('sqs:SendMessage'));
+    expect(JSON.stringify(send.map((s) => s.Resource))).toContain(queueId);
+  });
+
   it('may PutObject (presigned POST) and HeadObject on imports/*, GetObject on exports/*', () => {
     expect(actionsOn('ApiFn', '/imports/*')).toEqual(
       expect.arrayContaining(['s3:PutObject', 's3:GetObject']),
@@ -164,6 +171,13 @@ describe('ApiFn (M9)', () => {
 });
 
 describe('ExportFn / ImportFn', () => {
+  it('both have a small reserved concurrency (bounded parallel jobs)', () => {
+    for (const name of ['ExportFn', 'ImportFn']) {
+      const [, fn] = byLogicalId('AWS::Lambda::Function', name);
+      expect(fn.Properties.ReservedConcurrentExecutions, name).toBe(2);
+    }
+  });
+
   it('ExportFn: 1024 MB, 15 min, no async retries', () => {
     const [id, fn] = byLogicalId('AWS::Lambda::Function', 'ExportFn');
     expect(fn.Properties).toMatchObject({
@@ -199,19 +213,25 @@ describe('ExportFn / ImportFn', () => {
     });
   });
 
-  it('ExportFn reads vaults/* and writes exports/* only', () => {
+  it('ExportFn reads vaults/* and writes (and deletes) exports/* only', () => {
     expect(actionsOn('ExportFn', '/vaults/*')).toEqual(
       expect.arrayContaining(['s3:GetObject', 's3:GetObjectVersion']),
     );
     expect(actionsOn('ExportFn', '/vaults/*')).not.toContain('s3:PutObject');
     expect(actionsOn('ExportFn', '/exports/*')).toEqual(
-      expect.arrayContaining(['s3:PutObject', 's3:AbortMultipartUpload']),
+      expect.arrayContaining([
+        's3:PutObject',
+        's3:AbortMultipartUpload',
+        's3:DeleteObject',
+        's3:DeleteObjectVersion',
+      ]),
     );
+    expect(actionsOn('ExportFn', '/vaults/*')).not.toContain('s3:DeleteObjectVersion');
     expect(actionsOf('ExportFn')).toEqual(
       expect.arrayContaining(['dynamodb:Query', 'dynamodb:UpdateItem']),
     );
     for (const s of statementsOf('ExportFn').filter((x) =>
-      [x.Action].flat().some((a) => a.startsWith('s3:')),
+      [x.Action].flat().some((a) => a.startsWith('s3:') && a !== 's3:ListBucketVersions'),
     )) {
       expect(JSON.stringify(s.Resource)).toMatch(/\/(vaults|exports)\/\*/);
     }
