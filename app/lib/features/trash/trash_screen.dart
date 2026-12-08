@@ -9,8 +9,9 @@ import '../../providers.dart';
 import '../../workspace/dialogs.dart';
 import '../files/files_screen.dart' show formatBytes;
 
-final trashProvider =
-    FutureProvider.autoDispose.family<Trash, String>((ref, vaultId) => ref.watch(apiProvider).trash(vaultId));
+final trashProvider = FutureProvider.autoDispose.family<Trash, String>(
+  (ref, vaultId) => ref.watch(apiProvider).trash(vaultId),
+);
 
 enum _Action { restore, purge }
 
@@ -18,7 +19,20 @@ enum _Action { restore, purge }
 String shortDate(String iso) {
   final d = DateTime.tryParse(iso)?.toLocal();
   if (d == null) return '';
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
   return '${d.day} ${months[d.month - 1]} ${d.year}';
 }
 
@@ -71,17 +85,21 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     if (a == _Action.restore) {
       return _run(() async {
         final m = await api.restoreNote(_vaultId, t.note.id);
-        return m.path == t.note.path ? 'Restored “${m.title}”.' : 'Restored as “${m.path}”.';
+        return m.path == t.note.path
+            ? 'Restored “${m.title}”.'
+            : 'Restored as “${m.path}”.';
       });
     }
     final ok = await showConfirmDialog(
       context,
       title: 'Delete forever?',
-      message: '“${t.note.title}” and its history will be deleted for good. This can’t be undone.',
+      message:
+          '“${t.note.title}” and its history will be deleted for good. This can’t be undone.',
       confirmLabel: 'Delete forever',
       danger: true,
     );
-    if (ok) await _run(() async {
+    if (!ok) return;
+    await _run(() async {
       await api.purgeNote(_vaultId, t.note.id);
       return 'Deleted “${t.note.title}” for good.';
     });
@@ -92,17 +110,21 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     if (a == _Action.restore) {
       return _run(() async {
         final f = await api.restoreFile(_vaultId, t.file.id);
-        return f.name == t.file.name ? 'Restored “${f.name}”.' : 'Restored as “${f.name}”.';
+        return f.name == t.file.name
+            ? 'Restored “${f.name}”.'
+            : 'Restored as “${f.name}”.';
       });
     }
     final ok = await showConfirmDialog(
       context,
       title: 'Delete forever?',
-      message: '“${t.file.name}” will be deleted for good. This can’t be undone.',
+      message:
+          '“${t.file.name}” will be deleted for good. This can’t be undone.',
       confirmLabel: 'Delete forever',
       danger: true,
     );
-    if (ok) await _run(() async {
+    if (!ok) return;
+    await _run(() async {
       await api.purgeFile(_vaultId, t.file.id);
       return 'Deleted “${t.file.name}” for good.';
     });
@@ -116,13 +138,15 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
       confirmLabel: 'Empty trash',
       danger: true,
     );
-    if (ok) await _run(() async {
+    if (!ok) return;
+    await _run(() async {
       await ref.read(apiProvider).emptyTrash(_vaultId);
       return 'The trash is empty.';
     });
   }
 
-  Widget _menu(void Function(_Action) onSelected, String name) => PopupMenuButton<_Action>(
+  Widget _menu(void Function(_Action) onSelected, String name) =>
+      PopupMenuButton<_Action>(
         tooltip: 'Actions for $name',
         enabled: !_busy,
         onSelected: onSelected,
@@ -135,7 +159,10 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
   String _subtitle(TrashInfo t) {
     final when = shortDate(t.deletedAt);
     final until = shortDate(t.expiresAt);
-    return [if (when.isNotEmpty) 'Deleted $when', if (until.isNotEmpty) 'gone after $until'].join(' · ');
+    return [
+      if (when.isNotEmpty) 'Deleted $when',
+      if (until.isNotEmpty) 'gone after $until',
+    ].join(' · ');
   }
 
   @override
@@ -147,61 +174,86 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
         title: const Text('Trash'),
         actions: [
           if (_canEdit)
-            TextButton(onPressed: _busy || empty ? null : _empty, child: const Text('Empty trash')),
+            TextButton(
+              onPressed: _busy || empty ? null : _empty,
+              child: const Text('Empty trash'),
+            ),
         ],
         bottom: _busy
-            ? const PreferredSize(preferredSize: Size.fromHeight(2), child: LinearProgressIndicator(minHeight: 2))
+            ? const PreferredSize(
+                preferredSize: Size.fromHeight(2),
+                child: LinearProgressIndicator(minHeight: 2),
+              )
             : null,
       ),
       body: RefreshIndicator(
-        onRefresh: () => ref.refresh(trashProvider(_vaultId).future).then((_) {}, onError: (_) {}),
+        onRefresh: () => ref
+            .refresh(trashProvider(_vaultId).future)
+            .then((_) {}, onError: (_) {}),
         child: switch (trash) {
           AsyncData(:final value) when value.isEmpty => ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              children: const [
-                Padding(
-                  padding: EdgeInsets.all(32),
-                  child: Text('The trash is empty. Deleted notes and files stay here for 30 days.',
-                      textAlign: TextAlign.center),
+            physics: const AlwaysScrollableScrollPhysics(),
+            children: const [
+              Padding(
+                padding: EdgeInsets.all(32),
+                child: Text(
+                  'The trash is empty. Deleted notes and files stay here for 30 days.',
+                  textAlign: TextAlign.center,
                 ),
-              ],
-            ),
+              ),
+            ],
+          ),
           AsyncData(:final value) => ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              children: [
-                if (value.notes.isNotEmpty) const ListTile(dense: true, title: Text('Notes')),
-                for (final t in value.notes)
-                  ListTile(
-                    key: ValueKey('trash-note:${t.note.id}'),
-                    leading: const Icon(Icons.description_outlined),
-                    title: Text(t.note.title, overflow: TextOverflow.ellipsis),
-                    subtitle: Text('${t.note.path}\n${_subtitle(t.trash)}'),
-                    isThreeLine: true,
-                    trailing: _canEdit ? _menu((a) => _onNote(t, a), t.note.title) : null,
-                  ),
-                if (value.files.isNotEmpty) const ListTile(dense: true, title: Text('Attachments')),
-                for (final t in value.files)
-                  ListTile(
-                    key: ValueKey('trash-file:${t.file.id}'),
-                    leading: const Icon(Icons.attach_file),
-                    title: Text(t.file.name, overflow: TextOverflow.ellipsis),
-                    subtitle: Text('${formatBytes(t.file.size)} · ${_subtitle(t.trash)}'),
-                    trailing: _canEdit ? _menu((a) => _onFile(t, a), t.file.name) : null,
-                  ),
-              ],
-            ),
-          AsyncError(:final error) => ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(children: [
-                    Text('Couldn’t load the trash: ${error is ApiException ? error.code : error}'),
-                    TextButton(onPressed: () => ref.invalidate(trashProvider(_vaultId)), child: const Text('Retry')),
-                  ]),
+            physics: const AlwaysScrollableScrollPhysics(),
+            children: [
+              if (value.notes.isNotEmpty)
+                const ListTile(dense: true, title: Text('Notes')),
+              for (final t in value.notes)
+                ListTile(
+                  key: ValueKey('trash-note:${t.note.id}'),
+                  leading: const Icon(Icons.description_outlined),
+                  title: Text(t.note.title, overflow: TextOverflow.ellipsis),
+                  subtitle: Text('${t.note.path}\n${_subtitle(t.trash)}'),
+                  isThreeLine: true,
+                  trailing: _canEdit
+                      ? _menu((a) => _onNote(t, a), t.note.title)
+                      : null,
                 ),
-              ],
-            ),
+              if (value.files.isNotEmpty)
+                const ListTile(dense: true, title: Text('Attachments')),
+              for (final t in value.files)
+                ListTile(
+                  key: ValueKey('trash-file:${t.file.id}'),
+                  leading: const Icon(Icons.attach_file),
+                  title: Text(t.file.name, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(
+                    '${formatBytes(t.file.size)} · ${_subtitle(t.trash)}',
+                  ),
+                  trailing: _canEdit
+                      ? _menu((a) => _onFile(t, a), t.file.name)
+                      : null,
+                ),
+            ],
+          ),
+          AsyncError(:final error) => ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  children: [
+                    Text(
+                      'Couldn’t load the trash: ${error is ApiException ? error.code : error}',
+                    ),
+                    TextButton(
+                      onPressed: () => ref.invalidate(trashProvider(_vaultId)),
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
           _ => const Center(child: CircularProgressIndicator()),
         },
       ),
