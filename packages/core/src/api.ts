@@ -83,7 +83,9 @@ export type ErrorCode =
   | 'already_member'
   | 'owner_immutable'
   | 'invalid_email'
-  | 'member_not_found';
+  | 'member_not_found'
+  | 'confirm_mismatch'
+  | 'account_deleted';
 export type ApiError = { error: ErrorCode | (string & {}) };
 
 /** Max note body size accepted by PUT/POST (bytes, UTF-8). */
@@ -162,3 +164,22 @@ export type Member = {
 export type MembersRes = { members: Member[] };
 export type InviteReq = { email: string; role: Exclude<Role, 'owner'> };
 export type ChangeRoleReq = { role: Exclude<Role, 'owner'> };
+
+/* ──────────────────────────── Account deletion ────────────────────────────
+ * Required by App Store guideline 5.1.1(v): an app that creates accounts must let users delete
+ * them in-app.
+ *   DELETE /api/me                      DeleteAccountReq  -> 200 DeleteAccountRes
+ *          `confirm` must equal the signed-in user's email (case-insensitive), else 400
+ *          'confirm_mismatch'. Effects:
+ *          - every vault the user OWNS is deleted for everyone (notes, versions, files, search
+ *            index, members, invites; S3 objects including all object versions). Purging runs
+ *            asynchronously; the vaults disappear from every member's /me immediately.
+ *          - the user's memberships in other vaults and invites addressed to their email are
+ *            removed.
+ *          - the User item is replaced by a tombstone and the Cognito user is deleted.
+ *          Until access tokens issued before deletion expire (<= 1 h), every /api route answers
+ *          401 { error: 'account_deleted' } for that user (no silent re-creation via /me).
+ *          Signing in again later with the same Google account starts a fresh, empty account.
+ */
+export type DeleteAccountReq = { confirm: string };
+export type DeleteAccountRes = { deletedVaults: string[] };
