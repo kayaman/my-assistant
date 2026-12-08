@@ -520,6 +520,15 @@ export class NotesStack extends Stack {
     for (const [path, methods] of m9Routes) {
       api.addRoutes({ path, methods, integration: apiInt, authorizer });
     }
+    // Claude (MCP) connection approval. Behind the web/app authorizer: an MCP token (another
+    // audience) can never approve its own connection.
+    for (const [path, methods] of [
+      ['/api/mcp/connections', [GET]],
+      ['/api/mcp/connections/{connectionId}/approve', [POST]],
+      ['/api/mcp/connections/{connectionId}/revoke', [POST]],
+    ] as [string, apigw.HttpMethod[]][]) {
+      api.addRoutes({ path, methods, integration: apiInt, authorizer });
+    }
 
     // Export/import workers: invoked asynchronously by the API (one event per job). No Lambda
     // retries: the handler marks the job failed itself, and a retry would only find it running.
