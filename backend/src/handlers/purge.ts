@@ -1,6 +1,10 @@
 /**
- * PurgeFn: deletes everything a vault left behind once its owner deleted their account
- * (repo/account.ts invokes it asynchronously, one event `{ vaultId }` per vault).
+ * PurgeFn: the asynchronous half of account deletion (events: repo/purgeEvents.ts). An event
+ * `{ kind: 'account', sub }` runs the account-deletion worker (repo/account.ts); an event
+ * `{ vaultId }` (one per owned vault, sent by that worker) deletes everything the vault left
+ * behind. Events arrive as async invocations or, when delayed, as SQS records (batch size 1).
+ *
+ * Vault purge:
  *
  *   1. Every item in partition VAULT#v (Query + BatchWriteItem, unprocessed items retried with
  *      backoff; GSI entries go with their base items). An invite mirror takes its Invite
@@ -19,14 +23,16 @@
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { DeleteObjectsCommand, ListObjectVersionsCommand } from '@aws-sdk/client-s3';
 import { DeleteCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
-import type { Context } from 'aws-lambda';
+import type { Context, SQSEvent } from 'aws-lambda';
 import { batchDelete } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
 import { type Key, keys, vaultPrefix } from '../db/keys';
 import { BUCKET, s3 } from '../db/s3';
 import { type TxItem, transact } from '../db/tx';
+import { type AccountResult, runAccountDeletion } from '../repo/account';
+import type { PurgeFnEvent, VaultPurgeEvent } from '../repo/purgeEvents';
 
-export type PurgeEvent = { vaultId: string; hop?: number };
+export type PurgeEvent = VaultPurgeEvent;
 export type PurgeResult = {
   vaultId: string;
   done: boolean;
@@ -133,7 +139,7 @@ async function continueLater(event: PurgeEvent, hop: number, clock: Clock): Prom
   return { vaultId: event.vaultId, done: false, continued: true };
 }
 
-export async function handler(event: PurgeEvent, clock: Clock): Promise<PurgeResult> {
+async function purgeVault(event: PurgeEvent, clock: Clock): Promise<PurgeResult> {
   const v = event?.vaultId;
   if (typeof v !== 'string' || !VAULT_ID.test(v)) {
     throw new Error(`purge: invalid vaultId ${JSON.stringify(v)}`);
@@ -158,4 +164,29 @@ export async function handler(event: PurgeEvent, clock: Clock): Promise<PurgeRes
   await ddb.send(new DeleteCommand({ TableName: TABLE, Key: keys.vault(v) }));
   console.info(`purge of ${v}: done`);
   return { vaultId: v, done: true };
+}
+
+const SUB = /^[A-Za-z0-9-]{1,128}$/;
+
+function dispatch(event: PurgeFnEvent, clock: Clock): Promise<PurgeResult | AccountResult> {
+  if (event && 'kind' in event && event.kind === 'account') {
+    if (typeof event.sub !== 'string' || !SUB.test(event.sub)) {
+      throw new Error(`purge: invalid sub ${JSON.stringify(event.sub)}`);
+    }
+    return runAccountDeletion(event, clock.invokedFunctionArn);
+  }
+  return purgeVault(event as PurgeEvent, clock);
+}
+
+/** Direct (async) invocation, or the delayed queue (batch size 1: a throw retries the record). */
+export async function handler(
+  event: PurgeFnEvent | SQSEvent,
+  clock: Clock,
+): Promise<PurgeResult | AccountResult | (PurgeResult | AccountResult)[]> {
+  if (event && 'Records' in event) {
+    const out: (PurgeResult | AccountResult)[] = [];
+    for (const r of event.Records) out.push(await dispatch(JSON.parse(r.body), clock));
+    return out;
+  }
+  return dispatch(event, clock);
 }

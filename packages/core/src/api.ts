@@ -170,15 +170,21 @@ export type ChangeRoleReq = { role: Exclude<Role, 'owner'> };
  * them in-app.
  *   DELETE /api/me                      DeleteAccountReq  -> 200 DeleteAccountRes
  *          `confirm` must equal the signed-in user's email (case-insensitive), else 400
- *          'confirm_mismatch'. Effects:
+ *          'confirm_mismatch'. The request itself replaces the User item with a pending
+ *          tombstone, stops writes to every vault the user owns (`deletedVaults`, the owned
+ *          vaults known at request time) and hands the rest to an asynchronous, retried worker:
  *          - every vault the user OWNS is deleted for everyone (notes, versions, files, search
- *            index, members, invites; S3 objects including all object versions). Purging runs
- *            asynchronously; the vaults disappear from every member's /me immediately.
+ *            index, members, invites; S3 objects including all object versions); the vaults
+ *            leave every member's /me within seconds, the data is purged in the background.
  *          - the user's memberships in other vaults and invites addressed to their email are
- *            removed.
- *          - the User item is replaced by a tombstone and the Cognito user is deleted.
- *          Until access tokens issued before deletion expire (<= 1 h), every /api route answers
- *          401 { error: 'account_deleted' } for that user (no silent re-creation via /me).
+ *            removed (a second, delayed pass catches anything created just before).
+ *          - the Cognito user is signed out everywhere and deleted.
+ *          From the 200 on, every /api route (GET /api/me included) answers 401
+ *          { error: 'account_deleted' } for that user, for as long as the deletion is pending
+ *          (a pending deletion never expires; a failure is retried and alarmed) and for 2 h
+ *          after it completed, so no access token issued before can silently re-create the
+ *          account. A repeated DELETE while pending re-triggers the worker; after completion
+ *          it is a no-op 200 { deletedVaults: [] }.
  *          Signing in again later with the same Google account starts a fresh, empty account.
  */
 export type DeleteAccountReq = { confirm: string };

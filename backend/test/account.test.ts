@@ -3,10 +3,10 @@ import {
   AdminGetUserCommand,
   AdminUserGlobalSignOutCommand,
   CognitoIdentityProviderClient,
-  UserNotFoundException,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { S3Client } from '@aws-sdk/client-s3';
+import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer } from 'aws-lambda';
 import { mockClient } from 'aws-sdk-client-mock';
@@ -17,8 +17,10 @@ process.env.TABLE_NAME = 'T';
 process.env.DATA_BUCKET = 'B';
 process.env.USER_POOL_ID = 'us-east-1_pool';
 process.env.PURGE_FUNCTION_NAME = 'notes-dev-purge';
+process.env.PURGE_QUEUE_URL = 'https://sqs.us-east-1.amazonaws.com/111/purge';
 const me = await import('../src/handlers/me');
 const api = await import('../src/handlers/api');
+const purge = await import('../src/handlers/purge');
 const { txRetry } = await import('../src/db/tx');
 txRetry.sleep = async () => {};
 
@@ -26,6 +28,28 @@ const ddb = mockClient(DynamoDBDocumentClient);
 const s3 = mockClient(S3Client);
 const cognito = mockClient(CognitoIdentityProviderClient);
 const lambda = mockClient(LambdaClient);
+const sqs = mockClient(SQSClient);
+
+const FN_ARN = 'arn:aws:lambda:us-east-1:111:function:notes-dev-purge';
+const ctx = { getRemainingTimeInMillis: () => 900_000, invokedFunctionArn: FN_ARN };
+/** Runs the account-deletion worker (PurgeFn) the way Lambda would deliver the event. */
+const worker = (pass?: number, sub = 'u1') =>
+  purge.handler({ kind: 'account', sub, ...(pass ? { pass } : {}) }, ctx);
+
+const payloadOf = (p: unknown) => JSON.parse(Buffer.from(p as Uint8Array).toString());
+const invokes = () => lambda.commandCalls(InvokeCommand).map((c) => c.args[0].input);
+const purgedVaults = () =>
+  invokes()
+    .map((i) => payloadOf(i.Payload))
+    .filter((p) => p.vaultId)
+    .map((p) => p.vaultId as string)
+    .sort();
+const sent = () =>
+  sqs.commandCalls(SendMessageCommand).map((c) => ({
+    body: JSON.parse(String(c.args[0].input.MessageBody)),
+    delay: c.args[0].input.DelaySeconds,
+    url: c.args[0].input.QueueUrl,
+  }));
 
 type Res = { status: number; json: unknown };
 
@@ -119,7 +143,9 @@ beforeEach(() => {
   s3.reset();
   cognito.reset();
   lambda.reset();
+  sqs.reset();
   table = fakeTable(ddb);
+  sqs.on(SendMessageCommand).resolves({});
   cognito.on(AdminUserGlobalSignOutCommand).resolves({});
   cognito.on(AdminDeleteUserCommand).resolves({});
   lambda.on(InvokeCommand).resolves({ StatusCode: 202 });
@@ -156,97 +182,60 @@ describe('DELETE /api/me: input', () => {
   });
 });
 
-describe('DELETE /api/me: effects', () => {
-  it('deletes owned vaults for everyone, leaves others, drops invites, tombstones, deletes Cognito user', async () => {
+describe('DELETE /api/me: the request', () => {
+  it('tombstones (pending, no expiry), marks owned vaults deleting and hands the rest to the worker', async () => {
     const res = await del({ confirm: '  Marco@Gmail.COM ' });
 
     expect(res.status).toBe(200);
     expect((res.json as { deletedVaults: string[] }).deletedVaults.sort()).toEqual(['v1', 'v4']);
 
-    // Owned v1: members and invite pair gone at once; META marked; data left for the purge.
-    expect(keysOf('VAULT#v1')).toEqual(['META', 'NOTE#n1']);
-    expect(table.get('VAULT#v1', 'META')?.deleting).toEqual(expect.any(String));
-    expect(table.get('INVITE#c@x.com', 'VAULT#v1')).toBeUndefined();
-    expect(keysOf('VAULT#v4')).toEqual(['META']);
-
-    // u2 no longer sees v1 in /me (GSI1 USER#u2), but keeps v2.
-    const u2Vaults = table
-      .all()
-      .filter((i) => i.GSI1PK === 'USER#u2')
-      .map((i) => i.vaultId);
-    expect(u2Vaults).toEqual(['v2']);
-
-    // Non-owned membership removed, owner untouched.
-    expect(keysOf('VAULT#v2')).toEqual(['MEMBER#u2', 'META']);
-    // Invite to u1's email removed together with its mirror.
-    expect(table.get('INVITE#marco@gmail.com', 'VAULT#v3')).toBeUndefined();
-    expect(table.get('VAULT#v3', 'INVITE#marco@gmail.com')).toBeUndefined();
-
-    // One async purge per owned vault.
-    const invokes = lambda.commandCalls(InvokeCommand).map((c) => c.args[0].input);
-    expect(invokes).toHaveLength(2);
-    for (const i of invokes) {
-      expect(i.FunctionName).toBe('notes-dev-purge');
-      expect(i.InvocationType).toBe('Event');
-    }
-    const payloads = invokes.map((i) =>
-      JSON.parse(Buffer.from(i.Payload as Uint8Array).toString()),
-    );
-    expect(payloads.map((p) => p.vaultId).sort()).toEqual(['v1', 'v4']);
-
-    // Tombstone replaces the profile, no longer discoverable by email, expires in ~2 h.
+    // Tombstone replaces the profile; pending, so it has no TTL yet.
     expect(table.get('USER#u1', 'PROFILE')).toBeUndefined();
     const tomb = table.get('USER#u1', 'DELETED');
-    expect(tomb).toMatchObject({ type: 'Tombstone', email: 'marco@gmail.com' });
+    expect(tomb).toMatchObject({
+      type: 'Tombstone',
+      status: 'pending',
+      email: 'marco@gmail.com',
+      username: 'Google_123',
+      requestedAt: expect.any(String),
+    });
+    expect(tomb?.expiresAt).toBeUndefined();
     expect(tomb?.GSI1PK).toBeUndefined();
-    const now = Math.floor(Date.now() / 1000);
-    expect(tomb?.expiresAt).toBeGreaterThanOrEqual(now + 7200 - 5);
-    expect(tomb?.expiresAt).toBeLessThanOrEqual(now + 7200 + 5);
-    expect(table.all().filter((i) => i.GSI1PK === 'USER#u1')).toEqual([]);
 
-    // Cognito: global sign-out first (kills refresh tokens), then delete, by username claim.
-    const calls = cognito.calls().map((c) => c.args[0]);
-    expect(calls.map((c) => c.constructor.name)).toEqual([
-      'AdminUserGlobalSignOutCommand',
-      'AdminDeleteUserCommand',
-    ]);
-    for (const c of calls) {
-      expect(c.input).toEqual({ UserPoolId: 'us-east-1_pool', Username: 'Google_123' });
-    }
+    // Owned vaults are marked at once (write guards, indexer); nothing else is touched yet.
+    expect(table.get('VAULT#v1', 'META')?.deleting).toEqual(expect.any(String));
+    expect(table.get('VAULT#v4', 'META')?.deleting).toEqual(expect.any(String));
+    expect(table.get('VAULT#v2', 'META')?.deleting).toBeUndefined();
+    expect(table.get('VAULT#v1', 'MEMBER#u2')).toBeDefined();
+
+    // The rest is one async worker event; no Cognito call in the request.
+    expect(invokes()).toHaveLength(1);
+    expect(invokes()[0]).toMatchObject({
+      FunctionName: 'notes-dev-purge',
+      InvocationType: 'Event',
+    });
+    expect(payloadOf(invokes()[0]?.Payload)).toEqual({ kind: 'account', sub: 'u1' });
+    expect(cognito.calls()).toHaveLength(0);
   });
 
-  it('a retry after a partial failure finishes the job', async () => {
-    // The first purge invocation fails (after the tombstone and v1's members are handled).
+  it('a repeated DELETE re-triggers the worker while the deletion is pending', async () => {
+    await del({ confirm: 'marco@gmail.com' });
+    const requestedAt = table.get('USER#u1', 'DELETED')?.requestedAt;
+    const again = await del({ confirm: 'marco@gmail.com' });
+    expect(again.status).toBe(200);
+    expect(invokes().map((i) => payloadOf(i.Payload))).toEqual([
+      { kind: 'account', sub: 'u1' },
+      { kind: 'account', sub: 'u1' },
+    ]);
+    expect(table.get('USER#u1', 'DELETED')?.requestedAt).toBe(requestedAt);
+    expect(table.get('USER#u1', 'DELETED')?.expiresAt).toBeUndefined();
+  });
+
+  it('a failed worker hand-off is a 500 with the tombstone kept pending; a retry hands off', async () => {
     lambda.on(InvokeCommand).rejectsOnce(new Error('throttled')).resolves({ StatusCode: 202 });
-    const first = await del({ confirm: 'marco@gmail.com' });
-    expect(first.status).toBe(500);
-    expect(table.get('USER#u1', 'DELETED')).toBeDefined();
-
-    // The retry still has the same (still valid) access token and the Cognito user may be gone.
-    cognito
-      .on(AdminUserGlobalSignOutCommand)
-      .rejects(new UserNotFoundException({ message: 'gone', $metadata: {} }));
-    cognito
-      .on(AdminDeleteUserCommand)
-      .rejects(new UserNotFoundException({ message: 'gone', $metadata: {} }));
-    const second = await del({ confirm: 'marco@gmail.com' });
-
-    expect(second.status).toBe(200);
-    expect((second.json as { deletedVaults: string[] }).deletedVaults.sort()).toEqual(['v1', 'v4']);
-    const purged = lambda
-      .commandCalls(InvokeCommand)
-      .map(
-        (c) => JSON.parse(Buffer.from(c.args[0].input.Payload as Uint8Array).toString()).vaultId,
-      );
-    expect(new Set(purged)).toEqual(new Set(['v1', 'v4']));
-    expect(keysOf('VAULT#v1')).toEqual(['META', 'NOTE#n1']);
-    expect(keysOf('VAULT#v2')).toEqual(['MEMBER#u2', 'META']);
-    expect(table.get('INVITE#marco@gmail.com', 'VAULT#v3')).toBeUndefined();
-    expect(table.get('USER#u1', 'PROFILE')).toBeUndefined();
-
-    // A third call is a harmless no-op.
-    const third = await del({ confirm: 'marco@gmail.com' });
-    expect(third).toEqual({ status: 200, json: { deletedVaults: [] } });
+    expect((await del({ confirm: 'marco@gmail.com' })).status).toBe(500);
+    expect(table.get('USER#u1', 'DELETED')).toMatchObject({ status: 'pending' });
+    expect((await del({ confirm: 'marco@gmail.com' })).status).toBe(200);
   });
 
   it('a retry still checks confirm against the email kept on the tombstone', async () => {
@@ -255,19 +244,6 @@ describe('DELETE /api/me: effects', () => {
       status: 400,
       json: { error: 'confirm_mismatch' },
     });
-  });
-
-  it('does not delete a vault whose META names another owner, only the membership', async () => {
-    // Inconsistent data: a Member item claims owner but META disagrees.
-    table.put(member('v5', 'u1', 'owner'));
-    table.put(meta('v5', 'u9'));
-    table.put(member('v5', 'u9', 'owner'));
-
-    const res = await del({ confirm: 'marco@gmail.com' });
-
-    expect((res.json as { deletedVaults: string[] }).deletedVaults).not.toContain('v5');
-    expect(keysOf('VAULT#v5')).toEqual(['MEMBER#u9', 'META']);
-    expect(table.get('VAULT#v5', 'META')?.deleting).toBeUndefined();
   });
 
   it('falls back to the Cognito email when there is no profile yet', async () => {
@@ -281,45 +257,195 @@ describe('DELETE /api/me: effects', () => {
   });
 });
 
-describe('after deletion: every route answers 401 account_deleted', () => {
+describe('account deletion worker', () => {
   beforeEach(async () => {
     expect((await del({ confirm: 'marco@gmail.com' })).status).toBe(200);
-    cognito.reset();
+    lambda.resetHistory();
   });
 
-  it('GET /api/me does not re-create the account', async () => {
-    const res = out(await me.handler(event('GET /api/me')));
-    expect(res).toEqual({ status: 401, json: { error: 'account_deleted' } });
-    expect(cognito.commandCalls(AdminGetUserCommand)).toHaveLength(0);
-    expect(table.get('USER#u1', 'PROFILE')).toBeUndefined();
+  it('pass 1: removes memberships and invites, purges owned vaults, deletes the Cognito user, schedules pass 2', async () => {
+    await worker();
+
+    // Owned v1: members and invite pair gone; META marked; data left for the purge.
+    expect(keysOf('VAULT#v1')).toEqual(['META', 'NOTE#n1']);
+    expect(table.get('INVITE#c@x.com', 'VAULT#v1')).toBeUndefined();
+    expect(keysOf('VAULT#v4')).toEqual(['META']);
+    const u2Vaults = table
+      .all()
+      .filter((i) => i.GSI1PK === 'USER#u2')
+      .map((i) => i.vaultId);
+    expect(u2Vaults).toEqual(['v2']);
+    // Non-owned membership removed, owner untouched; invites to u1's email gone with mirror.
+    expect(keysOf('VAULT#v2')).toEqual(['MEMBER#u2', 'META']);
+    expect(table.get('INVITE#marco@gmail.com', 'VAULT#v3')).toBeUndefined();
+    expect(table.get('VAULT#v3', 'INVITE#marco@gmail.com')).toBeUndefined();
     expect(table.all().filter((i) => i.GSI1PK === 'USER#u1')).toEqual([]);
+
+    // One async purge per owned vault, on this very function.
+    expect(purgedVaults()).toEqual(['v1', 'v4']);
+    for (const i of invokes()) {
+      expect(i).toMatchObject({ FunctionName: FN_ARN, InvocationType: 'Event' });
+    }
+
+    // Cognito: global sign-out first (kills refresh tokens), then delete, by stored username.
+    const calls = cognito.calls().map((c) => c.args[0]);
+    expect(calls.map((c) => c.constructor.name)).toEqual([
+      'AdminUserGlobalSignOutCommand',
+      'AdminDeleteUserCommand',
+    ]);
+    for (const c of calls) {
+      expect(c.input).toEqual({ UserPoolId: 'us-east-1_pool', Username: 'Google_123' });
+    }
+
+    // Still pending (no TTL) until the delayed second pass.
+    expect(table.get('USER#u1', 'DELETED')).toMatchObject({ status: 'pending' });
+    expect(table.get('USER#u1', 'DELETED')?.expiresAt).toBeUndefined();
+    expect(sent()).toEqual([
+      {
+        url: 'https://sqs.us-east-1.amazonaws.com/111/purge',
+        body: { kind: 'account', sub: 'u1', pass: 2 },
+        delay: 60,
+      },
+    ]);
   });
 
-  it.each(Object.keys(api.routes))('%s', async (routeKey) => {
-    const body = {
-      name: 'x',
-      path: 'a.md',
-      body: 'b',
-      version: 1,
-      email: 'a@b.co',
-      role: 'viewer',
-    };
-    const res = out(await api.handler(event(routeKey, body)));
-    expect(res).toEqual({ status: 401, json: { error: 'account_deleted' } });
+  it('pass 2 marks the tombstone done and only then sets the 2 h TTL', async () => {
+    await worker();
+    await worker(2);
+    const tomb = table.get('USER#u1', 'DELETED');
+    expect(tomb?.status).toBe('done');
+    const now = Math.floor(Date.now() / 1000);
+    expect(tomb?.expiresAt).toBeGreaterThanOrEqual(now + 7200 - 5);
+    expect(tomb?.expiresAt).toBeLessThanOrEqual(now + 7200 + 5);
+    expect(sent()).toHaveLength(1); // no third pass
   });
 
-  it('POST /api/vaults cannot slip a vault in for a deleted user', async () => {
-    await api.handler(event('POST /api/vaults', { name: 'Sneaky' }));
-    expect(
-      table
-        .all()
-        .filter((i) => i.type === 'Vault' && i.ownerId === 'u1')
-        .map((i) => i.id),
-    ).toEqual(['v1', 'v4']);
+  it('a worker failure leaves the tombstone pending; the retry completes the deletion', async () => {
+    cognito.on(AdminDeleteUserCommand).rejectsOnce(new Error('throttled')).resolves({});
+    await expect(worker()).rejects.toThrow(/throttled/);
+    expect(table.get('USER#u1', 'DELETED')).toMatchObject({ status: 'pending' });
+    expect(table.get('USER#u1', 'DELETED')?.expiresAt).toBeUndefined();
+    expect(sent()).toEqual([]);
+
+    // Lambda retries the same event.
+    await worker();
+    expect(cognito.commandCalls(AdminDeleteUserCommand)).toHaveLength(2);
+    expect(keysOf('VAULT#v1')).toEqual(['META', 'NOTE#n1']);
+    expect(table.get('INVITE#marco@gmail.com', 'VAULT#v3')).toBeUndefined();
+    await worker(2);
+    expect(table.get('USER#u1', 'DELETED')).toMatchObject({ status: 'done' });
   });
 
-  it('other users are unaffected', async () => {
-    const res = out(await api.handler(event('GET /api/vaults/{vaultId}/members', undefined, 'u2')));
-    expect(res.status).toBe(200);
+  it('the TTL is never set while the Cognito user could not be deleted', async () => {
+    cognito.on(AdminDeleteUserCommand).rejects(new Error('boom'));
+    await expect(worker()).rejects.toThrow(/boom/);
+    await expect(worker(2)).rejects.toThrow(/boom/);
+    expect(table.get('USER#u1', 'DELETED')).toMatchObject({ status: 'pending' });
+    expect(table.get('USER#u1', 'DELETED')?.expiresAt).toBeUndefined();
+  });
+
+  it('the second pass picks up a vault and a membership missing from GSI1 on the first', async () => {
+    await worker();
+    // Created just before the deletion; their GSI1 entries only now became visible.
+    table.put(meta('v6', 'u1'));
+    table.put(member('v6', 'u1', 'owner'));
+    table.put(member('v6', 'u2', 'viewer'));
+    table.put(member('v2', 'u1', 'editor'));
+    lambda.resetHistory();
+
+    await worker(2);
+
+    expect(table.get('VAULT#v6', 'META')?.deleting).toEqual(expect.any(String));
+    expect(keysOf('VAULT#v6')).toEqual(['META']);
+    expect(purgedVaults()).toEqual(['v6']);
+    expect(keysOf('VAULT#v2')).toEqual(['MEMBER#u2', 'META']);
+    expect(table.get('USER#u1', 'DELETED')).toMatchObject({ status: 'done' });
+  });
+
+  it('does not delete a vault whose META names another owner, only the membership', async () => {
+    // Inconsistent data: a Member item claims owner but META disagrees.
+    table.put(member('v5', 'u1', 'owner'));
+    table.put(meta('v5', 'u9'));
+    table.put(member('v5', 'u9', 'owner'));
+
+    await worker();
+
+    expect(purgedVaults()).not.toContain('v5');
+    expect(keysOf('VAULT#v5')).toEqual(['MEMBER#u9', 'META']);
+    expect(table.get('VAULT#v5', 'META')?.deleting).toBeUndefined();
+  });
+
+  it('ignores an event for an account without a tombstone', async () => {
+    const res = await worker(undefined, 'u2');
+    expect(res).toMatchObject({ skipped: 'no_tombstone' });
+    expect(keysOf('VAULT#v2')).toEqual(['MEMBER#u1', 'MEMBER#u2', 'META']);
+    expect(cognito.calls()).toHaveLength(0);
+  });
+
+  it('a DELETE after completion is a no-op 200 that triggers nothing', async () => {
+    await worker();
+    await worker(2);
+    lambda.resetHistory();
+    expect(await del({ confirm: 'marco@gmail.com' })).toEqual({
+      status: 200,
+      json: { deletedVaults: [] },
+    });
+    expect(invokes()).toEqual([]);
+    expect(table.get('USER#u1', 'DELETED')?.status).toBe('done');
   });
 });
+
+describe.each(['pending', 'done'])(
+  'after deletion (%s): every route answers 401 account_deleted',
+  (state) => {
+    beforeEach(async () => {
+      expect((await del({ confirm: 'marco@gmail.com' })).status).toBe(200);
+      if (state === 'done') {
+        await worker();
+        await worker(2);
+        expect(table.get('USER#u1', 'DELETED')?.status).toBe('done');
+      }
+      cognito.reset();
+    });
+
+    it('GET /api/me does not re-create the account', async () => {
+      const before = JSON.stringify(table.all());
+      const res = out(await me.handler(event('GET /api/me')));
+      expect(res).toEqual({ status: 401, json: { error: 'account_deleted' } });
+      expect(cognito.commandCalls(AdminGetUserCommand)).toHaveLength(0);
+      expect(table.get('USER#u1', 'PROFILE')).toBeUndefined();
+      expect(JSON.stringify(table.all())).toBe(before);
+      if (state === 'done') expect(table.all().filter((i) => i.GSI1PK === 'USER#u1')).toEqual([]);
+    });
+
+    it.each(Object.keys(api.routes))('%s', async (routeKey) => {
+      const body = {
+        name: 'x',
+        path: 'a.md',
+        body: 'b',
+        version: 1,
+        email: 'a@b.co',
+        role: 'viewer',
+      };
+      const res = out(await api.handler(event(routeKey, body)));
+      expect(res).toEqual({ status: 401, json: { error: 'account_deleted' } });
+    });
+
+    it('POST /api/vaults cannot slip a vault in for a deleted user', async () => {
+      await api.handler(event('POST /api/vaults', { name: 'Sneaky' }));
+      expect(
+        table
+          .all()
+          .filter((i) => i.type === 'Vault' && i.ownerId === 'u1')
+          .map((i) => i.id),
+      ).toEqual(['v1', 'v4']);
+    });
+
+    it('other users are unaffected', async () => {
+      const res = out(
+        await api.handler(event('GET /api/vaults/{vaultId}/members', undefined, 'u2')),
+      );
+      expect(res.status).toBe(200);
+    });
+  },
+);

@@ -1,7 +1,7 @@
 /**
  * A small in-memory stand-in for the single table, wired into an aws-sdk-client-mock of
  * DynamoDBDocumentClient. It understands exactly the expression vocabulary the backend uses
- * (attribute_exists / attribute_not_exists / `a = :v` / `a <> :v` joined by AND, `SET a = :v`,
+ * (attribute_exists / attribute_not_exists / `a = :v` / `a <> :v` joined by AND, `SET a = :v | if_not_exists(a, :v), ... [REMOVE b, ...]`,
  * `PK = :pk [AND begins_with(SK, :sk)]` on the table or GSI1), so multi-step flows such as
  * account deletion and the vault purge can be tested end to end, including partial failures.
  */
@@ -50,12 +50,21 @@ export function evalCondition(
 }
 
 function applyUpdate(item: Item, expr: string, names: Names, values: Values): Item {
-  const m = /^SET\s+(.+)$/i.exec(expr.trim());
+  const m = /^SET\s+(.+?)(?:\s+REMOVE\s+(.+))?$/i.exec(expr.trim());
   if (!m) throw new Error(`fake-ddb: unsupported update '${expr}'`);
   const out = { ...item };
-  for (const part of (m[1] as string).split(',')) {
+  for (const part of (m[1] as string).split(/,(?![^(]*\))/)) {
     const [lhs, rhs] = part.split('=').map((s) => s.trim()) as [string, string];
-    out[attr(lhs, names)] = values?.[rhs];
+    const ine = /^if_not_exists\((\S+),\s*(:\S+)\)$/.exec(rhs);
+    const name = attr(lhs, names);
+    if (ine) out[name] = item[attr(ine[1] as string, names)] ?? values?.[ine[2] as string];
+    else out[name] = values?.[rhs];
+  }
+  for (const r of (m[2] ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)) {
+    delete out[attr(r, names)];
   }
   return out;
 }
