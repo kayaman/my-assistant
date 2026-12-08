@@ -73,9 +73,10 @@ class NotePreview extends StatelessWidget {
   final bool Function(String raw) isResolved;
   final void Function(String raw) onWikilink;
 
-  /// A task checkbox was tapped: its 1-based source line and text. Null = boxes are
-  /// read-only (viewers).
-  final void Function(int line, String text)? onToggleTask;
+  /// A task checkbox was tapped: its 1-based source line, text and the state the box showed
+  /// (so the tap means "make it !done", never a blind flip). Null = boxes are read-only
+  /// (viewers).
+  final void Function(int line, String text, bool done)? onToggleTask;
 
   /// The n-th rendered checkbox is the n-th task of [extractTasks], but only when both
   /// agree on the count (a task inside a blockquote renders a box that isn't a task line);
@@ -92,7 +93,7 @@ class NotePreview extends StatelessWidget {
       return InkWell(
         key: const ValueKey('task-box'),
         customBorder: const CircleBorder(),
-        onTap: () => toggle!(task.line, task.text),
+        onTap: () => toggle!(task.line, task.text, checked),
         child: Padding(padding: const EdgeInsets.all(2), child: icon),
       );
     }));
