@@ -132,7 +132,9 @@ function parseDay(s: string): Date {
   const year = m ? Number(m[1]) : 0;
   const d = m && year >= 1000 ? new Date(year, Number(m[2]) - 1, Number(m[3]), 12) : undefined;
   if (!m || !d || d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) {
-    throw new ToolError(`Invalid date ${quoted(s)}: use YYYY-MM-DD (year 1000-9999), e.g. 2026-12-31.`);
+    throw new ToolError(
+      `Invalid date ${quoted(s)}: use YYYY-MM-DD (year 1000-9999), e.g. 2026-12-31.`,
+    );
   }
   return d;
 }
