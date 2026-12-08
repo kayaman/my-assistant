@@ -16,7 +16,7 @@ import {
   pathKey,
   titleFromPath,
 } from '../lib/parse';
-import { enqueueIndex } from '../search/queue';
+import { enqueueIndex, enqueueRelink } from '../search/queue';
 
 export type NoteItem = NoteMeta & { pathKey: string; linkTargets: string[]; s3VersionId: string };
 
@@ -434,6 +434,13 @@ export async function saveNote(
     throw err;
   }
   await enqueueIndex(v, id, 'upsert', version);
+  // M9: links to the old path (or title) are rewritten asynchronously (search/relink.ts).
+  if (renamed) {
+    await enqueueRelink(
+      { vaultId: v, noteId: id, fromPath: cur.path, toPath: path, userId: sub },
+      version,
+    );
+  }
   return {
     id,
     path,
