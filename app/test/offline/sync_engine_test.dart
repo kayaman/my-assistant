@@ -105,6 +105,8 @@ class GatedStore implements VaultStore {
   @override
   Future<void> writeNotes(List<Note> notes) => inner.writeNotes(notes);
   @override
+  Future<List<Note>> writeNewerNotes(List<Note> notes) => inner.writeNewerNotes(notes);
+  @override
   Future<void> deleteNotes(List<String> ids) => inner.deleteNotes(ids);
   @override
   Future<List<OutboxEntry>> readOutbox() => inner.readOutbox();
@@ -298,6 +300,44 @@ void main() {
         async.flushMicrotasks();
         expect(e.tree!.notes.map((n) => n.id), ['n1']);
         expect(events.whereType<NoteGone>().map((g) => g.noteId), ['r1']);
+        e.dispose();
+      });
+    });
+
+    test('a body batch answered with an older version than saved meanwhile changes nothing back', () {
+      fakeAsync((async) {
+        setServer([note('n1', version: 4, body: 'four')]);
+        final e = engine();
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        // Another device made v5; the batch fetching it is slow.
+        setServer([note('n1', version: 5, body: 'five')], etag: '"e2"');
+        final batch = Completer<NotesBatchRes>();
+        when(() => api.notesBatch('v1', ['n1'])).thenAnswer((_) => batch.future);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        // Meanwhile: our save over v5 makes v6, and a new note is created.
+        when(() => api.saveNote('v1', 'n1', 5, 'six')).thenAnswer((_) async => Saved(meta('n1', version: 6)));
+        unawaited(e.save('n1', 5, 'six'));
+        when(() => api.createNote('v1', 'New.md', body: null)).thenAnswer((_) async => note('r1', path: 'New.md'));
+        unawaited(e.create('New.md'));
+        async.flushMicrotasks();
+        batch.complete(NotesBatchRes(notes: [note('n1', version: 5, body: 'five')], missing: const [], deferred: const []));
+        async.flushMicrotasks();
+        expect(e.tree!.notes.map((n) => (n.id, n.version)), containsAll([('n1', 6), ('r1', 1)]));
+        Note? n1;
+        e.readNote('n1').then((n) => n1 = n);
+        async.flushMicrotasks();
+        expect((n1!.version, n1!.body), (6, 'six'));
+        expect(events.whereType<NoteChanged>(), isEmpty);
+        LocalTree? held;
+        store.readTree().then((t) => held = t);
+        async.flushMicrotasks();
+        expect(held!.have['n1'], 6);
+        expect(held!.tree.notes.map((n) => n.id), contains('r1'));
         e.dispose();
       });
     });

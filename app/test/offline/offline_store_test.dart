@@ -68,6 +68,16 @@ void main() {
     expect((await s.readNote('n2'))!.body, 'two');
   });
 
+  test('writeNewerNotes writes only versions newer than stored, and says which', () async {
+    final s = storage.vault('u1', 'v1');
+    await s.writeNotes([note('n1', version: 6, body: 'six')]);
+    final written = await s.writeNewerNotes([note('n1', version: 5, body: 'five'), note('n2', version: 1)]);
+    expect(written.map((n) => n.id), ['n2']);
+    expect((await s.readNote('n1'))!.body, 'six');
+    expect((await s.writeNewerNotes([note('n1', version: 7, body: 'seven')])).single.version, 7);
+    expect((await s.readNote('n1'))!.body, 'seven');
+  });
+
   test('the outbox round-trips save and create entries in order', () async {
     final s = storage.vault('u1', 'v1');
     final conflict = note('n1', version: 9, body: 'theirs');

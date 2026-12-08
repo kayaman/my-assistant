@@ -611,21 +611,25 @@ class VaultSync {
 
   Future<void> _pullBodies() async {
     final local = _local!;
-    final have = Map.of(local.have);
-    var want = [for (final n in local.tree.notes) if (have[n.id] != n.version) n.id];
+    var want = [for (final n in local.tree.notes) if (local.have[n.id] != n.version) n.id];
     while (want.isNotEmpty && !_disposed) {
       final chunk = want.take(maxBatchNotes).toList();
       final res = await api.notesBatch(vaultId, chunk);
-      await store.writeNotes(res.notes);
-      for (final n in res.notes) {
+      // The local copy as it is now: saves, creates and pulls may have landed during the
+      // request. Only what is newer than held is written, nothing else is touched.
+      final newer = await store.writeNewerNotes(res.notes);
+      final have = Map.of(_local!.have);
+      for (final n in newer) {
+        if ((have[n.id] ?? -1) >= n.version) continue;
         final had = have.containsKey(n.id);
         have[n.id] = n.version;
         if (had) _emit(NoteChanged(n));
       }
       for (final id in res.missing) {
-        have.remove(id);
+        // Ours from a moment ago may not be visible to the batch yet.
+        if (!_isRecent(id)) have.remove(id);
       }
-      _local = LocalTree(tree: local.tree, etag: local.etag, have: Map.of(have));
+      _local = LocalTree(tree: _local!.tree, etag: _local!.etag, have: have);
       await store.writeTree(_local!);
       final rest = want.skip(chunk.length).toList();
       final deferred = res.deferred.where(chunk.contains).toList();
@@ -702,14 +706,14 @@ class VaultSync {
 
   /// Hold [notes] as the server's current copies.
   Future<void> _keep(List<Note> notes) async {
-    await store.writeNotes(notes);
+    final newer = await store.writeNewerNotes(notes);
     final local = _local;
     if (local == null) return;
-    _local = LocalTree(
-      tree: local.tree,
-      etag: local.etag,
-      have: {...local.have, for (final n in notes) n.id: n.version},
-    );
+    final have = {...local.have};
+    for (final n in newer) {
+      if ((have[n.id] ?? -1) < n.version) have[n.id] = n.version;
+    }
+    _local = LocalTree(tree: local.tree, etag: local.etag, have: have);
     await store.writeTree(_local!);
   }
 

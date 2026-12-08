@@ -50,6 +50,11 @@ abstract interface class VaultStore {
   Future<void> writeTree(LocalTree tree);
   Future<Note?> readNote(String id);
   Future<void> writeNotes(List<Note> notes);
+
+  /// Writes those of [notes] whose version is newer than the copy stored (or not held),
+  /// as one step of the vault's queue, and returns them: a slow fetch never rolls back a
+  /// version written meanwhile.
+  Future<List<Note>> writeNewerNotes(List<Note> notes);
   Future<void> deleteNotes(List<String> ids);
   Future<List<OutboxEntry>> readOutbox();
   Future<void> writeOutbox(List<OutboxEntry> entries);
@@ -159,6 +164,16 @@ class _MemoryVault implements VaultStore {
     for (final n in notes) {
       _notes[n.id] = n;
     }
+  }
+
+  @override
+  Future<List<Note>> writeNewerNotes(List<Note> notes) async {
+    if (!_live) return const [];
+    final newer = [for (final n in notes) if ((_notes[n.id]?.version ?? -1) < n.version) n];
+    for (final n in newer) {
+      _notes[n.id] = n;
+    }
+    return newer;
   }
 
   @override
@@ -413,22 +428,36 @@ class _FileVault implements VaultStore {
       }, null);
 
   @override
-  Future<Note?> readNote(String id) => _serial(() async {
-        final j = await _readJson(await _noteFile(id));
-        if (j is! Map<String, dynamic>) return null;
-        try {
-          return Note.fromJson(j);
-        } catch (_) {
-          return null;
-        }
-      }, null);
+  Future<Note?> readNote(String id) => _serial(() => _readNote(id), null);
+
+  Future<Note?> _readNote(String id) async {
+    final j = await _readJson(await _noteFile(id));
+    if (j is! Map<String, dynamic>) return null;
+    try {
+      return Note.fromJson(j);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeNotes(List<Note> notes) async {
+    if (notes.isEmpty) return;
+    await _owner._ensureRoot();
+    await _writeAll({for (final n in notes) await _noteFile(n.id): jsonEncode(n.toJson())});
+  }
 
   @override
-  Future<void> writeNotes(List<Note> notes) => _serial(() async {
-        if (notes.isEmpty) return;
-        await _owner._ensureRoot();
-        await _writeAll({for (final n in notes) await _noteFile(n.id): jsonEncode(n.toJson())});
-      }, null);
+  Future<void> writeNotes(List<Note> notes) => _serial(() => _writeNotes(notes), null);
+
+  @override
+  Future<List<Note>> writeNewerNotes(List<Note> notes) => _serial(() async {
+        final newer = [
+          for (final n in notes)
+            if (((await _readNote(n.id))?.version ?? -1) < n.version) n,
+        ];
+        await _writeNotes(newer);
+        return newer;
+      }, const <Note>[]);
 
   @override
   Future<void> deleteNotes(List<String> ids) => _serial(() async {
