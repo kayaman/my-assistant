@@ -114,6 +114,68 @@ describe('POST /export', () => {
   });
 });
 
+describe('one queued/running job per vault and kind', () => {
+  const lock = (kind: string, v = 'v1') => table.get(`VAULT#${v}`, `JOBLOCK#${kind}`);
+  const exp = (sub = 'u1') => call('POST /api/vaults/{vaultId}/export', { sub });
+
+  it('a second export while one is queued or running: 409 job_running with its id', async () => {
+    const first = await exp();
+    expect(first.status).toBe(202);
+    const id = first.json.job.id;
+    const now = Math.floor(Date.now() / 1000);
+    expect(lock('export')).toMatchObject({ jobId: id });
+    expect(Number(lock('export')?.expiresAt)).toBeGreaterThanOrEqual(now + 20 * 60 - 1);
+    expect(Number(lock('export')?.expiresAt)).toBeLessThanOrEqual(now + 20 * 60 + 5);
+
+    expect(await exp('vw')).toEqual({ status: 409, json: { error: 'job_running', jobId: id } });
+    table.put({ ...table.get('VAULT#v1', `JOB#${id}`), status: 'running' });
+    expect((await exp()).json).toEqual({ error: 'job_running', jobId: id });
+    expect(jobs()).toHaveLength(1);
+    expect(invokes()).toHaveLength(1);
+  });
+
+  it('kinds and vaults are independent', async () => {
+    expect((await exp()).status).toBe(202);
+    const imp = await call('POST /api/vaults/{vaultId}/import', { body: { size: 10 } });
+    expect(imp.status).toBe(201);
+    const other = await call('POST /api/vaults/{vaultId}/export', { params: { vaultId: 'v2' } });
+    expect(other.status).toBe(202);
+    expect((await call('POST /api/vaults/{vaultId}/import', { body: { size: 10 } })).json).toEqual({
+      error: 'job_running',
+      jobId: imp.json.job.id,
+    });
+  });
+
+  it('a lock whose job finished (release lost) or expired does not block', async () => {
+    const first = await exp();
+    table.put({ ...table.get('VAULT#v1', `JOB#${first.json.job.id}`), status: 'done' });
+    const second = await exp();
+    expect(second.status).toBe(202);
+    expect(lock('export')).toMatchObject({ jobId: second.json.job.id });
+
+    table.put({ ...lock('export'), expiresAt: Math.floor(Date.now() / 1000) - 1 });
+    expect((await exp()).status).toBe(202);
+  });
+
+  it('a running job started over 16 min ago (crashed worker) does not block', async () => {
+    const first = await exp();
+    table.put({
+      ...table.get('VAULT#v1', `JOB#${first.json.job.id}`),
+      status: 'running',
+      startedAt: new Date(Date.now() - 17 * 60_000).toISOString(),
+    });
+    expect((await exp()).status).toBe(202);
+  });
+
+  it('an invoke failure releases the lock, so the user can retry', async () => {
+    lambda.on(InvokeCommand).rejects(new Error('throttled'));
+    expect((await exp()).status).toBe(500);
+    expect(lock('export')).toBeUndefined();
+    lambda.on(InvokeCommand).resolves({ StatusCode: 202 });
+    expect((await exp()).status).toBe(202);
+  });
+});
+
 describe('POST /import', () => {
   it('editor+: 201 with a presigned POST pinned to imports/{v}/{job}.zip, zip type, size range', async () => {
     const res = await call('POST /api/vaults/{vaultId}/import', {
@@ -256,6 +318,20 @@ describe('GET /jobs/{jobId}', () => {
     const res = await get('j1');
     expect(res.json.job).toMatchObject({ status: 'failed', error: 'invalid_archive' });
     expect(res.json.job.url).toBeUndefined();
+  });
+
+  it('running and started over 16 min ago (crashed worker): failed with timeout, lock released', async () => {
+    putJob({ startedAt: new Date(Date.now() - 17 * 60_000).toISOString() });
+    table.put({ PK: 'VAULT#v1', SK: 'JOBLOCK#export', jobId: 'j1', expiresAt: 9e9 });
+    const res = await get('j1');
+    expect(res.json.job).toMatchObject({ status: 'failed', error: 'timeout' });
+    expect(table.get('VAULT#v1', 'JOB#j1')).toMatchObject({ status: 'failed', error: 'timeout' });
+    expect(table.get('VAULT#v1', 'JOBLOCK#export')).toBeUndefined();
+  });
+
+  it('running for less than 16 min: still running', async () => {
+    putJob({ startedAt: new Date(Date.now() - 10 * 60_000).toISOString() });
+    expect((await get('j1')).json.job.status).toBe('running');
   });
 
   it('unknown job, or a job id of another vault: 404 job_not_found; non-member 403', async () => {

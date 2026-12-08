@@ -489,6 +489,9 @@ export class NotesStack extends Stack {
           NODE_OPTIONS: '--enable-source-maps',
         },
         retryAttempts: 0,
+        // Bounded parallel jobs (each may hold 1 GB and run 15 min); the API also allows one
+        // queued/running job per vault and kind. Throttled async events wait in Lambda's queue.
+        reservedConcurrentExecutions: 2,
         ...extra,
       });
     const exportFn = jobFn('ExportFn', '../../backend/src/jobs/export.ts');

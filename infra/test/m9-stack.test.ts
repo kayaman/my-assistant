@@ -171,6 +171,13 @@ describe('ApiFn (M9)', () => {
 });
 
 describe('ExportFn / ImportFn', () => {
+  it('both have a small reserved concurrency (bounded parallel jobs)', () => {
+    for (const name of ['ExportFn', 'ImportFn']) {
+      const [, fn] = byLogicalId('AWS::Lambda::Function', name);
+      expect(fn.Properties.ReservedConcurrentExecutions, name).toBe(2);
+    }
+  });
+
   it('ExportFn: 1024 MB, 15 min, no async retries', () => {
     const [id, fn] = byLogicalId('AWS::Lambda::Function', 'ExportFn');
     expect(fn.Properties).toMatchObject({

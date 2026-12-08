@@ -150,6 +150,26 @@ describe('ExportFn', () => {
     expect(await unzip(uploaded().body)).toEqual({});
   });
 
+  it("releases the vault's export lock when the job is done or failed", async () => {
+    job();
+    table.put({ PK: 'VAULT#v1', SK: 'JOBLOCK#export', jobId: 'j1', expiresAt: 9e9 });
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    expect(table.get('VAULT#v1', 'JOBLOCK#export')).toBeUndefined();
+
+    table.put({ PK: 'VAULT#v1', SK: 'JOB#j2', id: 'j2', kind: 'export', status: 'queued' });
+    table.put({ PK: 'VAULT#v1', SK: 'JOBLOCK#export', jobId: 'j2', expiresAt: 9e9 });
+    note('n1', 'a.md', 'missing');
+    expect(await handler({ vaultId: 'v1', jobId: 'j2' }, ctx as never)).toBe('failed');
+    expect(table.get('VAULT#v1', 'JOBLOCK#export')).toBeUndefined();
+  });
+
+  it('never releases a lock held by another job', async () => {
+    job();
+    table.put({ PK: 'VAULT#v1', SK: 'JOBLOCK#export', jobId: 'other', expiresAt: 9e9 });
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    expect(table.get('VAULT#v1', 'JOBLOCK#export')).toMatchObject({ jobId: 'other' });
+  });
+
   it('a duplicate delivery (job no longer queued) does nothing', async () => {
     job('running');
     expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('skipped');

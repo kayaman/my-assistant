@@ -101,7 +101,8 @@ export type ErrorCode =
   | 'too_many_pins'
   | 'job_not_found'
   | 'import_too_large'
-  | 'invalid_archive';
+  | 'invalid_archive'
+  | 'job_running';
 export type ApiError = { error: ErrorCode | (string & {}) };
 
 /** Max note body size accepted by PUT/POST (bytes, UTF-8). */
@@ -272,6 +273,10 @@ export type DeleteAccountRes = { deletedVaults: string[] };
  *          skipped. 'invalid_archive' in Job.error for a bad zip.
  *   GET    /api/vaults/{vaultId}/jobs/{jobId}                 -> 200 Job | 404 job_not_found
  *          Jobs are kept 7 days; export zips 1 day.
+ *          One queued/running job per vault and kind: POST export / POST import while another
+ *          is queued or running -> 409 JobRunningRes { error: 'job_running', jobId } (poll that
+ *          job instead). A job whose worker died is reported failed with error 'timeout' once
+ *          it has been running for over 16 minutes.
  */
 export type VaultSettings = {
   /** Folder for daily notes; '' = vault root. */
@@ -325,4 +330,6 @@ export type Job = {
   stats?: { notes: number; files: number; skipped: number; renamed: number };
 };
 export type JobRes = { job: Job };
+/** 409 body of POST export / import while a job of that kind is queued or running. */
+export type JobRunningRes = { error: 'job_running'; jobId: string };
 export type ImportStartRes = { job: Job; upload: { url: string; fields: Record<string, string> } };
