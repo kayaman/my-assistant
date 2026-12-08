@@ -91,6 +91,43 @@ describe('sync engine: pulling a vault', () => {
     expect((await t.store.getNote('v', a.id))?.version).toBe(1);
   });
 
+  it('a pull never rolls back a newer version saved while the batch was in flight', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.server.edit(a.id, 'alpha 2'); // the pull will fetch v2
+    const newer = { ...(await t.store.getNote('v', a.id))!, version: 3, body: 'alpha 3' };
+    const versions = t.store.noteVersions.bind(t.store);
+    let calls = 0;
+    // Our own save of v3 lands between reading the versions and writing the batch.
+    t.store.noteVersions = async (v) => {
+      const m = await versions(v);
+      if (++calls === 2) await t.store.putNotes('v', [newer]);
+      return m;
+    };
+    await t.engine.pullVault('v');
+    expect(await t.store.getNote('v', a.id)).toMatchObject({ version: 3, body: 'alpha 3' });
+    expect(t.events.filter((e) => e.kind === 'remote')).toEqual([]);
+  });
+
+  it('refreshing a note never rolls back a newer local version', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.server.edit(a.id, 'alpha 2');
+    const newer = { ...(await t.store.getNote('v', a.id))!, version: 3, body: 'alpha 3' };
+    const get = t.store.getNote.bind(t.store);
+    t.store.getNote = async (v, id) => {
+      const n = await get(v, id);
+      await t.store.putNotes('v', [newer]);
+      return n;
+    };
+    await t.engine.refreshNote('v', a.id);
+    t.store.getNote = get;
+    expect(await t.store.getNote('v', a.id)).toMatchObject({ version: 3, body: 'alpha 3' });
+    expect(t.events.filter((e) => e.kind === 'remote')).toEqual([]);
+  });
+
   it('asks again for deferred ids', async () => {
     const t = setup();
     for (const p of ['A.md', 'B.md', 'C.md']) t.server.add(p, p);

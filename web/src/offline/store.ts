@@ -92,12 +92,22 @@ export function openLocalStore(userId: string) {
     async getNote(vaultId: string, id: string): Promise<Note | undefined> {
       return (await (await db()).get('notes', [userId, vaultId, id]))?.note;
     },
-    async putNotes(vaultId: string, notes: Note[]): Promise<void> {
+    /**
+     * Stores the notes that are newer than the copy held (or not held yet) and returns them.
+     * The version check runs inside the write transaction, so a slower pull or refresh can
+     * never roll back a version saved meanwhile.
+     */
+    async putNotes(vaultId: string, notes: Note[]): Promise<Note[]> {
       const tx = (await db()).transaction('notes', 'readwrite');
-      await Promise.all([
-        ...notes.map((note) => tx.store.put({ userId, vaultId, id: note.id, note })),
-        tx.done,
-      ]);
+      const written: Note[] = [];
+      const put = async (note: Note) => {
+        const held = await tx.store.get([userId, vaultId, note.id]);
+        if (held && held.note.version >= note.version) return;
+        written.push(note);
+        await tx.store.put({ userId, vaultId, id: note.id, note });
+      };
+      await Promise.all([...notes.map(put), tx.done]);
+      return notes.filter((n) => written.includes(n));
     },
     async deleteNotes(vaultId: string, ids: string[]): Promise<void> {
       const tx = (await db()).transaction('notes', 'readwrite');

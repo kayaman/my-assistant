@@ -318,8 +318,8 @@ export class SyncEngine {
     while (queue.length && !this.disposed) {
       const batch = await api.notesBatch(vaultId, queue.slice(0, MAX_BATCH_NOTES));
       local = await store.noteVersions(vaultId); // own saves may have landed meanwhile
-      const fresh = batch.notes.filter(isNewer);
-      await store.putNotes(vaultId, fresh);
+      // Only what is still newer inside the write transaction is stored (and announced).
+      const fresh = await store.putNotes(vaultId, batch.notes.filter(isNewer));
       for (const note of fresh) {
         if (local.has(note.id)) this.emitNote({ kind: 'remote', vaultId, note });
       }
@@ -615,8 +615,8 @@ export class SyncEngine {
       this.markReachable();
       const local = await store.getNote(vaultId, id);
       if (!local || local.version < note.version) {
-        await store.putNotes(vaultId, [note]);
-        if (local) this.emitNote({ kind: 'remote', vaultId, note });
+        const [stored] = await store.putNotes(vaultId, [note]);
+        if (local && stored) this.emitNote({ kind: 'remote', vaultId, note });
       }
     } catch (e) {
       if (e instanceof NotFoundError) {

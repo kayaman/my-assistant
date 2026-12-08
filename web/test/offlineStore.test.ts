@@ -44,6 +44,17 @@ describe('offline store: trees and notes', () => {
     s.close();
   });
 
+  it('never replaces a note with an older version (checked in the transaction)', async () => {
+    const s = openLocalStore('u1');
+    await s.putNotes('v', [note('a', 3, 'three')]);
+    const written = await s.putNotes('v', [note('a', 2, 'two'), note('b', 1)]);
+    expect(written.map((n) => n.id)).toEqual(['b']);
+    expect(await s.getNote('v', 'a')).toMatchObject({ version: 3, body: 'three' });
+    await s.putNotes('v', [note('a', 4, 'four')]);
+    expect(await s.getNote('v', 'a')).toMatchObject({ version: 4, body: 'four' });
+    s.close();
+  });
+
   it('never shows one user’s data to another', async () => {
     const a = openLocalStore('alice');
     await a.putTree('v', tree);
