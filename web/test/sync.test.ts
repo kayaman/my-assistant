@@ -561,6 +561,7 @@ describe('sync engine: when it polls', () => {
     expect(t.server.ops()).toEqual(['tree']);
     expect(t.timers.map((x) => x.ms)).toEqual([30_000]);
 
+    t.clock.now += 30_000;
     t.timers[0]?.fn();
     await t.engine.idle();
     expect(t.server.ops()).toEqual(['tree', 'tree']);
@@ -569,9 +570,11 @@ describe('sync engine: when it polls', () => {
     doc.dispatchEvent(new Event('visibilitychange'));
     expect(t.timers).toEqual([]);
 
+    t.clock.now += 10_000;
     doc.visibilityState = 'visible';
     doc.dispatchEvent(new Event('visibilitychange'));
     await t.engine.idle();
+    t.clock.now += 10_000;
     win.dispatchEvent(new Event('focus'));
     await t.engine.idle();
     win.dispatchEvent(new Event('online'));
@@ -583,6 +586,54 @@ describe('sync engine: when it polls', () => {
     win.dispatchEvent(new Event('focus'));
     await t.engine.idle();
     expect(t.server.ops()).toHaveLength(5);
+  });
+
+  it('polls the open vault every 30 s, the others at start and every 5 minutes', async () => {
+    const t = setup();
+    t.engine.setVaults(['v', 'w', 'x'], 'v');
+    t.engine.start({ win: new EventTarget(), doc: visibleDoc() });
+    await t.engine.idle();
+    const pulled = () => t.server.calls.filter((c) => c.op === 'tree').map((c) => c.args[0]);
+    expect(pulled()).toEqual(['v', 'w', 'x']);
+    t.server.calls = [];
+    for (let i = 0; i < 9; i++) {
+      t.clock.now += 30_000;
+      t.timers.at(-1)?.fn();
+      await t.engine.idle();
+    }
+    expect(pulled()).toEqual(['v', 'v', 'v', 'v', 'v', 'v', 'v', 'v', 'v']);
+    t.server.calls = [];
+    t.clock.now += 30_000; // 5 minutes since the others were pulled
+    t.timers.at(-1)?.fn();
+    await t.engine.idle();
+    expect(pulled()).toEqual(['v', 'w', 'x']);
+    // Opening another vault pulls it at once.
+    t.server.calls = [];
+    t.clock.now += 1_000;
+    t.engine.setVaults(['v', 'w', 'x'], 'w');
+    await t.engine.idle();
+    expect(pulled()).toEqual(['w']);
+    t.engine.dispose();
+  });
+
+  it('syncs on focus at most every 10 s; coming back online always syncs', async () => {
+    const t = setup();
+    const win = new EventTarget();
+    t.engine.start({ win, doc: visibleDoc() });
+    await t.engine.idle();
+    t.server.calls = [];
+    t.clock.now += 3_000;
+    win.dispatchEvent(new Event('focus'));
+    await t.engine.idle();
+    expect(t.server.ops()).toEqual([]);
+    win.dispatchEvent(new Event('online'));
+    await t.engine.idle();
+    expect(t.server.ops()).toEqual(['tree']);
+    t.clock.now += 10_000;
+    win.dispatchEvent(new Event('focus'));
+    await t.engine.idle();
+    expect(t.server.ops()).toEqual(['tree', 'tree']);
+    t.engine.dispose();
   });
 
   it('marks itself offline on the offline event without a request', async () => {

@@ -11,9 +11,10 @@
  *   elsewhere) becomes a create at the same path, so offline text is never dropped. A
  *   create is a POST that retries "<name> 2.md", "<name> 3.md"… on path_taken; then the temp
  *   id is swapped for the real one everywhere (`created` event).
- * - Online means navigator.onLine AND the last request reached the server. It polls every
- *   30 s while the document is visible, at once on focus/online/visible, with backoff after
- *   failures.
+ * - Online means navigator.onLine AND the last request reached the server. It polls the
+ *   open vault every 30 s while the document is visible and the other vaults every 5 minutes
+ *   (and on the first run); at once when back online, and on focus/visible unless a run
+ *   started in the last 10 s; with backoff after failures.
  * - Tabs: every run (replay + pulls) holds the Web Lock `notes-sync:<userId>`, so two tabs
  *   never replay the shared outbox at once. Only the leader tab (holder of
  *   `notes-leader:<userId>`, requested while visible) polls on a timer. What a run does
@@ -92,7 +93,7 @@ export type ChannelLike = {
 type TabMessage =
   | { t: 'note'; e: NoteEvent }
   | { t: 'tree'; vaultId: string }
-  | { t: 'synced'; at: number }
+  | { t: 'synced'; at: number; vaults: string[] }
   | { t: 'outbox' };
 
 export type SyncDeps = {
@@ -128,6 +129,11 @@ export class NotAvailableOffline extends Error {
 /** Worth retrying later (connection, server trouble, auth); anything else is final. */
 const transient = (e: unknown) =>
   !(e instanceof ApiError) || e.status >= 500 || e.status === 429 || e.status === 401;
+
+/** Vaults other than the open one are pulled this often. */
+export const OTHER_VAULTS_MS = 300_000;
+/** Focus/visible start a sync only if none started this recently. */
+export const FOCUS_THROTTLE_MS = 10_000;
 
 /** A note written here this recently is never dropped for missing from the tree. */
 export const RECENT_WRITE_MS = 120_000;
@@ -181,6 +187,9 @@ export class SyncEngine {
   private leaderWanted = false;
   private leaderRequested = false;
   private releaseLeader: (() => void) | undefined;
+  /** When each vault was last pulled (by any tab), and when the last run started. */
+  private readonly lastPulled = new Map<string, number>();
+  private lastRunAt = Number.NEGATIVE_INFINITY;
   status: SyncStatus;
 
   constructor(private readonly deps: SyncDeps) {
@@ -204,8 +213,11 @@ export class SyncEngine {
 
   /** The vaults to keep in sync; `active` (the open one) goes first. */
   setVaults(ids: string[], active?: string): void {
+    const switched = active !== this.active;
     this.vaults = [...ids];
     this.active = active;
+    // A newly opened vault may not be due yet: pull it now (joins a running sync).
+    if (switched && active && this.env) void this.sync();
   }
 
   subscribe(fn: Listener<SyncStatus>): () => void {
@@ -233,22 +245,26 @@ export class SyncEngine {
     this.unlisten?.();
     this.env = env;
     const now = () => void this.sync();
+    // Focus and tab switches come in bursts: one sync per FOCUS_THROTTLE_MS is plenty.
+    const soon = () => {
+      if (this.now() - this.lastRunAt >= FOCUS_THROTTLE_MS) now();
+    };
     const offline = () => this.setStatus({ online: false });
     const visibility = () => {
       if (env.doc.visibilityState === 'visible') {
         this.lead();
-        now();
+        soon();
       } else {
         this.resign();
         this.clearTimer();
       }
     };
-    env.win.addEventListener('focus', now);
+    env.win.addEventListener('focus', soon);
     env.win.addEventListener('online', now);
     env.win.addEventListener('offline', offline);
     env.doc.addEventListener('visibilitychange', visibility);
     this.unlisten = () => {
-      env.win.removeEventListener('focus', now);
+      env.win.removeEventListener('focus', soon);
       env.win.removeEventListener('online', now);
       env.win.removeEventListener('offline', offline);
       env.doc.removeEventListener('visibilitychange', visibility);
@@ -315,16 +331,24 @@ export class SyncEngine {
       return; // the `online` event starts the next one
     }
     this.setStatus({ syncing: true });
+    this.lastRunAt = this.now();
+    const pulled: string[] = [];
     try {
       await this.exclusive(async () => {
         await this.replay();
+        // The open vault every run; the others once they are OTHER_VAULTS_MS old.
+        const due = (v: string) =>
+          v === this.active ||
+          this.now() - (this.lastPulled.get(v) ?? Number.NEGATIVE_INFINITY) >= OTHER_VAULTS_MS;
         const order = this.active
           ? [this.active, ...this.vaults.filter((v) => v !== this.active)]
           : this.vaults;
-        for (const v of order) {
+        for (const v of order.filter(due)) {
           if (this.disposed) return;
           try {
             await this.pullVault(v);
+            this.lastPulled.set(v, this.now());
+            pulled.push(v);
           } catch (e) {
             if (transient(e)) throw e; // a vault we lost access to doesn't stop the others
           }
@@ -335,7 +359,7 @@ export class SyncEngine {
       this.reachable = true;
       const at = Date.now();
       this.setStatus({ online: this.navOnline(), lastSyncedAt: at, error: undefined });
-      this.post({ t: 'synced', at });
+      this.post({ t: 'synced', at, vaults: pulled });
       this.schedule(this.intervalMs);
     } catch (e) {
       this.failures++;
@@ -866,6 +890,9 @@ export class SyncEngine {
     } else if (m.t === 'tree') {
       await this.emitTree(m.vaultId, false);
     } else if (m.t === 'synced') {
+      // Another tab just synced: no need to repeat its pulls here.
+      this.lastRunAt = this.now();
+      for (const v of m.vaults) this.lastPulled.set(v, this.now());
       this.reachable = true;
       this.setStatus({ online: this.online, lastSyncedAt: m.at });
     }
