@@ -9,14 +9,21 @@
  * - Text the server hasn't acknowledged is handed to `draft.stash` on every change, and
  *   `draft.clear` runs once the server holds exactly the local text. So leaving a note in a
  *   conflict or offline keeps the text in the draft store instead of dropping it.
+ * - M10: a save can come back `queued` (held in the offline outbox). The text counts as
+ *   handed off, so it isn't sent again, but the draft stays until `acked` reports that the
+ *   server has it.
  */
 import type { Note } from '@notes/core';
 
-export type SaveOutcome = { kind: 'saved'; version: number } | { kind: 'conflict'; current: Note };
+export type SaveOutcome =
+  | { kind: 'saved'; version: number }
+  | { kind: 'conflict'; current: Note }
+  /** M10: kept in the offline outbox; `acked` follows once the server has it. */
+  | { kind: 'queued' };
 /** Performs the PUT. Throws on network or server errors. */
 export type SaveFn = (body: string, version: number) => Promise<SaveOutcome>;
 
-export type AutosaveStatus = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict';
+export type AutosaveStatus = 'saved' | 'queued' | 'dirty' | 'saving' | 'error' | 'conflict';
 export type AutosaveState = {
   status: AutosaveStatus;
   version: number;
@@ -32,6 +39,8 @@ export type AutosaverOptions = {
   onChange?: (state: AutosaveState) => void;
   /** Where unacknowledged text is kept (see drafts.ts). Not called after `dispose`. */
   draft?: DraftSink;
+  /** M10: `body` is already waiting in the offline outbox. */
+  queued?: boolean;
 };
 
 export type DraftSink = {
@@ -41,7 +50,10 @@ export type DraftSink = {
 
 export class Autosaver {
   private body: string;
+  /** The last text handed off: saved on the server, or queued. */
   private savedBody: string;
+  /** M10: the last text handed to the outbox and not yet acknowledged by the server. */
+  private queuedBody: string | undefined;
   private version: number;
   private status: AutosaveStatus = 'saved';
   private error: unknown;
@@ -58,6 +70,15 @@ export class Autosaver {
     this.savedBody = opts.body;
     this.version = opts.version;
     this.delayMs = opts.delayMs ?? 1000;
+    if (opts.queued) {
+      this.queuedBody = opts.body;
+      this.status = 'queued';
+    }
+  }
+
+  /** Anything here the server doesn't hold yet (unsaved, queued or in conflict). */
+  get hasLocalChanges(): boolean {
+    return this.status !== 'saved' || this.queuedBody !== undefined || this.needsSave();
   }
 
   get state(): AutosaveState {
@@ -80,7 +101,7 @@ export class Autosaver {
     this.clearTimer();
     if (this.inFlight) return; // the running save picks this up when it finishes
     if (body === this.savedBody) {
-      this.set(this.status === 'error' ? 'error' : 'saved');
+      this.set(this.status === 'error' ? 'error' : this.settled());
       return;
     }
     this.set('dirty');
@@ -111,6 +132,23 @@ export class Autosaver {
     await this.flush();
   }
 
+  /**
+   * M10: the outbox delivered `body` as `version`. Newer text still queued stays queued
+   * (the outbox rebases it on `version`).
+   */
+  acked(version: number, body: string): void {
+    if (this.disposed) return;
+    this.version = version;
+    if (this.queuedBody === undefined || this.queuedBody === body) {
+      this.queuedBody = undefined;
+      this.savedBody = body;
+    }
+    this.syncDraft();
+    if (this.status === 'queued' || (this.status === 'saved' && this.body === this.savedBody)) {
+      this.set(this.settled());
+    }
+  }
+
   /** Adopt a version produced elsewhere (rename, restore) without saving. */
   setVersion(version: number, body = this.body): void {
     this.version = version;
@@ -130,6 +168,7 @@ export class Autosaver {
     this.body = body;
     this.version = server.version;
     this.savedBody = server.body;
+    this.queuedBody = undefined;
     this.conflict = server;
     this.force = false;
     this.syncDraft();
@@ -157,8 +196,14 @@ export class Autosaver {
   /** Stash the local text while the server lacks it; clear once it has exactly this text. */
   private syncDraft() {
     if (this.disposed || !this.opts.draft) return;
-    if (this.needsSave()) this.opts.draft.stash(this.body, this.version);
-    else this.opts.draft.clear();
+    if (this.needsSave() || this.queuedBody !== undefined) {
+      this.opts.draft.stash(this.body, this.version);
+    } else this.opts.draft.clear();
+  }
+
+  /** The resting status once nothing is left to send. */
+  private settled(): AutosaveStatus {
+    return this.queuedBody === undefined ? 'saved' : 'queued';
   }
 
   private needsSave(): boolean {
@@ -177,7 +222,7 @@ export class Autosaver {
     }
     const body = this.body;
     if (!this.needsSave()) {
-      this.set('saved');
+      this.set(this.settled());
       return Promise.resolve();
     }
     this.set('saving');
@@ -188,10 +233,18 @@ export class Autosaver {
           if (out.kind === 'saved') {
             this.version = out.version;
             this.savedBody = body;
+            this.queuedBody = undefined;
             this.force = false;
             this.error = undefined;
             this.syncDraft();
             this.set(this.body === body ? 'saved' : 'dirty');
+          } else if (out.kind === 'queued') {
+            this.savedBody = body;
+            this.queuedBody = body;
+            this.force = false;
+            this.error = undefined;
+            this.syncDraft();
+            this.set(this.body === body ? 'queued' : 'dirty');
           } else {
             this.conflict = out.current;
             this.set('conflict');
