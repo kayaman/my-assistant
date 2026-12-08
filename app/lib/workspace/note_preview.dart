@@ -183,11 +183,6 @@ class WikilinkChip extends StatelessWidget {
   }
 }
 
-/// Attachments of a vault; re-fetched whenever a preview that needs them is shown again.
-final vaultFilesProvider = FutureProvider.autoDispose.family<List<FileMeta>, String>(
-  (ref, vaultId) => ref.watch(apiProvider).listFiles(vaultId),
-);
-
 FileMeta? _findFile(List<FileMeta> files, String name) {
   final key = name.toLowerCase();
   for (final f in files) {
@@ -210,7 +205,7 @@ class AttachmentEmbed extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final files = ref.watch(vaultFilesProvider(vault.id));
+    final files = ref.watch(filesProvider(vault.id));
     final file = switch (files) {
       AsyncData(:final value) => _findFile(value, name),
       _ => null,

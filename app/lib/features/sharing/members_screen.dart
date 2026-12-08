@@ -73,16 +73,14 @@ class MembersScreen extends ConsumerWidget {
       context: context,
       builder: (_) => _InviteDialog(invite: (email, role) => api.invite(vault.id, email, role)),
     );
-    if (m == null) return;
+    if (m == null || !context.mounted) return;
     ref.invalidate(membersProvider(vault.id));
-    if (context.mounted) {
-      _snack(
-        context,
-        m.status == 'invited'
-            ? 'Invited ${m.email}. They’ll get access the first time they sign in.'
-            : '${m.name ?? m.email} can now open this vault.',
-      );
-    }
+    _snack(
+      context,
+      m.status == 'invited'
+          ? 'Invited ${m.email}. They’ll get access the first time they sign in.'
+          : '${m.name ?? m.email} can now open this vault.',
+    );
   }
 
   Future<void> _changeRole(BuildContext context, WidgetRef ref, Member m, Role role) async {
@@ -92,7 +90,8 @@ class MembersScreen extends ConsumerWidget {
     } catch (e) {
       if (context.mounted) _snack(context, sharingError(e));
     }
-    ref.invalidate(membersProvider(vault.id));
+    // The list only matters while this screen shows it; ref is unusable once it's gone.
+    if (context.mounted) ref.invalidate(membersProvider(vault.id));
   }
 
   Future<void> _remove(BuildContext context, WidgetRef ref, Member m) async {
@@ -105,13 +104,13 @@ class MembersScreen extends ConsumerWidget {
           : '${m.name ?? m.email} will lose access to “${vault.name}”.',
       invited ? 'Cancel invite' : 'Remove',
     );
-    if (!ok) return;
+    if (!ok || !context.mounted) return;
     try {
       await ref.read(apiProvider).removeMember(vault.id, m.memberKey);
     } catch (e) {
       if (context.mounted) _snack(context, sharingError(e));
     }
-    ref.invalidate(membersProvider(vault.id));
+    if (context.mounted) ref.invalidate(membersProvider(vault.id));
   }
 
   Future<void> _leave(BuildContext context, WidgetRef ref, String myId) async {
@@ -121,14 +120,16 @@ class MembersScreen extends ConsumerWidget {
       'You’ll lose access to “${vault.name}”. To come back, the owner has to invite you again.',
       'Leave vault',
     );
-    if (!ok) return;
+    if (!ok || !context.mounted) return;
+    // Who can open which vault changes even if this screen is gone by the time it's done.
+    final container = ProviderScope.containerOf(context, listen: false);
     try {
-      await ref.read(apiProvider).removeMember(vault.id, myId);
+      await container.read(apiProvider).removeMember(vault.id, myId);
     } catch (e) {
       if (context.mounted) _snack(context, sharingError(e));
       return;
     }
-    ref.invalidate(meProvider);
+    container.invalidate(meProvider);
     if (context.mounted) Navigator.of(context).popUntil((r) => r.isFirst);
   }
 

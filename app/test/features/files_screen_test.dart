@@ -1,10 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
 import 'package:notes_app/features/files/files_screen.dart';
+import 'package:notes_app/providers.dart';
+import 'package:notes_app/workspace/note_preview.dart';
 
 import 'helpers.dart';
 
@@ -150,5 +155,113 @@ void main() {
     await tester.pumpAndSettle();
     verify(() => api.deleteFile('v1', 'f2')).called(1);
     verify(() => api.listFiles('v1')).called(2);
+  });
+
+  /// A note preview with FilesScreen pushed above it, both in one ProviderScope.
+  Future<void> pumpPreviewThenFiles(WidgetTester tester, Future<List<int>> Function() read) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        apiProvider.overrideWithValue(api),
+        pickFileProvider.overrideWithValue(() async => PickedFile(name: 'new.png', size: 3, read: read)),
+        openUrlProvider.overrideWithValue((u) async => opened.add(u)),
+      ],
+      retry: (_, _) => null,
+      child: MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            appBar: AppBar(
+              actions: [
+                IconButton(
+                  tooltip: 'Files',
+                  icon: const Icon(Icons.attach_file),
+                  onPressed: () => Navigator.of(context)
+                      .push(MaterialPageRoute<void>(builder: (_) => const FilesScreen(vault: editorVault))),
+                ),
+              ],
+            ),
+            body: NotePreview(vault: editorVault, body: '![[new.png]]', isResolved: (_) => false, onWikilink: (_) {}),
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('an upload refreshes embeds in an open note preview', (tester) async {
+    when(() => api.uploadFile(any(), any(), any(), any())).thenAnswer((_) async {
+      when(() => api.listFiles('v1')).thenAnswer((_) async => [file('f9', 'new.png', type: 'application/pdf')]);
+      return file('f9', 'new.png');
+    });
+    await pumpPreviewThenFiles(tester, () async => [1, 2, 3]);
+    expect(find.byTooltip('No attachment named “new.png”'), findsOneWidget);
+    await tester.tap(find.byTooltip('Files'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Upload'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('No attachment named “new.png”'), findsNothing);
+    expect(find.widgetWithText(ActionChip, 'new.png'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('an upload that finishes after leaving the screen still refreshes, without errors',
+      (tester) async {
+    final bytes = Completer<List<int>>();
+    when(() => api.uploadFile(any(), any(), any(), any())).thenAnswer((_) async {
+      when(() => api.listFiles('v1')).thenAnswer((_) async => [file('f9', 'new.png', type: 'application/pdf')]);
+      return file('f9', 'new.png');
+    });
+    await pumpPreviewThenFiles(tester, () => bytes.future);
+    await tester.tap(find.byTooltip('Files'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Upload'));
+    await tester.pump();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    bytes.complete([1, 2, 3]);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.widgetWithText(ActionChip, 'new.png'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a failed picker after leaving the screen shows nothing and throws nothing', (tester) async {
+    final pick = Completer<PickedFile?>();
+    await pumpScreen(
+      tester,
+      api,
+      const FilesScreen(vault: editorVault),
+      pushed: true,
+      overrides: [pickFileProvider.overrideWithValue(() => pick.future)],
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Upload'));
+    await tester.pump();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    pick.completeError(Exception('no picker'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a delete that finishes after leaving the screen throws nothing', (tester) async {
+    final done = Completer<void>();
+    when(() => api.deleteFile('v1', 'f1')).thenAnswer((_) => done.future);
+    await pumpScreen(tester, api, const FilesScreen(vault: editorVault), pushed: true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Actions for diagram.png'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pump();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    done.complete();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 }

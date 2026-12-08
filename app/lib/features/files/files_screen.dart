@@ -9,11 +9,6 @@ import '../../api/api.dart';
 import '../../api/models.dart';
 import '../../providers.dart';
 
-/// A vault's attachments; invalidate after upload or delete.
-final filesProvider = FutureProvider.autoDispose.family<List<FileMeta>, String>(
-  (ref, vaultId) => ref.watch(apiProvider).listFiles(vaultId),
-);
-
 /// A file chosen for upload. [size] is null when the platform can't tell without reading.
 class PickedFile {
   const PickedFile({required this.name, required this.size, required this.read});
@@ -128,11 +123,13 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
   }
 
   Future<void> _upload() async {
+    // The upload may outlive this screen; note previews still watch the files list.
+    final container = ProviderScope.containerOf(context, listen: false);
     final PickedFile? picked;
     try {
       picked = await ref.read(pickFileProvider)();
     } catch (e) {
-      _snack("Couldn't open the file picker: $e");
+      if (mounted) _snack("Couldn't open the file picker: $e");
       return;
     }
     if (picked == null || !mounted) return;
@@ -146,8 +143,11 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     try {
       final bytes = await picked.read();
       final tooBig = checkFileSize(bytes.length);
-      if (tooBig != null) return _snack(tooBig);
-      await ref.read(apiProvider).uploadFile(_vaultId, name, contentTypeFor(name), bytes);
+      if (tooBig != null) {
+        if (mounted) _snack(tooBig);
+        return;
+      }
+      await container.read(apiProvider).uploadFile(_vaultId, name, contentTypeFor(name), bytes);
       if (mounted) _snack('Uploaded “$name”.');
     } on PathTakenException {
       if (mounted) _snack('A file named “$name” already exists.');
@@ -157,14 +157,15 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
       if (mounted) _snack('Upload failed: $e');
     } finally {
       if (mounted) setState(() => _uploading = null);
-      ref.invalidate(filesProvider(_vaultId));
+      container.invalidate(filesProvider(_vaultId));
     }
   }
 
   Future<void> _open(FileMeta f, {bool download = false}) async {
     try {
+      final openUrl = ref.read(openUrlProvider);
       final url = await ref.read(apiProvider).fileUrl(_vaultId, f.id, download: download);
-      await ref.read(openUrlProvider)(url);
+      await openUrl(url);
     } catch (e) {
       if (mounted) _snack("Couldn't open “${f.name}”: $e");
     }
@@ -189,14 +190,15 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
+    final container = ProviderScope.containerOf(context, listen: false);
     try {
-      await ref.read(apiProvider).deleteFile(_vaultId, f.id);
+      await container.read(apiProvider).deleteFile(_vaultId, f.id);
       if (mounted) _snack('Deleted “${f.name}”.');
     } catch (e) {
       if (mounted) _snack("Couldn't delete “${f.name}”: $e");
     }
-    ref.invalidate(filesProvider(_vaultId));
+    container.invalidate(filesProvider(_vaultId));
   }
 
   void _onAction(FileMeta f, _Action a) {
