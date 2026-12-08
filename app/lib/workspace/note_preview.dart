@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api/models.dart';
 import '../core/links.dart';
+import '../core/notetext.dart';
 import '../core/safe_href.dart';
 import '../providers.dart';
 
@@ -50,6 +51,11 @@ Future<void> openExternal(String href) async {
   await launchUrl(Uri.parse(safe), mode: LaunchMode.externalApplication);
 }
 
+/// Counts the checkboxes one markdown build renders, in document order.
+class _BoxCounter {
+  int count = 0;
+}
+
 class NotePreview extends StatelessWidget {
   const NotePreview({
     super.key,
@@ -57,6 +63,7 @@ class NotePreview extends StatelessWidget {
     required this.body,
     required this.isResolved,
     required this.onWikilink,
+    this.onToggleTask,
   });
 
   final VaultSummary vault;
@@ -66,8 +73,35 @@ class NotePreview extends StatelessWidget {
   final bool Function(String raw) isResolved;
   final void Function(String raw) onWikilink;
 
+  /// A task checkbox was tapped: its 1-based source line and text. Null = boxes are
+  /// read-only (viewers).
+  final void Function(int line, String text)? onToggleTask;
+
+  /// The n-th rendered checkbox is the n-th task of [extractTasks], but only when both
+  /// agree on the count (a task inside a blockquote renders a box that isn't a task line);
+  /// otherwise no box is tappable rather than risk ticking the wrong line.
+  SpanNode _checkbox(m.Element e, _BoxCounter boxes, List<TaskLine> tasks) {
+    final checked = (e.attributes['checked'] ?? '').toLowerCase() == 'true';
+    final i = boxes.count++;
+    final toggle = onToggleTask;
+    return _WidgetNode(Builder(builder: (context) {
+      // Built after the whole document was generated, so the count is final.
+      final task = toggle != null && boxes.count == tasks.length ? tasks[i] : null;
+      final icon = Icon(checked ? Icons.check_box : Icons.check_box_outline_blank, size: 20);
+      if (task == null) return Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: icon);
+      return InkWell(
+        key: const ValueKey('task-box'),
+        customBorder: const CircleBorder(),
+        onTap: () => toggle!(task.line, task.text),
+        child: Padding(padding: const EdgeInsets.all(2), child: icon),
+      );
+    }));
+  }
+
   @override
   Widget build(BuildContext context) {
+    final boxes = _BoxCounter();
+    final tasks = onToggleTask == null ? const <TaskLine>[] : extractTasks(body);
     final dark = Theme.of(context).brightness == Brightness.dark;
     final base = dark ? MarkdownConfig.darkConfig : MarkdownConfig.defaultConfig;
     final config = base.copy(configs: [
@@ -87,6 +121,10 @@ class NotePreview extends StatelessWidget {
             final raw = e.attributes['raw'] ?? '';
             return _WidgetNode(WikilinkChip(raw: raw, resolved: isResolved(raw), onTap: () => onWikilink(raw)));
           },
+        ),
+        SpanNodeGeneratorWithTag(
+          tag: MarkdownTag.input.name,
+          generator: (e, _, _) => _checkbox(e, boxes, tasks),
         ),
         SpanNodeGeneratorWithTag(
           tag: _embedTag,

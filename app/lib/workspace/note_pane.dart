@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../api/api.dart';
 import '../api/models.dart';
 import '../core/links.dart';
+import '../core/notetext.dart';
 import '../core/paths.dart';
 import '../providers.dart';
 import 'autosave.dart';
@@ -35,6 +36,8 @@ class NotePane extends ConsumerStatefulWidget {
     this.onMeta,
     this.onLinksChanged,
     this.onMissing,
+    this.headerActions = const [],
+    this.onStaleTask,
   });
 
   final VaultSummary vault;
@@ -50,6 +53,12 @@ class NotePane extends ConsumerStatefulWidget {
 
   /// The note does not exist (any more).
   final VoidCallback? onMissing;
+
+  /// Shown at the end of the header (published badge, the note's actions menu).
+  final List<Widget> headerActions;
+
+  /// A preview checkbox no longer matched its line (the text moved under it).
+  final VoidCallback? onStaleTask;
 
   @override
   ConsumerState<NotePane> createState() => NotePaneState();
@@ -274,6 +283,29 @@ class NotePaneState extends ConsumerState<NotePane> {
     _saver = null;
   }
 
+  /// The text being edited (saved or not), once loaded.
+  String? get text => _saver?.text ?? _note?.body;
+
+  /// Tick or untick the task on 1-based [line] through the autosaver, so it merges with any
+  /// local edits and is saved straight away. With [wantDone], a task already in that state
+  /// is left alone. False when that line no longer holds the task [taskText].
+  bool toggleTask(int line, String taskText, {bool? wantDone}) {
+    final saver = _saver;
+    if (saver == null || _disposing) return false;
+    final r = toggleTaskLine(saver.text, line, expectedText: taskText);
+    if (r == null) return false;
+    if (wantDone != null && r.done != wantDone) return true;
+    _text.text = r.body;
+    saver.edit(r.body);
+    unawaited(saver.flush());
+    if (mounted) setState(() {});
+    return true;
+  }
+
+  void _onPreviewToggle(int line, String taskText) {
+    if (!toggleTask(line, taskText)) widget.onStaleTask?.call();
+  }
+
   /// Rename or move this note. Returns an error message to show, or null on success.
   Future<String?> moveTo(String newPath) async {
     final saver = _saver;
@@ -367,6 +399,7 @@ class NotePaneState extends ConsumerState<NotePane> {
                 icon: Icon(_preview ? Icons.edit : Icons.visibility),
                 onPressed: () => setState(() => _preview = !_preview),
               ),
+            ...widget.headerActions,
           ]),
         ),
         const Divider(height: 1),
@@ -377,6 +410,7 @@ class NotePaneState extends ConsumerState<NotePane> {
                   body: _saver?.text ?? note.body,
                   isResolved: widget.isResolved,
                   onWikilink: widget.onWikilink,
+                  onToggleTask: readOnly || _saver == null ? null : _onPreviewToggle,
                 )
               : Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -405,13 +439,6 @@ String _linkTargets(String body) {
   final targets = {for (final m in _wikilink.allMatches(body)) parseWikilink(m[1] ?? '').target.toLowerCase()}
     ..remove('');
   return (targets.toList()..sort()).join('\n');
-}
-
-extension on Note {
-  Note withBody(String body) => Note(
-        id: id, path: path, title: title, tags: tags, version: version,
-        updatedAt: updatedAt, updatedBy: updatedBy, body: body,
-      );
 }
 
 /// Saved / Saving… / Unsaved / Conflict / Error-retry.

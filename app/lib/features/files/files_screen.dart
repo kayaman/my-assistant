@@ -176,27 +176,33 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     if (mounted) _snack('Copied ![[${f.name}]]');
   }
 
+  /// Moves the file to the trash (restorable for 30 days); the snack bar offers Undo.
   Future<void> _delete(FileMeta f) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Delete attachment?'),
-        content: Text(
-          '“${f.name}” will be deleted for everyone in this vault. Notes that embed it will show it as missing.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
     final container = ProviderScope.containerOf(context, listen: false);
+    final api = container.read(apiProvider);
     try {
-      await container.read(apiProvider).deleteFile(_vaultId, f.id);
-      if (mounted) _snack('Deleted “${f.name}”.');
+      await api.deleteFile(_vaultId, f.id);
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(
+            content: Text('Moved “${f.name}” to the trash.'),
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () async {
+                try {
+                  final restored = await api.restoreFile(_vaultId, f.id);
+                  if (mounted && restored.name != f.name) _snack('Restored as “${restored.name}”.');
+                } catch (e) {
+                  if (mounted) _snack("Couldn't restore “${f.name}”: $e");
+                }
+                container.invalidate(filesProvider(_vaultId));
+              },
+            ),
+          ));
+      }
     } catch (e) {
-      if (mounted) _snack("Couldn't delete “${f.name}”: $e");
+      if (mounted) _snack("Couldn't move “${f.name}” to the trash: $e");
     }
     container.invalidate(filesProvider(_vaultId));
   }
@@ -294,7 +300,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
             const PopupMenuItem(value: _Action.download, child: Text('Download')),
             const PopupMenuItem(value: _Action.copyEmbed, child: Text('Copy embed')),
           ],
-          if (_canEdit) const PopupMenuItem(value: _Action.delete, child: Text('Delete')),
+          if (_canEdit) const PopupMenuItem(value: _Action.delete, child: Text('Move to trash')),
         ],
       ),
     );

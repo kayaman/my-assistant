@@ -403,9 +403,28 @@ void main() {
     await pumpWorkspace(tester, viewerVault);
     expect(find.byKey(const Key('new-note')), findsNothing);
     expect(find.byKey(const Key('new-folder')), findsNothing);
-    expect(find.byType(PopupMenuButton<Object?>), findsNothing);
-    expect(find.byTooltip('Note actions'), findsNothing);
+    expect(find.byKey(const Key('new-from-template')), findsNothing);
+    expect(find.byKey(const Key('daily-empty')), findsNothing);
+    expect(find.byTooltip('Today’s note'), findsNothing);
     expect(find.byTooltip('Folder actions'), findsNothing);
+    // The note menu offers only what doesn't write to the vault.
+    await tester.tap(find.byKey(const ValueKey('note-menu:n1')));
+    await tester.pumpAndSettle();
+    expect(find.text('Pin'), findsOneWidget);
+    expect(find.text('Share…'), findsOneWidget);
+    for (final w in ['Rename or move', 'Publish to the web', 'Stop publishing', 'Move to trash']) {
+      expect(find.text(w), findsNothing);
+    }
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Vault menu'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tasks'), findsOneWidget);
+    expect(find.text('Trash'), findsOneWidget);
+    expect(find.text('Export vault'), findsOneWidget);
+    expect(find.text('Import zip…'), findsNothing);
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
     await openNote(tester, 'Ideas');
     expect(find.byKey(const Key('note-editor')), findsNothing);
     expect(find.byKey(const Key('toggle-preview')), findsNothing);
@@ -544,19 +563,17 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('delete is version-guarded; a conflict asks before deleting anyway', (tester) async {
+  testWidgets('move to trash is version-guarded; a conflict asks before trashing anyway', (tester) async {
     when(() => api.deleteNote('v1', 'n3', version: 1))
         .thenAnswer((_) async => Conflict(note(meta('n3', 'Todo.md', version: 2), 'newer')));
     when(() => api.deleteNote('v1', 'n3')).thenAnswer((_) async => const Deleted());
     await pumpWorkspace(tester, editorVault);
     await tester.tap(find.byKey(const ValueKey('note-menu:n3')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete note'));
+    await tester.tap(find.text('Move to trash'));
     await tester.pumpAndSettle();
     expect(find.text('This note changed since you opened it'), findsOneWidget);
-    await tester.tap(find.text('Delete anyway'));
+    await tester.tap(find.text('Move to trash anyway'));
     await tester.pumpAndSettle();
     verify(() => api.deleteNote('v1', 'n3')).called(1);
   });

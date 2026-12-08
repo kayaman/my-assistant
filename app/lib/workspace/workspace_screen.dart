@@ -7,23 +7,42 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
 import '../api/models.dart';
+import '../auth/auth.dart' show AppConfig;
 import '../core/links.dart';
+import '../core/notetext.dart';
 import '../core/paths.dart';
 import '../core/tree.dart';
 import '../features/files/files_screen.dart';
 import '../features/links/backlinks_panel.dart';
 import '../features/links/tags_panel.dart';
 import '../features/search/search_screen.dart';
+import '../features/share/share_out.dart';
 import '../features/sharing/members_screen.dart';
+import '../features/tasks/tasks_screen.dart';
+import '../features/transfer/transfer.dart';
+import '../features/trash/trash_screen.dart';
 import '../providers.dart';
+import '../settings/app_settings.dart';
 import 'dialogs.dart';
 import 'history_screen.dart';
+import 'note_actions.dart';
 import 'note_pane.dart';
 import 'note_tree.dart';
 
 /// Width at which the workspace shows tree, editor and backlinks side by side.
 const wideLayoutBreakpoint = 900.0;
 const _sideWidth = 280.0;
+
+/// Recent notes shown above the tree.
+const _recentShown = 5;
+
+enum _VaultAction { files, members, tasks, trash, export, import }
+
+/// The page a published note is read at: `https://<domain>/p/<token>` (the API's domain).
+String publicNoteUrl(AppConfig config, String token) {
+  final base = config.apiBase.endsWith('/') ? config.apiBase.substring(0, config.apiBase.length - 1) : config.apiBase;
+  return '$base/p/$token';
+}
 
 /// Three-pane (wide) / drawer (narrow) workspace for one vault: tree, editor, side panel.
 class WorkspaceScreen extends ConsumerStatefulWidget {
@@ -56,6 +75,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   NotesApi get _api => ref.read(apiProvider);
   NotePaneState? get _pane => _paneKey.currentState;
   List<NoteMeta> get _notes => ref.read(treeProvider(_vault.id)).value?.notes ?? const [];
+  VaultSettings get _settings => ref.read(vaultSettingsOverrideProvider(_vault.id)) ?? _vault.settings;
+  List<String> get _pins => ref.read(pinsOverrideProvider(_vault.id)) ?? _vault.pins;
+  NoteMeta? _metaOf(String id) => _notes.where((n) => n.id == id).firstOrNull;
+  NoteMeta? _metaAt(String path) => _notes.where((n) => pathKey(n.path) == pathKey(path)).firstOrNull;
 
   /// Re-fetch what the sidebar shows: the tree and the tag counts.
   void _refreshTree() {
@@ -103,6 +126,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       _openId = noteId;
       _paneKey = GlobalKey();
     });
+    ref.read(settingsProvider.notifier).recordRecent(_vault.id, noteId);
   }
 
   void _closeNote() => setState(() {
@@ -160,11 +184,12 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   /* ── tree actions (editor+) ── */
 
-  Future<void> _newNote(String folder) async {
+  /// With [template], its body goes through applyTemplate (title = the new note's name).
+  Future<void> _newNote(String folder, {Note? template}) async {
     String? createdId;
     await showPromptDialog(
       context,
-      title: 'New note',
+      title: template == null ? 'New note' : 'New note from “${template.title}”',
       label: 'Name',
       initial: 'Untitled',
       hint: folder.isEmpty ? null : 'In $folder',
@@ -179,8 +204,9 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         } on InvalidPathException {
           return 'That isn’t a valid name.';
         }
+        final body = template == null ? null : applyTemplate(template.body, now: DateTime.now(), title: name);
         try {
-          final note = await _api.createNote(_vault.id, path);
+          final note = await _api.createNote(_vault.id, path, body: body);
           _refreshTree();
           createdId = note.id;
           return null;
@@ -192,6 +218,109 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     // Opened once the prompt is gone, so a leave confirmation can't stack under it.
     final id = createdId;
     if (id != null && mounted) await _open(id);
+  }
+
+  /// The notes in the vault's templates folder (and its subfolders), by path.
+  List<NoteMeta> _templates() {
+    final folder = _settings.templatesFolder;
+    final prefix = folder.isEmpty ? '' : '${pathKey(folder)}/';
+    return _notes.where((n) => pathKey(n.path).startsWith(prefix)).toList()
+      ..sort((a, b) => pathKey(a.path).compareTo(pathKey(b.path)));
+  }
+
+  /// Pick a note from the templates folder, then name the new note (vault root).
+  Future<void> _newFromTemplate() async {
+    _closeDrawers();
+    final folder = _settings.templatesFolder;
+    final templates = _templates();
+    if (templates.isEmpty) {
+      return showMessageDialog(
+        context,
+        title: 'No templates yet',
+        message: folder.isEmpty
+            ? 'Create a note to use it as a template.'
+            : 'Notes in the “$folder” folder are offered as templates. '
+                'Create one there, or pick another folder in Settings.',
+      );
+    }
+    final picked = await showDialog<NoteMeta>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('New from template'),
+        children: [
+          for (final t in templates)
+            SimpleDialogOption(
+              key: ValueKey('template:${t.id}'),
+              onPressed: () => Navigator.of(context).pop(t),
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.note_alt_outlined),
+                title: Text(t.title),
+                subtitle: folder.isEmpty ? null : Text(t.path.substring(folder.length + 1)),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final Note tpl;
+    try {
+      tpl = await _api.getNote(_vault.id, picked.id);
+    } catch (e) {
+      return _toast('Couldn’t read the template: $e');
+    }
+    if (mounted) await _newNote('', template: tpl);
+  }
+
+  /// Open today's daily note (settings: folder and name format), creating it from the
+  /// daily template when it doesn't exist yet.
+  Future<void> _openDaily() async {
+    _closeDrawers();
+    final now = DateTime.now();
+    final settings = _settings;
+    String path;
+    try {
+      path = normalizePath(dailyNotePath(settings, now));
+    } on InvalidPathException {
+      return _toast('The daily note format doesn’t make a valid name. Fix it in Settings.');
+    }
+    var existing = _metaAt(path);
+    if (existing == null) {
+      // The tree may be stale (created on another device).
+      try {
+        final tree = await ref.refresh(treeProvider(_vault.id).future);
+        existing = tree.notes.where((n) => pathKey(n.path) == pathKey(path)).firstOrNull;
+      } catch (_) {
+        // offline: try to create; a taken path is handled below
+      }
+    }
+    if (existing != null) return _open(existing.id);
+    if (!mounted) return;
+    String? body;
+    final tplPath = settings.dailyTemplate;
+    if (tplPath != null) {
+      final tpl = _metaAt(tplPath);
+      if (tpl == null) {
+        _toast('The daily template “$tplPath” doesn’t exist, so today’s note starts empty.');
+      } else {
+        try {
+          body = applyTemplate((await _api.getNote(_vault.id, tpl.id)).body, now: now, title: titleFromPath(path));
+        } catch (e) {
+          _toast('Couldn’t read the daily template: $e');
+        }
+      }
+    }
+    try {
+      final note = await _api.createNote(_vault.id, path, body: body);
+      _refreshTree();
+      await _open(note.id);
+    } on PathTakenException {
+      final tree = await ref.refresh(treeProvider(_vault.id).future);
+      final again = tree.notes.where((n) => pathKey(n.path) == pathKey(path)).firstOrNull;
+      if (again != null) await _open(again.id);
+    } catch (e) {
+      _toast('Couldn’t create today’s note: $e');
+    }
   }
 
   Future<void> _newFolder(String parent) async {
@@ -262,15 +391,9 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     }
   }
 
-  Future<void> _delete(NoteMeta meta) async {
-    final ok = await showConfirmDialog(
-      context,
-      title: 'Delete note?',
-      message: '“${meta.title}” will be deleted for everyone in this vault. Links to it will show as missing.',
-      confirmLabel: 'Delete note',
-      danger: true,
-    );
-    if (!ok || !mounted) return;
+  /// Move a note to the trash (restorable for 30 days), with an Undo on the snack bar.
+  Future<void> _trash(NoteMeta meta) async {
+    _closeDrawers();
     final isOpen = meta.id == _openId;
     var version = meta.version;
     final pane = _pane;
@@ -286,24 +409,195 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         final anyway = await showConfirmDialog(
           context,
           title: 'This note changed since you opened it',
-          message: 'A newer version (v${r.current.version}) exists. Delete “${meta.title}” anyway? '
-              'The newer text will be deleted too, for everyone in this vault.',
-          confirmLabel: 'Delete anyway',
+          message: 'A newer version (v${r.current.version}) exists. Move “${meta.title}” to the trash anyway? '
+              'It goes with the newer text, for everyone in this vault.',
+          confirmLabel: 'Move to trash anyway',
           danger: true,
         );
         if (!anyway) return;
-        // Only an explicit "Delete anyway" sends no If-Match.
+        // Only an explicit "anyway" sends no If-Match.
         await _api.deleteNote(_vault.id, meta.id);
       }
       if (meta.id == _openId) {
         _pane?.discard();
         _closeNote();
       }
+      ref.read(settingsProvider.notifier).forgetRecent(_vault.id, meta.id);
       _refreshTree();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          content: Text('Moved “${meta.title}” to the trash.'),
+          action: SnackBarAction(label: 'Undo', onPressed: () => _undoTrash(_api, meta)),
+        ));
     } on NotFoundException {
       _refreshTree();
     } catch (e) {
-      _toast('Couldn’t delete the note: $e');
+      _toast('Couldn’t move the note to the trash: $e');
+    }
+  }
+
+  /// [api] is captured when the snack bar is shown: it may be tapped after this
+  /// workspace is gone.
+  Future<void> _undoTrash(NotesApi api, NoteMeta meta) async {
+    try {
+      final restored = await api.restoreNote(_vault.id, meta.id);
+      _refreshTree();
+      if (restored.path != meta.path) _toast('Restored as “${restored.path}”.');
+    } catch (e) {
+      _toast('Couldn’t restore “${meta.title}”: ${e is ApiException ? e.code : e}');
+    }
+  }
+
+  /* ── note menu ── */
+
+  void _onNoteAction(NoteMeta meta, NoteAction action) {
+    switch (action) {
+      case NoteAction.pin:
+        _setPinned(meta, true);
+      case NoteAction.unpin:
+        _setPinned(meta, false);
+      case NoteAction.share:
+        _share(meta);
+      case NoteAction.copyLink:
+        _copyLink(meta);
+      case NoteAction.rename:
+        _rename(meta);
+      case NoteAction.publish:
+        _publish(meta);
+      case NoteAction.unpublish:
+        _unpublish(meta);
+      case NoteAction.trash:
+        _trash(meta);
+    }
+  }
+
+  /// Only the latest pin change's answer is adopted.
+  int _pinSeq = 0;
+
+  /// Optimistic: the list changes at once and reverts if the server refuses.
+  Future<void> _setPinned(NoteMeta meta, bool pin) async {
+    final before = _pins;
+    final next = [
+      ...before.where((id) => id != meta.id),
+      if (pin) meta.id,
+    ];
+    if (pin && next.length > maxPins) return _toast('You can pin up to $maxPins notes.');
+    final pins = ref.read(pinsOverrideProvider(_vault.id).notifier);
+    final seq = ++_pinSeq;
+    pins.set(next);
+    try {
+      final saved = await _api.setPins(_vault.id, next);
+      if (seq == _pinSeq) pins.set(saved);
+    } catch (e) {
+      if (seq != _pinSeq) return;
+      pins.set(before);
+      _toast('Couldn’t ${pin ? 'pin' : 'unpin'} “${meta.title}”: ${e is ApiException ? e.code : e}');
+    }
+  }
+
+  Future<void> _publish(NoteMeta meta) async {
+    try {
+      final r = await _api.publish(_vault.id, meta.id);
+      _refreshTree();
+      await ref.read(copyTextProvider)(r.url);
+      _toast('Published. Anyone with the link can read it; link copied.');
+    } catch (e) {
+      _toast('Couldn’t publish “${meta.title}”: ${e is ApiException ? e.code : e}');
+    }
+  }
+
+  Future<void> _unpublish(NoteMeta meta) async {
+    try {
+      await _api.unpublish(_vault.id, meta.id);
+      _refreshTree();
+      _toast('“${meta.title}” is no longer published. The old link stops working.');
+    } catch (e) {
+      _toast('Couldn’t stop publishing: ${e is ApiException ? e.code : e}');
+    }
+  }
+
+  Future<void> _copyLink(NoteMeta meta) async {
+    final token = meta.publicToken;
+    if (token == null) return;
+    await ref.read(copyTextProvider)(publicNoteUrl(ref.read(configProvider), token));
+    _toast('Link copied.');
+  }
+
+  /// The public link when published, else the note's Markdown.
+  Future<void> _share(NoteMeta meta) async {
+    final share = ref.read(shareTextProvider);
+    final token = meta.publicToken;
+    try {
+      if (token != null) {
+        await share(publicNoteUrl(ref.read(configProvider), token), subject: meta.title);
+        return;
+      }
+      final pane = _pane;
+      final text = meta.id == _openId && pane != null ? pane.text : null;
+      await share(text ?? (await _api.getNote(_vault.id, meta.id)).body, subject: meta.title);
+    } catch (e) {
+      _toast('Couldn’t share “${meta.title}”: ${e is ApiException ? e.code : e}');
+    }
+  }
+
+  Widget _noteMenu(NoteMeta meta, List<String> pins) => NoteActionsMenu(
+        note: meta,
+        canEdit: _canEdit,
+        pinned: pins.contains(meta.id),
+        onSelected: (a) => _onNoteAction(meta, a),
+      );
+
+  /* ── tasks ── */
+
+  /// The open note's tasks go through its pane (autosave); others are edited directly.
+  Future<ToggleOutcome> _toggleTask(VaultTask t) async {
+    final pane = _pane;
+    if (t.noteId == _openId && pane != null) {
+      return pane.toggleTask(t.line, t.text, wantDone: !t.done) ? ToggleOutcome.toggled : ToggleOutcome.stale;
+    }
+    return toggleTaskInNote(_api, _vault.id, t);
+  }
+
+  /// Narrow screens also get Files and Members here instead of app bar icons.
+  Widget _vaultMenu(bool wide) {
+    PopupMenuItem<_VaultAction> item(_VaultAction v, IconData icon, String label) => PopupMenuItem(
+          value: v,
+          child: ListTile(contentPadding: EdgeInsets.zero, leading: Icon(icon), title: Text(label)),
+        );
+    return PopupMenuButton<_VaultAction>(
+      tooltip: 'Vault menu',
+      icon: const Icon(Icons.more_vert),
+      onSelected: _onVaultAction,
+      itemBuilder: (_) => [
+        if (!wide) ...[
+          item(_VaultAction.files, Icons.attach_file, 'Files'),
+          item(_VaultAction.members, Icons.group_outlined, 'Members'),
+        ],
+        item(_VaultAction.tasks, Icons.checklist, 'Tasks'),
+        item(_VaultAction.trash, Icons.delete_outline, 'Trash'),
+        const PopupMenuDivider(),
+        item(_VaultAction.export, Icons.download_outlined, 'Export vault'),
+        if (_canEdit) item(_VaultAction.import, Icons.upload_outlined, 'Import zip…'),
+      ],
+    );
+  }
+
+  void _onVaultAction(_VaultAction a) {
+    switch (a) {
+      case _VaultAction.files:
+        _push((_) => FilesScreen(vault: _vault));
+      case _VaultAction.members:
+        _push((_) => MembersScreen(vault: _vault));
+      case _VaultAction.tasks:
+        _push((_) => TasksScreen(vault: _vault, onOpen: _open, onToggle: _toggleTask));
+      case _VaultAction.trash:
+        _push((_) => TrashScreen(vault: _vault));
+      case _VaultAction.export:
+        exportVault(context, _vault);
+      case _VaultAction.import:
+        importVault(context, ref, _vault);
     }
   }
 
@@ -366,21 +660,50 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   Widget _sidebar() {
     final treeAsync = ref.watch(treeProvider(_vault.id));
+    final pins = ref.pins(_vault);
+    final recentIds = ref.watch(settingsProvider.select((s) => s.recentIn(_vault.id)));
     final theme = Theme.of(context);
     final tag = _tag;
     final Widget tree = switch (treeAsync) {
-      AsyncData(:final value) => NoteTreeView(
-          nodes: buildTree(value.folders, value.notes, tag: tag),
-          selectedId: _openId,
-          canEdit: _canEdit,
-          expandAll: tag != null,
-          onOpen: (n) => _open(n.id),
-          onNewNote: _newNote,
-          onNewFolder: _newFolder,
-          onRename: _rename,
-          onDelete: _delete,
-          onDeleteFolder: _deleteFolder,
-        ),
+      AsyncData(:final value) => () {
+          final byId = {for (final n in value.notes) n.id: n};
+          final pinned = [for (final id in pins) ?byId[id]];
+          final recent = [
+            for (final id in recentIds)
+              if (!pins.contains(id)) ?byId[id],
+          ].take(_recentShown).toList();
+          return NoteTreeView(
+            nodes: buildTree(value.folders, value.notes, tag: tag),
+            selectedId: _openId,
+            canEdit: _canEdit,
+            expandAll: tag != null,
+            onOpen: (n) => _open(n.id),
+            onNewNote: _newNote,
+            onNewFolder: _newFolder,
+            onDeleteFolder: _deleteFolder,
+            noteMenu: (n) => _noteMenu(n, pins),
+            header: tag != null
+                ? const []
+                : [
+                    NoteShortcutSection(
+                      title: 'Pinned',
+                      icon: Icons.push_pin_outlined,
+                      notes: pinned,
+                      selectedId: _openId,
+                      onOpen: (n) => _open(n.id),
+                      keyPrefix: 'pinned',
+                    ),
+                    NoteShortcutSection(
+                      title: 'Recent',
+                      icon: Icons.schedule,
+                      notes: recent,
+                      selectedId: _openId,
+                      onOpen: (n) => _open(n.id),
+                      keyPrefix: 'recent',
+                    ),
+                  ],
+          );
+        }(),
       AsyncError(:final error) => Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Text('Couldn’t load the notes: $error', textAlign: TextAlign.center),
@@ -407,6 +730,12 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                 tooltip: 'New note',
                 icon: const Icon(Icons.note_add_outlined),
                 onPressed: () => _newNote(''),
+              ),
+              IconButton(
+                key: const Key('new-from-template'),
+                tooltip: 'New from template',
+                icon: const Icon(Icons.note_alt_outlined),
+                onPressed: _newFromTemplate,
               ),
               IconButton(
                 key: const Key('new-folder'),
@@ -447,12 +776,25 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     final id = _openId;
     if (id == null) {
       return Center(
-        child: Text(
-          _canEdit ? 'Pick a note, or create one.' : 'Pick a note to read.',
-          style: Theme.of(context).textTheme.bodyLarge,
-        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(
+            _canEdit ? 'Pick a note, or create one.' : 'Pick a note to read.',
+            style: Theme.of(context).textTheme.bodyLarge,
+          ),
+          if (_canEdit) ...[
+            const SizedBox(height: 16),
+            OutlinedButton.icon(
+              key: const Key('daily-empty'),
+              onPressed: _openDaily,
+              icon: const Icon(Icons.today),
+              label: const Text('Open today’s note'),
+            ),
+          ],
+        ]),
       );
     }
+    final meta = _metaOf(id);
+    final pins = ref.pins(_vault);
     return NotePane(
       key: _paneKey,
       vault: _vault,
@@ -462,6 +804,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       onMeta: _onMeta,
       onLinksChanged: _onLinksChanged,
       onMissing: _onMissing,
+      onStaleTask: () => _toast('That task moved while you were editing. Try again.'),
+      headerActions: [
+        if (meta?.publicToken != null) const Padding(padding: EdgeInsets.all(8), child: PublishedBadge()),
+        if (meta != null) KeyedSubtree(key: const Key('open-note-menu'), child: _noteMenu(meta, pins)),
+      ],
     );
   }
 
@@ -485,16 +832,19 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       title: Text(_vault.name),
       actions: [
         IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: _openSearch),
-        IconButton(
-          tooltip: 'Files',
-          icon: const Icon(Icons.attach_file),
-          onPressed: () => _push((_) => FilesScreen(vault: _vault)),
-        ),
-        IconButton(
-          tooltip: 'Members',
-          icon: const Icon(Icons.group_outlined),
-          onPressed: () => _push((_) => MembersScreen(vault: _vault)),
-        ),
+        if (_canEdit) IconButton(tooltip: 'Today’s note', icon: const Icon(Icons.today), onPressed: _openDaily),
+        if (wide) ...[
+          IconButton(
+            tooltip: 'Files',
+            icon: const Icon(Icons.attach_file),
+            onPressed: () => _push((_) => FilesScreen(vault: _vault)),
+          ),
+          IconButton(
+            tooltip: 'Members',
+            icon: const Icon(Icons.group_outlined),
+            onPressed: () => _push((_) => MembersScreen(vault: _vault)),
+          ),
+        ],
         IconButton(
           tooltip: 'History',
           icon: const Icon(Icons.history),
@@ -506,6 +856,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             icon: const Icon(Icons.link),
             onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
           ),
+        _vaultMenu(wide),
         ...widget.trailingActions,
       ],
     );

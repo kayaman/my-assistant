@@ -69,7 +69,7 @@ void main() {
     await tester.tap(find.byTooltip('Actions for diagram.png'));
     await tester.pumpAndSettle();
     expect(find.text('Download'), findsOneWidget);
-    expect(find.text('Delete'), findsNothing);
+    expect(find.text('Move to trash'), findsNothing);
   });
 
   testWidgets('editor sees upload and delete', (tester) async {
@@ -77,7 +77,7 @@ void main() {
     expect(find.text('Upload'), findsOneWidget);
     await tester.tap(find.byTooltip('Actions for diagram.png'));
     await tester.pumpAndSettle();
-    expect(find.text('Delete'), findsOneWidget);
+    expect(find.text('Move to trash'), findsOneWidget);
   });
 
   testWidgets('rejects a file over 100 MB without calling the API', (tester) async {
@@ -143,18 +143,22 @@ void main() {
     expect(clip, '![[diagram.png]]');
   });
 
-  testWidgets('delete asks to confirm, then deletes and refreshes', (tester) async {
+  testWidgets('move to trash refreshes; Undo restores it', (tester) async {
     when(() => api.deleteFile('v1', 'f2')).thenAnswer((_) async {});
+    when(() => api.restoreFile('v1', 'f2'))
+        .thenAnswer((_) async => file('f2', 'big.pdf', size: 5 * 1024 * 1024, type: 'application/pdf'));
     await pump(tester, editorVault);
     await tester.tap(find.byTooltip('Actions for big.pdf'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete'));
-    await tester.pumpAndSettle();
-    expect(find.text('Delete attachment?'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.tap(find.text('Move to trash'));
     await tester.pumpAndSettle();
     verify(() => api.deleteFile('v1', 'f2')).called(1);
     verify(() => api.listFiles('v1')).called(2);
+    expect(find.text('Moved “big.pdf” to the trash.'), findsOneWidget);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    verify(() => api.restoreFile('v1', 'f2')).called(1);
+    verify(() => api.listFiles('v1')).called(1);
   });
 
   /// A note preview with FilesScreen pushed above it, both in one ProviderScope.
@@ -254,10 +258,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Actions for diagram.png'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete'));
+    await tester.tap(find.text('Move to trash'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
-    await tester.pump();
     await tester.pageBack();
     await tester.pumpAndSettle();
     done.complete();

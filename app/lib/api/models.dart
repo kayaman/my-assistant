@@ -12,16 +12,74 @@ enum Role {
   bool atLeast(Role need) => index >= need.index;
 }
 
+/// M9 vault-wide settings (daily notes, templates). Defaults apply to unset fields.
+class VaultSettings {
+  const VaultSettings({
+    required this.dailyFolder,
+    required this.dailyFormat,
+    this.dailyTemplate,
+    required this.templatesFolder,
+  });
+
+  /// DEFAULT_VAULT_SETTINGS.
+  static const defaults = VaultSettings(dailyFolder: 'Journal', dailyFormat: 'YYYY-MM-DD', templatesFolder: 'Templates');
+
+  /// Folder for daily notes; '' = vault root.
+  final String dailyFolder;
+
+  /// formatDate pattern for the daily note's file name (may contain '/').
+  final String dailyFormat;
+
+  /// Note path used as the daily note template, if any.
+  final String? dailyTemplate;
+
+  /// Folder whose notes are offered as templates.
+  final String templatesFolder;
+
+  factory VaultSettings.fromJson(Map<String, dynamic>? j) {
+    if (j == null) return defaults;
+    final tpl = j['dailyTemplate'] as String?;
+    return VaultSettings(
+      dailyFolder: j['dailyFolder'] as String? ?? defaults.dailyFolder,
+      dailyFormat: j['dailyFormat'] as String? ?? defaults.dailyFormat,
+      dailyTemplate: tpl == null || tpl.isEmpty ? null : tpl,
+      templatesFolder: j['templatesFolder'] as String? ?? defaults.templatesFolder,
+    );
+  }
+}
+
 class VaultSummary {
-  const VaultSummary({required this.id, required this.name, required this.role});
+  const VaultSummary({
+    required this.id,
+    required this.name,
+    required this.role,
+    this.settings = VaultSettings.defaults,
+    this.pins = const [],
+  });
   final String id;
   final String name;
   final Role role;
+
+  /// M9: vault-wide settings.
+  final VaultSettings settings;
+
+  /// M9: the caller's pinned note ids in this vault, in pin order.
+  final List<String> pins;
 
   factory VaultSummary.fromJson(Map<String, dynamic> j) => VaultSummary(
         id: j['id'] as String,
         name: j['name'] as String,
         role: Role.parse(j['role'] as String),
+        settings: VaultSettings.fromJson(j['settings'] as Map<String, dynamic>?),
+        pins: [for (final p in (j['pins'] as List? ?? const [])) p as String],
+      );
+
+  VaultSummary copyWith({String? name, VaultSettings? settings, List<String>? pins}) => VaultSummary(
+        id: id,
+        name: name ?? this.name,
+        role: role,
+        settings: settings ?? this.settings,
+        pins: pins ?? this.pins,
       );
 }
 
@@ -52,6 +110,7 @@ class NoteMeta {
     required this.version,
     required this.updatedAt,
     required this.updatedBy,
+    this.publicToken,
   });
   final String id;
 
@@ -67,6 +126,9 @@ class NoteMeta {
   final String updatedAt;
   final String updatedBy;
 
+  /// M9: set while the note is published at `/p/<publicToken>`.
+  final String? publicToken;
+
   factory NoteMeta.fromJson(Map<String, dynamic> j) => NoteMeta(
         id: j['id'] as String,
         path: j['path'] as String,
@@ -75,6 +137,7 @@ class NoteMeta {
         version: (j['version'] as num).toInt(),
         updatedAt: j['updatedAt'] as String? ?? '',
         updatedBy: j['updatedBy'] as String? ?? '',
+        publicToken: j['publicToken'] as String?,
       );
 }
 
@@ -87,6 +150,7 @@ class Note extends NoteMeta {
     required super.version,
     required super.updatedAt,
     required super.updatedBy,
+    super.publicToken,
     required this.body,
   });
   final String body;
@@ -101,13 +165,16 @@ class Note extends NoteMeta {
       version: m.version,
       updatedAt: m.updatedAt,
       updatedBy: m.updatedBy,
+      publicToken: m.publicToken,
       body: j['body'] as String? ?? '',
     );
   }
 
-  Note withVersion(int v) => Note(
-        id: id, path: path, title: title, tags: tags, version: v,
-        updatedAt: updatedAt, updatedBy: updatedBy, body: body,
+  Note withVersion(int v) => withBody(body, version: v);
+
+  Note withBody(String body, {int? version}) => Note(
+        id: id, path: path, title: title, tags: tags, version: version ?? this.version,
+        updatedAt: updatedAt, updatedBy: updatedBy, publicToken: publicToken, body: body,
       );
 }
 
@@ -186,6 +253,11 @@ class UploadTarget {
   const UploadTarget({required this.url, required this.fields});
   final String url;
   final Map<String, String> fields;
+
+  factory UploadTarget.fromJson(Map<String, dynamic> u) => UploadTarget(
+        url: u['url'] as String,
+        fields: (u['fields'] as Map).map((k, v) => MapEntry(k as String, v as String)),
+      );
 }
 
 class CreateFileRes {
@@ -193,16 +265,10 @@ class CreateFileRes {
   final FileMeta file;
   final UploadTarget upload;
 
-  factory CreateFileRes.fromJson(Map<String, dynamic> j) {
-    final u = j['upload'] as Map<String, dynamic>;
-    return CreateFileRes(
-      file: FileMeta.fromJson(j['file'] as Map<String, dynamic>),
-      upload: UploadTarget(
-        url: u['url'] as String,
-        fields: (u['fields'] as Map).map((k, v) => MapEntry(k as String, v as String)),
-      ),
-    );
-  }
+  factory CreateFileRes.fromJson(Map<String, dynamic> j) => CreateFileRes(
+        file: FileMeta.fromJson(j['file'] as Map<String, dynamic>),
+        upload: UploadTarget.fromJson(j['upload'] as Map<String, dynamic>),
+      );
 }
 
 /* ── M6 search ── */
@@ -256,5 +322,156 @@ class Member {
         name: j['name'] as String?,
         role: Role.parse(j['role'] as String),
         status: j['status'] as String,
+      );
+}
+
+/* ── M9 power features ── */
+
+/// Who trashed an item, when, and when it is purged for good (30 days later).
+class TrashInfo {
+  const TrashInfo({required this.deletedAt, required this.deletedBy, required this.expiresAt});
+  final String deletedAt;
+  final String deletedBy;
+  final String expiresAt;
+
+  factory TrashInfo.fromJson(Map<String, dynamic> j) => TrashInfo(
+        deletedAt: j['deletedAt'] as String? ?? '',
+        deletedBy: j['deletedBy'] as String? ?? '',
+        expiresAt: j['expiresAt'] as String? ?? '',
+      );
+}
+
+class TrashedNote {
+  const TrashedNote(this.note, this.trash);
+  final NoteMeta note;
+  final TrashInfo trash;
+
+  factory TrashedNote.fromJson(Map<String, dynamic> j) => TrashedNote(NoteMeta.fromJson(j), TrashInfo.fromJson(j));
+}
+
+class TrashedFile {
+  const TrashedFile(this.file, this.trash);
+  final FileMeta file;
+  final TrashInfo trash;
+
+  factory TrashedFile.fromJson(Map<String, dynamic> j) => TrashedFile(FileMeta.fromJson(j), TrashInfo.fromJson(j));
+}
+
+class Trash {
+  const Trash({required this.notes, required this.files});
+  final List<TrashedNote> notes;
+  final List<TrashedFile> files;
+
+  bool get isEmpty => notes.isEmpty && files.isEmpty;
+
+  factory Trash.fromJson(Map<String, dynamic> j) => Trash(
+        notes: [for (final n in j['notes'] as List? ?? const []) TrashedNote.fromJson(n as Map<String, dynamic>)],
+        files: [for (final f in j['files'] as List? ?? const []) TrashedFile.fromJson(f as Map<String, dynamic>)],
+      );
+}
+
+enum TaskStatus { open, done, all }
+
+class VaultTask {
+  const VaultTask({
+    required this.noteId,
+    required this.path,
+    required this.title,
+    required this.line,
+    required this.text,
+    required this.done,
+  });
+  final String noteId;
+  final String path;
+  final String title;
+
+  /// 1-based line in the note body.
+  final int line;
+  final String text;
+  final bool done;
+
+  factory VaultTask.fromJson(Map<String, dynamic> j) => VaultTask(
+        noteId: j['noteId'] as String,
+        path: j['path'] as String,
+        title: j['title'] as String? ?? '',
+        line: (j['line'] as num).toInt(),
+        text: j['text'] as String? ?? '',
+        done: j['done'] as bool? ?? false,
+      );
+
+  VaultTask withDone(bool done) =>
+      VaultTask(noteId: noteId, path: path, title: title, line: line, text: text, done: done);
+}
+
+const maxPins = 50;
+
+class PublishRes {
+  const PublishRes({required this.token, required this.url});
+  final String token;
+
+  /// `https://<domain>/p/<token>`
+  final String url;
+
+  factory PublishRes.fromJson(Map<String, dynamic> j) =>
+      PublishRes(token: j['token'] as String, url: j['url'] as String);
+}
+
+const maxImportBytes = 500 * 1024 * 1024;
+
+enum JobStatus {
+  queued,
+  running,
+  done,
+  failed;
+
+  static JobStatus parse(String s) => JobStatus.values.firstWhere((v) => v.name == s, orElse: () => JobStatus.queued);
+  bool get finished => this == done || this == failed;
+}
+
+class JobStats {
+  const JobStats({required this.notes, required this.files, required this.skipped, required this.renamed});
+  final int notes;
+  final int files;
+  final int skipped;
+  final int renamed;
+
+  factory JobStats.fromJson(Map<String, dynamic> j) => JobStats(
+        notes: (j['notes'] as num? ?? 0).toInt(),
+        files: (j['files'] as num? ?? 0).toInt(),
+        skipped: (j['skipped'] as num? ?? 0).toInt(),
+        renamed: (j['renamed'] as num? ?? 0).toInt(),
+      );
+}
+
+class Job {
+  const Job({
+    required this.id,
+    required this.kind,
+    required this.status,
+    required this.createdAt,
+    this.url,
+    this.error,
+    this.stats,
+  });
+  final String id;
+
+  /// 'export' | 'import'
+  final String kind;
+  final JobStatus status;
+  final String createdAt;
+
+  /// Export: presigned download URL once done (expires with the zip).
+  final String? url;
+  final String? error;
+  final JobStats? stats;
+
+  factory Job.fromJson(Map<String, dynamic> j) => Job(
+        id: j['id'] as String,
+        kind: j['kind'] as String? ?? '',
+        status: JobStatus.parse(j['status'] as String? ?? 'queued'),
+        createdAt: j['createdAt'] as String? ?? '',
+        url: j['url'] as String?,
+        error: j['error'] as String?,
+        stats: j['stats'] == null ? null : JobStats.fromJson(j['stats'] as Map<String, dynamic>),
       );
 }

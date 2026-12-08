@@ -24,3 +24,28 @@ final treeProvider =
 final filesProvider = FutureProvider.autoDispose.family<List<FileMeta>, String>(
   (ref, vaultId) => ref.watch(apiProvider).listFiles(vaultId),
 );
+
+/// A value changed locally since /me was loaded; null = use the VaultSummary's.
+class LocalOverride<T> extends Notifier<T?> {
+  LocalOverride(this.vaultId);
+  final String vaultId;
+
+  @override
+  T? build() => null;
+
+  void set(T value) => state = value;
+}
+
+/// Vault settings saved from this device (owner) since /me. Screens hold a VaultSummary
+/// captured when the vault was opened, so they read this first. Reset on sign-in.
+final vaultSettingsOverrideProvider =
+    NotifierProvider.family<LocalOverride<VaultSettings>, VaultSettings?, String>(LocalOverride.new);
+
+/// The caller's pins as last set from this device since /me. Reset on sign-in.
+final pinsOverrideProvider =
+    NotifierProvider.family<LocalOverride<List<String>>, List<String>?, String>(LocalOverride.new);
+
+extension VaultLive on WidgetRef {
+  VaultSettings vaultSettings(VaultSummary v) => watch(vaultSettingsOverrideProvider(v.id)) ?? v.settings;
+  List<String> pins(VaultSummary v) => watch(pinsOverrideProvider(v.id)) ?? v.pins;
+}

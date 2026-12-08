@@ -3,8 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../api/models.dart';
 import '../core/tree.dart';
-
-enum _NoteAction { rename, delete }
+import 'note_actions.dart';
 
 enum _FolderAction { newNote, newFolder, delete }
 
@@ -17,9 +16,9 @@ class NoteTreeView extends StatelessWidget {
     required this.onOpen,
     required this.onNewNote,
     required this.onNewFolder,
-    required this.onRename,
-    required this.onDelete,
     required this.onDeleteFolder,
+    required this.noteMenu,
+    this.header = const [],
     this.expandAll = false,
   });
 
@@ -29,22 +28,29 @@ class NoteTreeView extends StatelessWidget {
   final void Function(NoteMeta note) onOpen;
   final void Function(String folder) onNewNote;
   final void Function(String parent) onNewFolder;
-  final void Function(NoteMeta note) onRename;
-  final void Function(NoteMeta note) onDelete;
   final void Function(String folder) onDeleteFolder;
+
+  /// The actions menu for a note row (every role gets one: pins are per user).
+  final Widget Function(NoteMeta note) noteMenu;
+
+  /// Scrolls with the tree, above it (pinned and recent notes).
+  final List<Widget> header;
 
   /// Open every folder (used while a tag filter is on).
   final bool expandAll;
 
   @override
   Widget build(BuildContext context) {
-    if (nodes.isEmpty) {
-      return const Padding(padding: EdgeInsets.all(16), child: Text('No notes yet.'));
-    }
     // Always scrollable so pull-to-refresh works on a short tree.
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
-      children: [for (final n in nodes) _node(context, n, 0)],
+      children: [
+        ...header,
+        if (nodes.isEmpty)
+          const Padding(padding: EdgeInsets.all(16), child: Text('No notes yet.'))
+        else
+          for (final n in nodes) _node(context, n, 0),
+      ],
     );
   }
 
@@ -84,23 +90,60 @@ class NoteTreeView extends StatelessWidget {
           contentPadding: indent,
           selected: note.id == selectedId,
           leading: const Icon(Icons.description_outlined, size: 20),
-          title: Text(node.name, overflow: TextOverflow.ellipsis),
+          title: Row(children: [
+            Flexible(child: Text(node.name, overflow: TextOverflow.ellipsis)),
+            if (note.publicToken != null) ...[const SizedBox(width: 4), const PublishedBadge(size: 14)],
+          ]),
           onTap: () => onOpen(note),
-          trailing: canEdit
-              ? PopupMenuButton<_NoteAction>(
-                  key: ValueKey('note-menu:${note.id}'),
-                  tooltip: 'Note actions',
-                  onSelected: (a) => switch (a) {
-                    _NoteAction.rename => onRename(note),
-                    _NoteAction.delete => onDelete(note),
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: _NoteAction.rename, child: Text('Rename or move')),
-                    PopupMenuItem(value: _NoteAction.delete, child: Text('Delete')),
-                  ],
-                )
-              : null,
+          trailing: KeyedSubtree(key: ValueKey('note-menu:${note.id}'), child: noteMenu(note)),
         );
     }
+  }
+}
+
+/// A short list of notes (Pinned, Recent) above the tree.
+class NoteShortcutSection extends StatelessWidget {
+  const NoteShortcutSection({
+    super.key,
+    required this.title,
+    required this.icon,
+    required this.notes,
+    required this.selectedId,
+    required this.onOpen,
+    required this.keyPrefix,
+  });
+
+  final String title;
+  final IconData icon;
+  final List<NoteMeta> notes;
+  final String? selectedId;
+  final void Function(NoteMeta note) onOpen;
+  final String keyPrefix;
+
+  @override
+  Widget build(BuildContext context) {
+    if (notes.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+          child: Text(title, style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.outline)),
+        ),
+        for (final n in notes)
+          ListTile(
+            key: ValueKey('$keyPrefix:${n.id}'),
+            dense: true,
+            visualDensity: VisualDensity.compact,
+            contentPadding: const EdgeInsets.only(left: 8, right: 8),
+            selected: n.id == selectedId,
+            leading: Icon(icon, size: 18),
+            title: Text(n.title, overflow: TextOverflow.ellipsis),
+            onTap: () => onOpen(n),
+          ),
+        const Divider(height: 8),
+      ],
+    );
   }
 }

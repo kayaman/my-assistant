@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
 import '../api/models.dart';
+import '../features/share_in/incoming_share.dart';
+import '../features/share_in/save_to_notes_screen.dart';
 import '../providers.dart';
 import 'vault_page.dart';
 import 'vault_picker.dart';
@@ -19,12 +21,39 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   /// Set once the user leaves the auto-opened single vault for the picker.
   bool _showPicker = false;
 
+  /// A share from another app is waiting and the vaults are known: open "Save to Notes".
+  /// Runs after the frame; a share that arrived before sign-in waits until now.
+  void _maybeOpenShare() {
+    if (ref.read(pendingShareProvider) == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final me = ref.read(meProvider).value;
+      if (me == null) return;
+      final share = ref.read(pendingShareProvider.notifier).take();
+      if (share == null) return;
+      Navigator.of(context).push(MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => SaveToNotesScreen(share: share, vaults: me.vaults),
+      ));
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _maybeOpenShare();
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.listen(meProvider, (prev, next) {
       if (next.error is UnauthorizedException && prev?.error is! UnauthorizedException) {
         ref.read(authProvider).signOut();
       }
+      if (next.hasValue) _maybeOpenShare();
+    });
+    ref.listen(pendingShareProvider, (_, next) {
+      if (next != null) _maybeOpenShare();
     });
     final me = ref.watch(meProvider);
     return me.when(

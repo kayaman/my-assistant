@@ -48,7 +48,12 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     // Reload /me on entering SignedIn, so a new user never sees the previous user's
     // vaults. (Invalidating on sign-out instead would refetch while HomeScreen is still
     // mounted, and a 401 there would sign out again in a loop.)
-    if (s is SignedIn && _state is! SignedIn) ref.invalidate(meProvider);
+    if (s is SignedIn && _state is! SignedIn) {
+      ref.invalidate(meProvider);
+      // Local vault overrides (settings, pins) belong to the previous session.
+      ref.invalidate(vaultSettingsOverrideProvider);
+      ref.invalidate(pinsOverrideProvider);
+    }
     setState(() => _state = s);
   }
 

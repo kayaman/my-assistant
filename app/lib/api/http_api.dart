@@ -22,6 +22,7 @@ class HttpNotesApi implements NotesApi {
     this.auth, {
     this.requestTimeout = const Duration(seconds: 30),
     this.uploadTimeout = const Duration(minutes: 10),
+    this.importTimeout = const Duration(minutes: 60),
   }) : _base = config.apiBase.endsWith('/') ? config.apiBase.substring(0, config.apiBase.length - 1) : config.apiBase;
 
   final AppConfig config;
@@ -33,6 +34,9 @@ class HttpNotesApi implements NotesApi {
 
   /// Limit for the S3 upload POST (bodies up to [maxFileBytes]).
   final Duration uploadTimeout;
+
+  /// Limit for the import zip's S3 POST (up to [maxImportBytes]).
+  final Duration importTimeout;
   final String _base;
 
   /* ── transport ── */
@@ -305,6 +309,95 @@ class HttpNotesApi implements NotesApi {
   @override
   Future<void> removeMember(String vaultId, String memberKey) async {
     await _send('DELETE', '${_vault(vaultId)}/members/${_enc(memberKey)}');
+  }
+
+  /* ── M9 ── */
+
+  @override
+  Future<VaultSummary> updateVaultSettings(String vaultId, VaultSettings s) async =>
+      VaultSummary.fromJson(await _write('PATCH', _vault(vaultId), {
+        'settings': {
+          'dailyFolder': s.dailyFolder,
+          'dailyFormat': s.dailyFormat,
+          // '' clears it (a Partial update cannot express "unset" by omission).
+          'dailyTemplate': s.dailyTemplate ?? '',
+          'templatesFolder': s.templatesFolder,
+        },
+      }));
+
+  String _trash(String vaultId) => '${_vault(vaultId)}/trash';
+
+  @override
+  Future<Trash> trash(String vaultId) async => Trash.fromJson(await _get(_trash(vaultId)));
+
+  @override
+  Future<NoteMeta> restoreNote(String vaultId, String noteId) async =>
+      NoteMeta.fromJson(_json(await _send('POST', '${_trash(vaultId)}/notes/${_enc(noteId)}/restore')));
+
+  @override
+  Future<FileMeta> restoreFile(String vaultId, String fileId) async =>
+      FileMeta.fromJson(_json(await _send('POST', '${_trash(vaultId)}/files/${_enc(fileId)}/restore')));
+
+  @override
+  Future<void> purgeNote(String vaultId, String noteId) async {
+    await _send('DELETE', '${_trash(vaultId)}/notes/${_enc(noteId)}');
+  }
+
+  @override
+  Future<void> purgeFile(String vaultId, String fileId) async {
+    await _send('DELETE', '${_trash(vaultId)}/files/${_enc(fileId)}');
+  }
+
+  @override
+  Future<void> emptyTrash(String vaultId) async {
+    await _send('DELETE', _trash(vaultId));
+  }
+
+  @override
+  Future<List<VaultTask>> tasks(String vaultId, {TaskStatus status = TaskStatus.open}) async => [
+        for (final t in (await _get('${_vault(vaultId)}/tasks?status=${status.name}'))['tasks'] as List)
+          VaultTask.fromJson(t as Map<String, dynamic>),
+      ];
+
+  @override
+  Future<List<String>> setPins(String vaultId, List<String> noteIds) async => [
+        for (final id in (await _write('PUT', '${_vault(vaultId)}/pins', {'noteIds': noteIds}))['noteIds'] as List)
+          id as String,
+      ];
+
+  @override
+  Future<PublishRes> publish(String vaultId, String noteId) async =>
+      PublishRes.fromJson(_json(await _send('POST', '${_note(vaultId, noteId)}/publish')));
+
+  @override
+  Future<void> unpublish(String vaultId, String noteId) async {
+    await _send('DELETE', '${_note(vaultId, noteId)}/publish');
+  }
+
+  /// JobRes `{job}`; GET jobs/{id} answers the bare Job.
+  static Job _job(Map<String, dynamic> j) => Job.fromJson((j['job'] as Map<String, dynamic>?) ?? j);
+
+  @override
+  Future<Job> startExport(String vaultId) async => _job(_json(await _send('POST', '${_vault(vaultId)}/export')));
+
+  @override
+  Future<Job> job(String vaultId, String jobId) async => _job(await _get('${_vault(vaultId)}/jobs/${_enc(jobId)}'));
+
+  @override
+  Future<Job> startImport(String vaultId, int size, Stream<List<int>> Function() read) async {
+    if (size < 1) throw ApiException(400, 'invalid_archive');
+    if (size > maxImportBytes) throw ApiException(413, 'import_too_large');
+    final res = await _write('POST', '${_vault(vaultId)}/import', {'size': size});
+    final job = Job.fromJson(res['job'] as Map<String, dynamic>);
+    final upload = UploadTarget.fromJson(res['upload'] as Map<String, dynamic>);
+    // Same presigned-POST rules as uploadFile; streamed, since a zip may be 500 MB.
+    final form = http.MultipartRequest('POST', Uri.parse(upload.url))
+      ..fields.addAll(upload.fields)
+      ..files.add(http.MultipartFile('file', read(), size,
+          filename: 'import.zip', contentType: MediaType('application', 'zip')));
+    final s3 = await _fetch(form, importTimeout);
+    if (!_ok(s3)) throw ApiException(s3.statusCode, 'upload_failed');
+    return _job(_json(await _send('POST', '${_vault(vaultId)}/import/${_enc(job.id)}/start')));
   }
 }
 

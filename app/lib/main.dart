@@ -15,13 +15,18 @@ import 'auth/auth.dart';
 import 'auth/desktop_auth.dart';
 import 'auth/mobile_auth.dart';
 import 'auth/token_store.dart';
+import 'features/share_in/incoming_share.dart';
 import 'providers.dart';
+import 'settings/app_settings.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   const config = AppConfig.fromEnvironment;
   final client = http.Client();
   final store = FileTokenStore(getApplicationSupportDirectory);
+  final settingsStore = FileSettingsStore(getApplicationSupportDirectory);
+  // Read before the first frame so the theme never flashes from the defaults.
+  final settings = await settingsStore.read();
   final AuthService auth = Platform.isAndroid || Platform.isIOS
       ? MobileAuthService(config: config, client: client, store: store)
       : DesktopAuthService(
@@ -31,16 +36,24 @@ void main() {
           launch: (u) => launchUrl(u, mode: LaunchMode.externalApplication),
         );
   final api = HttpNotesApi(config, client, auth);
+  // Share into Notes is Android only (intent filters in AndroidManifest.xml).
+  final ShareInbox? inbox = Platform.isAndroid ? ReceiveSharingIntentInbox() : null;
 
-  runApp(ProviderScope(
+  final container = ProviderContainer(
     overrides: [
       configProvider.overrideWithValue(config),
       authProvider.overrideWithValue(auth),
       apiProvider.overrideWithValue(api),
+      settingsStoreProvider.overrideWithValue(settingsStore),
+      initialSettingsProvider.overrideWithValue(settings),
+      shareInboxProvider.overrideWithValue(inbox),
     ],
     retry: _retry,
-    child: const NotesApp(),
-  ));
+  );
+  // Cold start and while running; the HomeScreen picks the share up once signed in.
+  if (inbox != null) listenForShares(container, inbox);
+
+  runApp(UncontrolledProviderScope(container: container, child: const NotesApp()));
 }
 
 /// Providers retry transient failures (network, 5xx) a few times; client errors are final.
