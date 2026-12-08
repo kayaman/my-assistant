@@ -1,5 +1,5 @@
-// Auth contract. Cognito Hosted UI (Google only), authorization code + PKCE in the
-// system browser (Google blocks embedded webviews). Registered callbacks (infra):
+// Auth contract. Cognito Hosted UI (Google, and Sign in with Apple when the build enables
+// it), authorization code + PKCE in the system browser (Google blocks embedded webviews). Registered callbacks (infra):
 //   mobile  : notes://callback        logout notes://signout
 //   desktop : http://127.0.0.1:8765/callback  (loopback listener on that fixed port)
 // Tokens persist in a 0600 JSON file in the app support dir (lib/auth/token_store.dart:
@@ -7,7 +7,7 @@
 
 /// Build-time config, from --dart-define (see app/run.sh).
 class AppConfig {
-  const AppConfig({required this.apiBase, required this.authDomain, required this.clientId});
+  const AppConfig({required this.apiBase, required this.authDomain, required this.clientId, this.appleEnabled = false});
 
   /// e.g. https://notes.magj.dev  (API lives under /api)
   final String apiBase;
@@ -16,12 +16,29 @@ class AppConfig {
   final String authDomain;
   final String clientId;
 
+  /// Offer "Sign in with Apple" (--dart-define=APPLE_ENABLED=true). Off by default: it only
+  /// works once the user pool has the SignInWithApple identity provider configured.
+  final bool appleEnabled;
+
   static const fromEnvironment = AppConfig(
     apiBase: String.fromEnvironment('API_BASE', defaultValue: 'https://notes.magj.dev'),
     authDomain: String.fromEnvironment('AUTH_DOMAIN', defaultValue: 'auth.notes.magj.dev'),
     // Public client id (no secret), not sensitive. Default: prod.
     clientId: String.fromEnvironment('CLIENT_ID', defaultValue: '5mfpaf9h9stuhvnviuga3vstv2'),
+    appleEnabled: bool.fromEnvironment('APPLE_ENABLED'),
   );
+}
+
+/// Federated identity provider in the Cognito user pool, passed as `identity_provider` to
+/// /oauth2/authorize so the Hosted UI skips its chooser.
+enum IdentityProvider {
+  google('Google'),
+  apple('SignInWithApple');
+
+  const IdentityProvider(this.cognitoName);
+
+  /// The provider name Cognito knows.
+  final String cognitoName;
 }
 
 sealed class AuthState {
@@ -29,7 +46,11 @@ sealed class AuthState {
 }
 
 class SignedOut extends AuthState {
-  const SignedOut();
+  const SignedOut({this.accountDeleted = false});
+
+  /// Signed out because the account was deleted (in-app or elsewhere); the sign-in screen
+  /// says so. Cleared by the next sign-in.
+  final bool accountDeleted;
 }
 
 class SignedIn extends AuthState {
@@ -46,9 +67,14 @@ abstract interface class AuthService {
   /// Restore a persisted session at startup (refreshing if needed).
   Future<void> restore();
 
-  /// Opens the system browser; completes when signed in. Throws on cancel/failure.
-  Future<void> signIn();
-  Future<void> signOut();
+  /// Opens the system browser on [provider]'s sign-in; completes when signed in. Throws on
+  /// cancel/failure.
+  Future<void> signIn({IdentityProvider provider = IdentityProvider.google});
+
+  /// Local sign-out: clears the tokens and emits [SignedOut]. With [accountDeleted] the
+  /// state carries [SignedOut.accountDeleted] (also when already signed out without it), so
+  /// the sign-in screen can explain why.
+  Future<void> signOut({bool accountDeleted = false});
 
   /// A valid access token, refreshed when within 60 s of expiry; null when signed out
   /// (including when the refresh token was just rejected). Throws, keeping the session,

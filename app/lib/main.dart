@@ -33,7 +33,11 @@ void main() {
   final api = HttpNotesApi(config, client, auth);
 
   runApp(ProviderScope(
-    overrides: [authProvider.overrideWithValue(auth), apiProvider.overrideWithValue(api)],
+    overrides: [
+      configProvider.overrideWithValue(config),
+      authProvider.overrideWithValue(auth),
+      apiProvider.overrideWithValue(api),
+    ],
     retry: _retry,
     child: const NotesApp(),
   ));

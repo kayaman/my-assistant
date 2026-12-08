@@ -2,6 +2,7 @@
 # Run the Flutter app against an environment.
 #   ./run.sh dev                 # dev stack
 #   ./run.sh prod -d linux       # extra args go to `flutter run`
+#   APPLE_ENABLED=true ./run.sh dev   # also offer Sign in with Apple (needs the IdP in Cognito)
 # The values are public identifiers (Cognito public client, no secret).
 set -euo pipefail
 
@@ -29,4 +30,5 @@ exec flutter run \
   --dart-define=API_BASE="$API_BASE" \
   --dart-define=AUTH_DOMAIN="$AUTH_DOMAIN" \
   --dart-define=CLIENT_ID="$CLIENT_ID" \
+  --dart-define=APPLE_ENABLED="${APPLE_ENABLED:-false}" \
   "$@"

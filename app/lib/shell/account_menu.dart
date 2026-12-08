@@ -3,10 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../auth/auth.dart';
 import '../providers.dart';
+import 'delete_account_screen.dart';
 
-enum _Action { allVaults, signOut }
+enum _Action { allVaults, signOut, deleteAccount }
 
-/// App bar menu: who is signed in, back to the vault list, sign out.
+/// App bar menu: who is signed in, back to the vault list, sign out, delete the account.
 class AccountMenu extends ConsumerWidget {
   const AccountMenu({super.key, this.onAllVaults});
 
@@ -23,6 +24,7 @@ class AccountMenu extends ConsumerWidget {
       onSelected: (a) => switch (a) {
         _Action.allVaults => onAllVaults?.call(),
         _Action.signOut => auth.signOut(),
+        _Action.deleteAccount => openDeleteAccount(context),
       },
       itemBuilder: (_) => [
         if (who is SignedIn)
@@ -42,6 +44,15 @@ class AccountMenu extends ConsumerWidget {
         const PopupMenuItem(
           value: _Action.signOut,
           child: ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.logout), title: Text('Sign out')),
+        ),
+        const PopupMenuDivider(),
+        const PopupMenuItem(
+          value: _Action.deleteAccount,
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.person_remove_outlined),
+            title: Text('Delete account…'),
+          ),
         ),
       ],
     );

@@ -6,6 +6,9 @@ import 'api/api.dart';
 import 'api/models.dart';
 import 'auth/auth.dart';
 
+/// Build-time config; main.dart overrides it with AppConfig.fromEnvironment explicitly.
+final configProvider = Provider<AppConfig>((ref) => AppConfig.fromEnvironment);
+
 final authProvider = Provider<AuthService>((ref) => throw UnimplementedError('override authProvider'));
 final apiProvider = Provider<NotesApi>((ref) => throw UnimplementedError('override apiProvider'));
 
