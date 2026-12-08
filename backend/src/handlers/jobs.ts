@@ -18,7 +18,9 @@ const job = (c: Ctx) => c.params.jobId ?? '';
 export const jobRoutes: Record<string, Route> = {
   'POST /api/vaults/{vaultId}/export': async (c) => {
     await requireRole(vault(c), c.sub, 'viewer');
-    const res: JobRes = await startExport(vault(c), c.sub);
+    // The body (ExportReq) is optional: none is the vault export.
+    const body = c.event.body ? readJson(c.event) : {};
+    const res: JobRes = await startExport(vault(c), c.sub, body.folder);
     return json(202, res);
   },
 

@@ -19,6 +19,8 @@ type Props = {
   buttonClassName?: string;
   items: MenuItem[];
   align?: 'start' | 'end';
+  /** Render open (tests render the list statically). */
+  defaultOpen?: boolean;
 };
 
 /** Disclosure-style menu: arrow keys move, Escape closes and returns focus to the button. */
@@ -28,8 +30,9 @@ export function Menu({
   buttonClassName = 'icon-btn',
   items,
   align = 'start',
+  defaultOpen = false,
 }: Props) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const root = useRef<HTMLDivElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const id = useId();

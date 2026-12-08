@@ -114,6 +114,61 @@ describe('POST /export', () => {
   });
 });
 
+describe('POST /export with a folder', () => {
+  const exp = (body: unknown, sub = 'vw') =>
+    call('POST /api/vaults/{vaultId}/export', { sub, body });
+
+  it('viewer+: the job carries the normalized folder, stored and returned', async () => {
+    const res = await exp({ folder: ' Projects//Deep/ ' });
+    expect(res.status).toBe(202);
+    expect(res.json.job).toMatchObject({
+      kind: 'export',
+      status: 'queued',
+      folder: 'Projects/Deep',
+    });
+    expect(jobs()[0]).toMatchObject({ folder: 'Projects/Deep', createdBy: 'vw' });
+    expect(invokes()).toEqual([
+      { fn: 'notes-export', type: 'Event', payload: { vaultId: 'v1', jobId: res.json.job.id } },
+    ]);
+  });
+
+  it('an empty body or no folder is the vault export (no folder on the job)', async () => {
+    const res = await exp({});
+    expect(res.status).toBe(202);
+    expect(Object.keys(res.json.job).sort()).toEqual(['createdAt', 'id', 'kind', 'status']);
+    expect(jobs()[0]?.folder).toBeUndefined();
+  });
+
+  it('an invalid folder: 400 invalid_path; not a string: 400 invalid_body; nothing written', async () => {
+    for (const folder of ['../x', 'a/.hidden', '   ', '/', 'a:b']) {
+      expect(await exp({ folder }), folder).toMatchObject({
+        status: 400,
+        json: { error: 'invalid_path' },
+      });
+    }
+    for (const folder of [5, null, ['a'], { a: 1 }]) {
+      expect(await exp({ folder })).toMatchObject({ status: 400, json: { error: 'invalid_body' } });
+    }
+    expect(jobs()).toEqual([]);
+    expect(invokes()).toEqual([]);
+  });
+
+  it('non-member: 403 (same role rule as the vault export)', async () => {
+    const res = await exp({ folder: 'Projects' }, 'stranger');
+    expect(res.status).toBe(403);
+    expect(jobs()).toEqual([]);
+  });
+
+  it('shares the vault export lock: 409 job_running while any export runs', async () => {
+    const first = await exp({});
+    const second = await exp({ folder: 'Projects' });
+    expect(second).toMatchObject({
+      status: 409,
+      json: { error: 'job_running', jobId: first.json.job.id },
+    });
+  });
+});
+
 describe('one queued/running job per vault and kind', () => {
   const lock = (kind: string, v = 'v1') => table.get(`VAULT#${v}`, `JOBLOCK#${kind}`);
   const exp = (sub = 'u1') => call('POST /api/vaults/{vaultId}/export', { sub });
@@ -306,6 +361,15 @@ describe('GET /jobs/{jobId}', () => {
     expect(url.pathname).toContain('/exports/v1/j1.zip');
     expect(url.searchParams.get('X-Amz-Expires')).toBe('300');
     expect(url.searchParams.get('response-content-disposition')).toMatch(/^attachment;/);
+  });
+
+  it('a done folder export is named after the folder and reports it', async () => {
+    putJob({ status: 'done', folder: 'Projects/Café notes', finishedAt: new Date().toISOString() });
+    const res = await get('j1');
+    expect(res.json.job.folder).toBe('Projects/Café notes');
+    const cd = new URL(res.json.job.url).searchParams.get('response-content-disposition');
+    expect(cd).toContain(`filename*=UTF-8''Caf%C3%A9%20notes.zip`);
+    expect(cd).toContain('filename="Caf_ notes.zip"');
   });
 
   it('an export finished over a day ago (zip expired) has no url', async () => {

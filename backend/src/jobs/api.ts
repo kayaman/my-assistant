@@ -7,7 +7,13 @@ import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { type ImportStartRes, type Job, type JobRes, MAX_IMPORT_BYTES } from '@notes/core';
+import {
+  type ImportStartRes,
+  type Job,
+  type JobRes,
+  MAX_IMPORT_BYTES,
+  normalizePath,
+} from '@notes/core';
 import { BUCKET, s3 } from '../db/s3';
 import { HttpError } from '../http';
 import type { JobEvent } from './run';
@@ -66,8 +72,19 @@ async function dispatch(v: string, job: JobItem): Promise<void> {
   }
 }
 
-export async function startExport(v: string, sub: string): Promise<JobRes> {
-  const job = await createJob(v, 'export', sub);
+/** ExportReq.folder: absent -> vault export; else a normalized vault path. */
+export function validExportFolder(input: unknown): string | undefined {
+  if (input === undefined) return undefined;
+  if (typeof input !== 'string') throw new HttpError(400, 'invalid_body');
+  try {
+    return normalizePath(input);
+  } catch {
+    throw new HttpError(400, 'invalid_path');
+  }
+}
+
+export async function startExport(v: string, sub: string, folder?: unknown): Promise<JobRes> {
+  const job = await createJob(v, 'export', sub, { folder: validExportFolder(folder) });
   await dispatch(v, job);
   return { job: toJob(job) };
 }
@@ -130,6 +147,21 @@ export async function startImport(v: string, jobId: string): Promise<JobRes> {
   return { job: toJob(job) };
 }
 
+/** RFC 5987 value: encodeURIComponent plus the characters it leaves alone but 5987 forbids. */
+const rfc5987 = (s: string) =>
+  encodeURIComponent(s).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+/**
+ * Content-Disposition of an export download: 'notes-export-<day>.zip' for the vault, or
+ * '<folder's last segment>.zip' (UTF-8 in filename*, an ASCII fallback in filename).
+ */
+function exportDisposition(item: JobItem): string {
+  if (!item.folder) return `attachment; filename="notes-export-${item.createdAt.slice(0, 10)}.zip"`;
+  const name = `${item.folder.slice(item.folder.lastIndexOf('/') + 1)}.zip`;
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987(name)}`;
+}
+
 export async function jobStatus(v: string, jobId: string): Promise<JobRes> {
   let item = await requireJob(v, jobId);
   // Its worker crashed or was killed: report (and record) the timeout it never could.
@@ -141,13 +173,12 @@ export async function jobStatus(v: string, jobId: string): Promise<JobRes> {
     item.status === 'done' &&
     !(Date.now() - finished > EXPORT_KEEP_MS)
   ) {
-    const name = `notes-export-${item.createdAt.slice(0, 10)}.zip`;
     job.url = await getSignedUrl(
       s3,
       new GetObjectCommand({
         Bucket: BUCKET,
         Key: exportObjectKey(v, jobId),
-        ResponseContentDisposition: `attachment; filename="${name}"`,
+        ResponseContentDisposition: exportDisposition(item),
         ResponseContentType: ZIP,
       }),
       { expiresIn: EXPORT_URL_TTL },

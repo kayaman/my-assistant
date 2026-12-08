@@ -14,6 +14,7 @@ import type {
   CreateVaultReq,
   DeleteAccountReq,
   DeleteAccountRes,
+  ExportReq,
   FileMeta,
   FilesRes,
   FileUrlRes,
@@ -317,7 +318,11 @@ export function createApi(fetcher: Fetcher, publicFetcher: Fetcher = anonymousFe
     publicFileUrl: (token: string, name: string) => `/api/public/${enc(token)}/files/${enc(name)}`,
 
     // M9 export / import jobs.
-    startExport: (vaultId: string) => post<JobRes>(`${vault(vaultId)}/export`),
+    /** The vault, or with `folder` only that folder (ExportReq). */
+    startExport: (vaultId: string, folder?: string) =>
+      folder === undefined
+        ? post<JobRes>(`${vault(vaultId)}/export`)
+        : write<JobRes>('POST', `${vault(vaultId)}/export`, { folder } satisfies ExportReq),
     /** A presigned POST for the zip; then startImport. */
     createImport: (vaultId: string, size: number) =>
       write<ImportStartRes>('POST', `${vault(vaultId)}/import`, { size } satisfies ImportReq),

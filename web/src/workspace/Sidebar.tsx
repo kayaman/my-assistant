@@ -40,9 +40,22 @@ type Props = {
   /** Vault menu: export (anyone), import (editors). */
   onExport?: () => void;
   onImport?: () => void;
+  /** Folder menu: "Download folder (.zip)" (anyone in the vault; online only). */
+  onDownloadFolder?: (path: string) => void;
   /** Extra sections at the bottom of the scroll area (e.g. Attachments). */
   children?: ReactNode;
 };
+
+/** The tree's per-folder menu. */
+export function folderMenuItems(
+  path: string,
+  offline: boolean,
+  onDownload: (path: string) => void,
+): MenuItem[] {
+  return [
+    onlineOnly({ label: 'Download folder (.zip)', onSelect: () => onDownload(path) }, offline),
+  ];
+}
 
 const EXPANDED_KEY = 'notes.expanded';
 
@@ -260,6 +273,7 @@ export function Sidebar(props: Props) {
                 onOpenNote={props.onOpenNote}
                 onNewNote={props.onNewNote}
                 onDeleteFolder={props.onDeleteFolder}
+                onDownloadFolder={props.onDownloadFolder}
               />
             ))}
           </ul>
@@ -366,6 +380,7 @@ function TreeItem({
   onOpenNote,
   onNewNote,
   onDeleteFolder,
+  onDownloadFolder,
 }: {
   node: TreeNode;
   depth: number;
@@ -377,6 +392,7 @@ function TreeItem({
   onOpenNote: (id: string) => void;
   onNewNote: (folder: string) => void;
   onDeleteFolder: (path: string) => void;
+  onDownloadFolder?: (path: string) => void;
 }) {
   const indent = { '--depth': depth } as React.CSSProperties;
   if (node.kind === 'note') {
@@ -414,18 +430,20 @@ function TreeItem({
             {node.name}
           </span>
         </button>
-        {canEdit && (
+        {(canEdit || onDownloadFolder) && (
           <span className="row-actions">
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label={`New note in ${node.name}`}
-              title="New note here"
-              onClick={() => onNewNote(node.path)}
-            >
-              <Icon name="plus" size={14} />
-            </button>
-            {node.children.length === 0 && (
+            {canEdit && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={`New note in ${node.name}`}
+                title="New note here"
+                onClick={() => onNewNote(node.path)}
+              >
+                <Icon name="plus" size={14} />
+              </button>
+            )}
+            {canEdit && node.children.length === 0 && (
               <button
                 type="button"
                 className="icon-btn"
@@ -436,6 +454,14 @@ function TreeItem({
               >
                 <Icon name="trash" size={14} />
               </button>
+            )}
+            {onDownloadFolder && (
+              <Menu
+                label={`Actions for folder ${node.name}`}
+                button={<Icon name="more" size={14} />}
+                items={folderMenuItems(node.path, offline, onDownloadFolder)}
+                align="end"
+              />
             )}
           </span>
         )}
@@ -455,6 +481,7 @@ function TreeItem({
               onOpenNote={onOpenNote}
               onNewNote={onNewNote}
               onDeleteFolder={onDeleteFolder}
+              onDownloadFolder={onDownloadFolder}
             />
           ))}
         </ul>

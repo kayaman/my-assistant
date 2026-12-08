@@ -2,8 +2,9 @@
  * Export/import job items (M9, packages/core/src/api.ts "Export / import").
  *
  *   Item     PK        SK              -
- *   Job      VAULT#v   JOB#id          { id, kind, status, createdAt, createdBy, url?, error?,
- *                                      stats?, startedAt?, finishedAt?, expiresAt (TTL, epoch s) }
+ *   Job      VAULT#v   JOB#id          { id, kind, status, createdAt, createdBy, folder?, url?,
+ *                                      error?, stats?, startedAt?, finishedAt?,
+ *                                      expiresAt (TTL, epoch s) }
  *   JobLock  VAULT#v   JOBLOCK#kind    { jobId, expiresAt (TTL, epoch s) }
  *
  * Jobs live in the vault's partition, so a vault purge removes them with everything else, and
@@ -57,6 +58,7 @@ export function toJob(i: Record<string, unknown>): Job {
     status: i.status as JobStatus,
     createdAt: i.createdAt as string,
   };
+  if (typeof i.folder === 'string') job.folder = i.folder;
   if (typeof i.error === 'string') job.error = i.error;
   if (i.stats && typeof i.stats === 'object') job.stats = i.stats as JobStats;
   return job;
@@ -143,7 +145,12 @@ async function lockHolder(v: string, kind: JobKind): Promise<string | undefined>
  * holder's `jobId`) while another job of that kind is queued or running; 403 when the vault
  * is gone or being deleted (no new work there).
  */
-export async function createJob(v: string, kind: JobKind, sub: string): Promise<JobItem> {
+export async function createJob(
+  v: string,
+  kind: JobKind,
+  sub: string,
+  opts: { folder?: string } = {},
+): Promise<JobItem> {
   const now = new Date();
   const item: JobItem = {
     id: crypto.randomUUID(),
@@ -151,6 +158,7 @@ export async function createJob(v: string, kind: JobKind, sub: string): Promise<
     status: 'queued',
     createdAt: now.toISOString(),
     createdBy: sub,
+    ...(opts.folder === undefined ? {} : { folder: opts.folder }),
     expiresAt: Math.floor(now.getTime() / 1000) + JOB_TTL_S,
   };
   for (let round = 0; ; round++) {

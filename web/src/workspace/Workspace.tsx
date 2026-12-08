@@ -1,3 +1,4 @@
+import newsreaderFont from '@fontsource-variable/newsreader/files/newsreader-latin-opsz-normal.woff2?url';
 import type { FileMeta, FilesRes, Me, Note, NoteMeta, Tree } from '@notes/core';
 import { roleAtLeast } from '@notes/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -5,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, PathTakenError } from '../api';
 import type { AutosaveStatus } from '../autosave';
 import { bodyFromTemplate, planDaily } from '../daily';
+import { downloadItems, downloadMarkdown, downloadZip, printNote } from '../download';
 import type { LinkContext } from '../editor/livePreview';
 import { FilesSection } from '../files/FilesSection';
 import { useAttachments } from '../files/useAttachments';
@@ -49,7 +51,8 @@ type Dialog =
   | { kind: 'settings' }
   | { kind: 'fromTemplate'; template: NoteMeta }
   | { kind: 'publish' }
-  | { kind: 'export' }
+  /** M9 export of the vault, or (with `folder`) a folder download. */
+  | { kind: 'export'; folder?: string }
   | { kind: 'import' }
   /** M10: signing out would discard changes not synced yet. */
   | { kind: 'signOut'; pending: number };
@@ -530,6 +533,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
 
   // M10: a note created offline exists only here until the outbox sends it.
   const localOnly = needsServerFor(offline, noteId);
+  /** Downloads take the editor's text as it is now (the local copy offline). */
+  const currentText = () => ctl.current?.current()?.text ?? text;
+  const signedUrl = async (fileId: string) => (await api.fileUrl(vaultId ?? '', fileId)).url;
   const noteActions = noteId
     ? [
         ...(canEdit
@@ -566,6 +572,25 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           { label: 'Version history', onSelect: () => setDialog({ kind: 'history' }) },
           localOnly,
         ),
+        { separator: true as const },
+        ...downloadItems({
+          body: text,
+          files: files.files,
+          offline,
+          onMarkdown: () => downloadMarkdown(title, currentText()),
+          onZip: () =>
+            void downloadZip(title, currentText(), files.files ?? [], signedUrl).catch((e) =>
+              setToast(`Couldn’t download the note. ${errText(e)}`),
+            ),
+          onPdf: () =>
+            void printNote(
+              title,
+              currentText(),
+              files.files ?? [],
+              signedUrl,
+              newsreaderFont,
+            ).catch((e) => setToast(`Couldn’t prepare the PDF. ${errText(e)}`)),
+        }),
         ...(canEdit
           ? [
               { separator: true as const },
@@ -660,6 +685,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           view={view}
           onDaily={() => void openDaily()}
           onExport={() => setDialog({ kind: 'export' })}
+          onDownloadFolder={(folder) => setDialog({ kind: 'export', folder })}
           onImport={canEdit ? () => setDialog({ kind: 'import' }) : undefined}
           onView={(v) => {
             if (!vaultId) return;
@@ -969,7 +995,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         />
       )}
       {dialog?.kind === 'export' && vault && (
-        <ExportDialog vaultId={vault.id} vaultName={vault.name} onClose={close} />
+        <ExportDialog
+          vaultId={vault.id}
+          vaultName={vault.name}
+          folder={dialog.folder}
+          onClose={close}
+        />
       )}
       {dialog?.kind === 'import' && vault && canEdit && (
         <ImportDialog

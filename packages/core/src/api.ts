@@ -265,9 +265,18 @@ export type DeleteAccountRes = { deletedVaults: string[] };
  *          The page URL is https://<domain>/p/<token>.
  *
  * Export / import (asynchronous jobs)
- *   POST   /api/vaults/{vaultId}/export                       -> 202 JobRes            (viewer)
- *          Zip of all notes (current versions, at their paths) + attachments under
- *          'attachments/<name>'.
+ *   POST   /api/vaults/{vaultId}/export      ExportReq?       -> 202 JobRes            (viewer)
+ *          No body (or no `folder`): zip of all notes (current versions, at their paths) +
+ *          every attachment under 'attachments/<name>' (ATTACHMENTS_DIR).
+ *          With `folder`: only the notes under that folder (any depth, matched
+ *          case-insensitively), at paths relative to it, + only the ready attachments those
+ *          notes embed (`![[name]]` outside code; alias and '#…' dropped; names matched
+ *          case-insensitively), same 'attachments/<name>' layout. `folder` is normalized like
+ *          a vault path (normalizePath): not a string -> 400 'invalid_body'; invalid ->
+ *          400 'invalid_path'. A folder with no notes (or that does not exist) gives an empty
+ *          zip. The job carries the normalized `folder`; its download is named
+ *          '<folder's last segment>.zip' (vault export: 'notes-export-<YYYY-MM-DD>.zip').
+ *          Folder exports share the vault's one-export-at-a-time lock (409 'job_running').
  *   POST   /api/vaults/{vaultId}/import          ImportReq    -> 201 ImportStartRes    (editor)
  *          Presigned POST for a .zip of at most MAX_IMPORT_BYTES ('import_too_large').
  *   POST   /api/vaults/{vaultId}/import/{jobId}/start         -> 202 JobRes            (editor)
@@ -321,12 +330,18 @@ export type PublicNote = { title: string; body: string; updatedAt: string };
 
 export const MAX_IMPORT_BYTES = 500 * 1024 * 1024;
 export type ImportReq = { size: number };
+/** Optional body of POST export: `folder` limits the export to one folder. */
+export type ExportReq = { folder?: string };
+/** Zip folder of attachments in vault and folder exports (and client note zips). */
+export const ATTACHMENTS_DIR = 'attachments';
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed';
 export type Job = {
   id: string;
   kind: 'export' | 'import';
   status: JobStatus;
   createdAt: string;
+  /** Folder export: the normalized folder path. Absent for a vault export and imports. */
+  folder?: string;
   /** Export: presigned download URL once done (expires with the zip). */
   url?: string;
   error?: ErrorCode | (string & {});

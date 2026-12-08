@@ -186,3 +186,27 @@ export function parseNote(md: string): ParsedNote {
 
   return { links, tags };
 }
+
+const EMBED = /!\[\[([^\][\n]*)\]\]/g;
+
+/**
+ * Attachment names a note embeds (`![[name]]` outside fenced and inline code), alias ('|…')
+ * and heading/page ('#…') dropped, deduplicated case-insensitively in order of first use.
+ * Names keep the note's spelling; resolve them against files case-insensitively.
+ */
+export function embedNames(body: string): string[] {
+  const lines = body.split('\n').map((l) => l.replace(/\r$/, ''));
+  const inFence = fenceMask(lines);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  lines.forEach((line, i) => {
+    if (inFence[i]) return;
+    for (const m of maskInlineCode(line).matchAll(EMBED)) {
+      const name = (m[1] ?? '').split('|')[0]?.split('#')[0]?.trim() ?? '';
+      if (!name || seen.has(name.toLowerCase())) continue;
+      seen.add(name.toLowerCase());
+      out.push(name);
+    }
+  });
+  return out;
+}

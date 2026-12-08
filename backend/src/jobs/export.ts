@@ -7,10 +7,16 @@
  * the output as a multipart upload, so memory stays bounded whatever the vault's size.
  * Vault liveness is checked before and again after the upload: a vault deleted meanwhile gets
  * no 'done' export, and its zip (every version) is deleted.
+ *
+ * A folder export (Job.folder) keeps only the notes under that folder (case-insensitive, any
+ * depth), at paths relative to it, and only the ready attachments those notes embed: the
+ * notes are read once up front (pinned versions, a few at a time) to collect their embeds,
+ * then streamed again into the zip, so memory stays bounded here too.
  */
 import { Readable } from 'node:stream';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
+import { ATTACHMENTS_DIR, embedNames, pathKey } from '@notes/core';
 import type { Context } from 'aws-lambda';
 import { ZipFile } from 'yazl';
 import { queryAll } from '../db/batch';
@@ -18,16 +24,49 @@ import { isVaultLive } from '../db/guards';
 import { fileObjectKey, noteObjectKey } from '../db/keys';
 import { BUCKET, deleteAllVersions, s3 } from '../db/s3';
 import { checkAborted, JobError, type JobEvent, runJob } from './run';
-import { exportObjectKey, type JobStats } from './store';
+import { exportObjectKey, getJob, type JobStats } from './store';
 
-export const ATTACHMENTS_DIR = 'attachments';
+/** Notes read at once while collecting a folder's embeds. */
+const READ_CONCURRENCY = 8;
 
 type Entry = { path: string; key: string; versionId?: string; compress: boolean };
 
+type Item = Record<string, unknown>;
+
+/** Notes under `folder` (pathKey prefix), each with its path relative to the folder. */
+function underFolder(notes: Item[], folder: string): Item[] {
+  const prefix = `${pathKey(folder)}/`;
+  return notes
+    .filter((i) => typeof i.path === 'string' && pathKey(i.path).startsWith(prefix))
+    .map((i) => ({ ...i, path: (i.path as string).slice(prefix.length) }));
+}
+
+/** Lowercased names of the attachments the notes embed (each read at its pinned version). */
+async function embeddedNames(v: string, notes: Item[], signal: AbortSignal): Promise<Set<string>> {
+  const out = new Set<string>();
+  const queue = notes.filter((i) => typeof i.s3VersionId === 'string');
+  const worker = async () => {
+    for (let i = queue.shift(); i; i = queue.shift()) {
+      checkAborted(signal);
+      const body = await readText({
+        path: '',
+        key: noteObjectKey(v, i.id as string),
+        versionId: i.s3VersionId as string,
+        compress: true,
+      });
+      for (const name of embedNames(body)) out.add(name.toLowerCase());
+    }
+  };
+  await Promise.all(Array.from({ length: READ_CONCURRENCY }, worker));
+  return out;
+}
+
 async function plan(
   v: string,
+  folder: string | undefined,
+  signal: AbortSignal,
 ): Promise<{ entries: Entry[]; notes: number; files: number; skipped: number }> {
-  const [notes, files] = await Promise.all([
+  const [allNotes, files] = await Promise.all([
     queryAll({
       KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
       ExpressionAttributeValues: { ':pk': `VAULT#${v}`, ':sk': 'NOTE#' },
@@ -37,6 +76,8 @@ async function plan(
       ExpressionAttributeValues: { ':pk': `VAULT#${v}`, ':sk': 'FILE#' },
     }),
   ]);
+  const notes = folder === undefined ? allNotes : underFolder(allNotes, folder);
+  const wanted = folder === undefined ? undefined : await embeddedNames(v, notes, signal);
   const used = new Set<string>();
   const entries: Entry[] = [];
   let skipped = 0;
@@ -66,6 +107,7 @@ async function plan(
   let f = 0;
   for (const i of files.sort((a, b) => String(a.name).localeCompare(String(b.name)))) {
     if (i.status !== 'ready' || typeof i.name !== 'string') continue;
+    if (wanted && !wanted.has(i.name.toLowerCase())) continue;
     // Most attachments (images, pdfs, media) are compressed already.
     if (
       add({
@@ -87,10 +129,17 @@ async function openObject(e: Entry): Promise<NodeJS.ReadableStream> {
   return Body as NodeJS.ReadableStream;
 }
 
+async function readText(e: Entry): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of await openObject(e)) chunks.push(Buffer.from(c as Uint8Array));
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export async function exportVault(job: JobEvent, signal: AbortSignal): Promise<JobStats> {
   const { vaultId: v, jobId } = job;
   if (!(await isVaultLive(v))) throw new JobError('forbidden');
-  const { entries, notes, files, skipped } = await plan(v);
+  const folder = (await getJob(v, jobId))?.folder;
+  const { entries, notes, files, skipped } = await plan(v, folder, signal);
   checkAborted(signal);
 
   const zip = new ZipFile();
