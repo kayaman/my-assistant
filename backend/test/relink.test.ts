@@ -159,6 +159,44 @@ describe('indexer relink', () => {
     expect((await bodyOf(bare.id)).body).toBe('[[Bar]]');
   });
 
+  it('new title owned by another note: bare links become path links to the renamed note', async () => {
+    await mkNote('Bar.md', 'the other Bar');
+    const foo = await mkNote('Foo.md');
+    const s = await mkNote('s.md', '[[Foo]] and [[Foo|alias]] and [[Foo.md]]');
+    await rename(foo.id, 1, 'a/Bar.md');
+    await drain();
+    // [[Bar]] would resolve to the root Bar.md (lowest path), not the renamed note.
+    expect((await bodyOf(s.id)).body).toBe('[[a/Bar]] and [[a/Bar|alias]] and [[a/Bar.md]]');
+  });
+
+  it('renamed to the root under a title another note wins: bare links are left alone', async () => {
+    await mkNote('A/Bar.md', 'wins [[Bar]]');
+    const foo = await mkNote('Foo.md');
+    const s = await mkNote('s.md', '[[Foo]]');
+    await rename(foo.id, 1, 'Bar.md');
+    await drain();
+    // Neither [[Bar]] (A/Bar.md) nor a path link can name a root note here.
+    expect((await bodyOf(s.id)).body).toBe('[[Foo]]');
+  });
+
+  it('new title won at the new path: bare links stay bare', async () => {
+    await mkNote('z/Bar.md', 'sorts after a/');
+    const foo = await mkNote('Foo.md');
+    const s = await mkNote('s.md', '[[Foo]]');
+    await rename(foo.id, 1, 'a/Bar.md');
+    await drain();
+    expect((await bodyOf(s.id)).body).toBe('[[Bar]]');
+  });
+
+  it('a pure move that loses the title to another note: bare links follow as path links', async () => {
+    await mkNote('c/Foo.md', 'the other Foo');
+    const foo = await mkNote('b/Foo.md');
+    const s = await mkNote('s.md', '[[Foo]] [[b/Foo]]');
+    await rename(foo.id, 1, 'd/Foo.md');
+    await drain();
+    expect((await bodyOf(s.id)).body).toBe('[[d/Foo]] [[d/Foo]]');
+  });
+
   it('a vault being deleted is skipped (messages acknowledged)', async () => {
     const n = await mkNote('Foo.md');
     const s = await mkNote('s.md', '[[Foo]]');

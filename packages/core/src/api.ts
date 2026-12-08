@@ -237,6 +237,8 @@ export type DeleteAccountRes = { deletedVaults: string[] };
  * Rename relinks: a PUT that changes a note's path answers as before; the server then
  * asynchronously rewrites [[links]] in the notes linking to it (rewriteWikilinks), saving them as
  * new versions by the renaming user. Clients may see those notes change a few seconds later.
+ * Bare [[Old]] links become [[New]], or the path form [[folder/New]] when another note already
+ * wins the title New (lowest path among equal titles).
  *
  * Tasks
  *   GET    /api/vaults/{vaultId}/tasks?status=open|done|all (default open) -> TasksRes (viewer)

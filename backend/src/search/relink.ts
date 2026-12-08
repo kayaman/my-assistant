@@ -14,6 +14,11 @@
  * it and must stay; rewriteWikilinks cannot leave them alone while rewriting path links in the
  * same body, so such sources are only rewritten when every link that would change is a path
  * link (others are logged and left as they are).
+ *
+ * The same rule at the new path: when another note already wins the new title there (a lower
+ * path with that title), a bare [[New]] would point at it, so bare links that followed the
+ * renamed note become path links ([[folder/New]], rewriteWikilinks bareAs 'path'), on a pure
+ * move too. A root path has no path-link form; such sources are treated like a lost old title.
  */
 import { rewriteWikilinks } from '@notes/core';
 import { queryAll } from '../db/batch';
@@ -28,14 +33,17 @@ import type { RelinkMessage } from './queue';
 /** Conflicting concurrent saves of one source are retried this many times. */
 export const RELINK_RETRIES = 3;
 
-/** True when bare [[old title]] links resolved to the renamed note before the rename. */
-async function ownsTitle(m: RelinkMessage): Promise<boolean> {
-  const title = titleFromPath(m.fromPath).toLowerCase();
-  const others = (await listNoteItems(m.vaultId, ['id', 'path'])).filter(
-    (i) => i.id !== m.noteId && titleFromPath(String(i.path)).toLowerCase() === title,
-  );
-  // Same order as core resolveWikilink: the lowest path wins.
-  return others.every((o) => m.fromPath < String(o.path));
+type NotePath = { id?: unknown; path?: unknown };
+
+/**
+ * True when a note at `path` wins bare [[its title]] among `notes` (the note `noteId` itself
+ * left out). Same order as core resolveWikilink: the lowest path wins.
+ */
+function winsTitle(notes: NotePath[], noteId: string, path: string): boolean {
+  const title = titleFromPath(path).toLowerCase();
+  return notes
+    .filter((i) => i.id !== noteId && titleFromPath(String(i.path)).toLowerCase() === title)
+    .every((o) => path < String(o.path));
 }
 
 async function sourcesOf(v: string, targets: string[]): Promise<string[]> {
@@ -52,8 +60,14 @@ async function sourcesOf(v: string, targets: string[]): Promise<string[]> {
 }
 
 type Outcome = 'saved' | 'unchanged' | 'skipped' | 'vault_gone';
+type BareAs = 'title' | 'path';
 
-async function relinkOne(m: RelinkMessage, src: string, titleIsMine: boolean): Promise<Outcome> {
+async function relinkOne(
+  m: RelinkMessage,
+  src: string,
+  bareMayChange: boolean,
+  bareAs: BareAs,
+): Promise<Outcome> {
   const v = m.vaultId;
   for (let attempt = 0; ; attempt++) {
     let item: Awaited<ReturnType<typeof getNoteItem>>;
@@ -64,9 +78,9 @@ async function relinkOne(m: RelinkMessage, src: string, titleIsMine: boolean): P
       throw err;
     }
     const body = await getBody(noteObjectKey(v, src), item.s3VersionId);
-    const next = rewriteWikilinks(body, m.fromPath, m.toPath);
+    const next = rewriteWikilinks(body, m.fromPath, m.toPath, { bareAs });
     if (next.count === 0) return 'unchanged';
-    if (!titleIsMine && rewriteWikilinks(body, m.fromPath, m.fromPath).count !== next.count) {
+    if (!bareMayChange && rewriteWikilinks(body, m.fromPath, m.fromPath).count !== next.count) {
       console.warn('relink: source mixes links to two notes titled alike; left as is', {
         vaultId: v,
         noteId: src,
@@ -95,17 +109,21 @@ export async function relink(m: RelinkMessage): Promise<void> {
     return;
   }
   const titleChanged = titleFromPath(m.fromPath) !== titleFromPath(m.toPath);
-  const titleIsMine = !titleChanged || (await ownsTitle(m));
+  const notes = await listNoteItems(v, ['id', 'path']);
+  const ownedOld = winsTitle(notes, m.noteId, m.fromPath);
+  const winsNew = winsTitle(notes, m.noteId, m.toPath);
+  // Bare links that resolved to this note may follow it: as [[New]] when it wins that title
+  // at the new path, else as a path link (impossible at the vault root).
+  const bareFollow = ownedOld && (winsNew || m.toPath.includes('/'));
+  const bareAs: BareAs = bareFollow && !winsNew ? 'path' : 'title';
+  const bareChanges = bareFollow && (titleChanged || bareAs === 'path');
   const pathKeyOld = linkTargetKey(m.fromPath);
   const titleKeyOld = linkTargetKey(titleFromPath(m.fromPath));
-  // Bare-title links only change when the title did and they resolved to this note.
-  const targets = [
-    ...new Set(titleChanged && titleIsMine ? [titleKeyOld, pathKeyOld] : [pathKeyOld]),
-  ];
+  const targets = [...new Set(bareChanges ? [titleKeyOld, pathKeyOld] : [pathKeyOld])];
   const sources = await sourcesOf(v, targets);
   const counts: Record<Outcome, number> = { saved: 0, unchanged: 0, skipped: 0, vault_gone: 0 };
   for (const src of sources) {
-    const outcome = await relinkOne(m, src, titleIsMine);
+    const outcome = await relinkOne(m, src, bareChanges, bareAs);
     counts[outcome]++;
     if (outcome === 'vault_gone') break;
   }
