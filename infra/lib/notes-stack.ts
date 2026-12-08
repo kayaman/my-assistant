@@ -17,6 +17,7 @@ import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as ddb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
+import { SqsDestination } from 'aws-cdk-lib/aws-lambda-destinations';
 import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import { NodejsFunction, OutputFormat } from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as route53 from 'aws-cdk-lib/aws-route53';
@@ -32,6 +33,8 @@ export interface NotesStackProps extends StackProps {
   domain: string;
   authDomain: string;
   zoneName: 'magj.dev';
+  /** Offer Sign in with Apple (secret notes/{stage}/apple-oauth must exist). Default false. */
+  apple?: boolean;
 }
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
@@ -57,6 +60,8 @@ export class NotesStack extends Stack {
       sortKey: { name: 'SK', type: ddb.AttributeType.STRING },
       billingMode: ddb.BillingMode.PAY_PER_REQUEST,
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      // Account-deletion tombstones (USER#sub / DELETED) expire on their own.
+      timeToLiveAttribute: 'expiresAt',
       removalPolicy,
     });
     table.addGlobalSecondaryIndex({
@@ -109,9 +114,32 @@ export class NotesStack extends Stack {
       },
     });
 
+    // Sign in with Apple (opt-in, see bin/stage.ts). Values stay Secrets Manager references.
+    let apple: cognito.UserPoolIdentityProviderApple | undefined;
+    if (props.apple) {
+      const appleSecret = `notes/${stage}/apple-oauth`;
+      const field = (jsonField: string) => SecretValue.secretsManager(appleSecret, { jsonField });
+      apple = new cognito.UserPoolIdentityProviderApple(this, 'Apple', {
+        userPool: pool,
+        clientId: field('servicesId').unsafeUnwrap(),
+        teamId: field('teamId').unsafeUnwrap(),
+        keyId: field('keyId').unsafeUnwrap(),
+        privateKeyValue: field('privateKey'),
+        scopes: ['email', 'name'],
+        attributeMapping: {
+          email: cognito.ProviderAttribute.APPLE_EMAIL,
+          emailVerified: cognito.ProviderAttribute.APPLE_EMAIL_VERIFIED,
+          fullname: cognito.ProviderAttribute.APPLE_NAME,
+        },
+      });
+    }
+
     const client = pool.addClient('Web', {
       generateSecret: false,
-      supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.GOOGLE],
+      supportedIdentityProviders: [
+        cognito.UserPoolClientIdentityProvider.GOOGLE,
+        ...(apple ? [cognito.UserPoolClientIdentityProvider.APPLE] : []),
+      ],
       oAuth: {
         flows: { authorizationCodeGrant: true },
         scopes: [cognito.OAuthScope.OPENID, cognito.OAuthScope.EMAIL, cognito.OAuthScope.PROFILE],
@@ -129,6 +157,7 @@ export class NotesStack extends Stack {
       preventUserExistenceErrors: true,
     });
     client.node.addDependency(google);
+    if (apple) client.node.addDependency(apple);
 
     // ---- api ----
     const meFn = new NodejsFunction(this, 'MeFn', {
@@ -137,7 +166,8 @@ export class NotesStack extends Stack {
       runtime: lambda.Runtime.NODEJS_22_X,
       architecture: lambda.Architecture.ARM_64,
       memorySize: 256,
-      timeout: Duration.seconds(10),
+      // DELETE /api/me walks every membership of the account; HTTP API caps at 30 s.
+      timeout: Duration.seconds(29),
       projectRoot: here('../..'),
       depsLockFilePath: here('../../pnpm-lock.yaml'),
       bundling: { format: OutputFormat.ESM, minify: true, sourceMap: true },
@@ -154,6 +184,59 @@ export class NotesStack extends Stack {
         resources: [pool.userPoolArn],
       }),
     );
+    // DELETE /api/me: sign the user out everywhere (refresh tokens), then delete them.
+    meFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['cognito-idp:AdminUserGlobalSignOut', 'cognito-idp:AdminDeleteUser'],
+        resources: [pool.userPoolArn],
+      }),
+    );
+
+    // ---- account deletion: async purge of each deleted vault ----
+    const purgeFailures = new sqs.Queue(this, 'PurgeFailures', {
+      retentionPeriod: Duration.days(14),
+      enforceSSL: true,
+    });
+    const purgeFn = new NodejsFunction(this, 'PurgeFn', {
+      entry: here('../../backend/src/handlers/purge.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 512,
+      timeout: Duration.minutes(15),
+      projectRoot: here('../..'),
+      depsLockFilePath: here('../../pnpm-lock.yaml'),
+      bundling: { format: OutputFormat.ESM, minify: true, sourceMap: true },
+      environment: {
+        TABLE_NAME: table.tableName,
+        DATA_BUCKET: dataBucket.bucketName,
+        NODE_OPTIONS: '--enable-source-maps',
+      },
+      retryAttempts: 2,
+      maxEventAge: Duration.hours(6),
+      onFailure: new SqsDestination(purgeFailures),
+    });
+    table.grantReadWriteData(purgeFn);
+    purgeFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:ListBucketVersions'],
+        resources: [dataBucket.bucketArn],
+      }),
+    );
+    purgeFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:DeleteObject', 's3:DeleteObjectVersion'],
+        resources: [dataBucket.arnForObjects('vaults/*')],
+      }),
+    );
+    // Continuations: a resource policy (an identity policy on its own ARN would be circular).
+    if (!purgeFn.role) throw new Error('PurgeFn has no role');
+    purgeFn.addPermission('SelfContinue', {
+      principal: new iam.ArnPrincipal(purgeFn.role.roleArn),
+      action: 'lambda:InvokeFunction',
+    });
+    purgeFn.grantInvoke(meFn);
+    meFn.addEnvironment('PURGE_FUNCTION_NAME', purgeFn.functionName);
 
     const authorizer = new HttpJwtAuthorizer(
       'Jwt',
@@ -163,7 +246,7 @@ export class NotesStack extends Stack {
     const api = new apigw.HttpApi(this, 'Api', { createDefaultStage: true });
     api.addRoutes({
       path: '/api/me',
-      methods: [apigw.HttpMethod.GET],
+      methods: [apigw.HttpMethod.GET, apigw.HttpMethod.DELETE],
       integration: new HttpLambdaIntegration('MeInt', meFn),
       authorizer,
     });

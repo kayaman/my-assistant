@@ -26,6 +26,14 @@ const chunk = <T>(xs: T[], n: number): T[][] =>
 
 const MAX_RETRIES = 5;
 
+/** Backoff between BatchWrite retries of unprocessed items (throttling); tests swap `sleep`. */
+export const batchRetry = {
+  attempts: 8,
+  /** Jittered exponential backoff, 25 ms doubling up to ~1.6 s. */
+  delay: (attempt: number) => Math.min(1600, 25 * 2 ** attempt) * (0.5 + Math.random() / 2),
+  sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+};
+
 /** BatchGet in chunks of 100, retrying unprocessed keys. Order of results is not preserved. */
 export async function batchGet(keyList: Key[]): Promise<Item[]> {
   const out: Item[] = [];
@@ -43,11 +51,12 @@ export async function batchGet(keyList: Key[]): Promise<Item[]> {
   return out;
 }
 
-/** BatchWrite deletes in chunks of 25, retrying unprocessed items. */
+/** BatchWrite deletes in chunks of 25, retrying unprocessed items with backoff. */
 export async function batchDelete(keyList: Key[]): Promise<void> {
   for (const part of chunk(keyList, 25)) {
     let pending = part.map((Key) => ({ DeleteRequest: { Key } }));
-    for (let attempt = 0; pending.length && attempt < MAX_RETRIES; attempt++) {
+    for (let attempt = 0; pending.length && attempt < batchRetry.attempts; attempt++) {
+      if (attempt > 0) await batchRetry.sleep(batchRetry.delay(attempt));
       const res = await ddb.send(new BatchWriteCommand({ RequestItems: { [TABLE]: pending } }));
       pending = (res?.UnprocessedItems?.[TABLE] ?? []) as typeof pending;
     }

@@ -164,7 +164,7 @@ describe('NotesStack', () => {
       t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey, AuthorizationType: 'JWT' });
     }
     const all = Object.values(t.findResources('AWS::ApiGatewayV2::Route'));
-    expect(all).toHaveLength(routeKeys.length + SHARING_ROUTES.length + 1); // + GET /api/me
+    expect(all).toHaveLength(routeKeys.length + SHARING_ROUTES.length + 2); // + GET/DELETE /api/me
   });
 
   it('every M7 sharing route exists behind the JWT authorizer, on the notes API Lambda', () => {
@@ -189,7 +189,7 @@ describe('NotesStack', () => {
         },
       },
     });
-    const [logicalId, fn] = Object.entries(fns)[0]!;
+    const [logicalId, fn] = Object.entries(fns).find(([id]) => id.startsWith('ApiFn'))!;
     expect(fn.Properties).toMatchObject({ Runtime: 'nodejs22.x', Architectures: ['arm64'] });
     const role = fn.Properties.Role['Fn::GetAtt'][0];
     const policies = Object.values(t.findResources('AWS::IAM::Policy')).filter((p) =>

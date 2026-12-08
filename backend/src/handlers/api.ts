@@ -11,6 +11,7 @@ import type {
 } from '@notes/core';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { requireRole } from '../auth';
+import { isDeleted } from '../db/guards';
 import { claims, empty, HttpError, ifMatch, json, optionalIfMatch, readJson } from '../http';
 import { createFolder, deleteFolder, getTree } from '../repo/folders';
 import { changeRole, inviteMember, listMembers, removeMember } from '../repo/members';
@@ -166,15 +167,34 @@ export const routes: Record<string, Route> = {
   },
 };
 
+/**
+ * A deleted account (tombstone USER#sub / DELETED) gets 401 'account_deleted' everywhere. It
+ * is only looked up when a route has already refused the request: such an account has no
+ * memberships left (so every vault route fails its role check) and cannot create a vault
+ * (createVault's transaction checks for the tombstone), so successful requests never pay the
+ * extra read.
+ */
+async function refusal(sub: string, err: HttpError): Promise<APIGatewayProxyResultV2> {
+  if (err.status !== 401 && err.status < 500) {
+    try {
+      if (await isDeleted(sub)) return json(401, { error: 'account_deleted' });
+    } catch (e) {
+      console.warn('tombstone lookup failed', e);
+    }
+  }
+  return json(err.status, { error: err.error, ...err.extra });
+}
+
 export async function handler(event: Event): Promise<APIGatewayProxyResultV2> {
   const route = routes[event.routeKey];
   if (!route) return json(404, { error: 'not_found' });
+  const { sub } = claims(event);
   try {
     // Path parameters are ids and version numbers only (never note paths), so no decoding.
     const params = (event.pathParameters ?? {}) as Record<string, string>;
-    return await route({ event, sub: claims(event).sub, params });
+    return await route({ event, sub, params });
   } catch (err) {
-    if (err instanceof HttpError) return json(err.status, { error: err.error, ...err.extra });
+    if (err instanceof HttpError) return refusal(sub, err);
     console.error(err);
     return json(500, { error: 'internal' });
   }

@@ -79,10 +79,20 @@ const ids = (ms: ReturnType<typeof newIndex>, q: string) =>
     .map((r) => r.id)
     .sort();
 
+/** Vault META, read before indexing and again right before saving. */
+const withMeta = (v: string, meta: Record<string, unknown> | null) =>
+  ddb
+    .on(GetCommand, { Key: { PK: `VAULT#${v}`, SK: 'META' } })
+    .resolves(meta ? { Item: { PK: `VAULT#${v}`, SK: 'META', id: v, ...meta } } : {});
+const noteGets = () =>
+  ddb.commandCalls(GetCommand).filter((c) => (c.args[0].input.Key as { SK: string }).SK !== 'META');
+
 beforeEach(() => {
   ddb.reset();
   s3.reset();
   s3.on(PutObjectCommand).resolves({ VersionId: 'iv1' });
+  // Every vault is live unless a test says otherwise.
+  ddb.on(GetCommand, { Key: { SK: 'META' } }).resolves({ Item: { SK: 'META', name: 'V' } });
 });
 
 describe('indexer', () => {
@@ -132,7 +142,7 @@ describe('indexer', () => {
     await run(record({ vaultId: 'v1', noteId: 'n1', op: 'delete' }));
     expect(ids(savedIndex('v1'), 'shared')).toEqual(['n2']);
     // A delete needs neither the Note item nor its body.
-    expect(ddb.commandCalls(GetCommand)).toHaveLength(0);
+    expect(noteGets()).toHaveLength(0);
   });
 
   it('upsert of a note deleted since the message was sent discards it', async () => {
@@ -266,5 +276,51 @@ describe('indexer', () => {
     const put = s3.commandCalls(PutObjectCommand)[0]!.args[0].input;
     expect(put.Tagging).toBe('kind=search-index');
     expect(put.ContentType).toMatch(/^application\/json/);
+  });
+});
+
+describe('indexer: vaults being deleted', () => {
+  it('skips a vault marked deleting: no index read or write, messages acknowledged', async () => {
+    withMeta('v1', { deleting: '2026-12-08T00:00:00.000Z' });
+    const res = await run(
+      record({ vaultId: 'v1', noteId: 'n1', op: 'upsert' }),
+      record({ vaultId: 'v1', op: 'rebuild' }),
+    );
+    expect(res.batchItemFailures).toEqual([]);
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
+    expect(s3.commandCalls(GetObjectCommand)).toHaveLength(0);
+    const meta = ddb.commandCalls(GetCommand)[0]!.args[0].input;
+    expect(meta).toMatchObject({ Key: { PK: 'VAULT#v1', SK: 'META' }, ConsistentRead: true });
+  });
+
+  it('skips a vault whose META is gone (already purged)', async () => {
+    withMeta('v1', null);
+    const res = await run(record({ vaultId: 'v1', op: 'rebuild' }));
+    expect(res.batchItemFailures).toEqual([]);
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
+  });
+
+  it('does not save when the vault started deleting while the index was being built', async () => {
+    noIndex('v1');
+    ddb
+      .on(GetCommand, { Key: { PK: 'VAULT#v1', SK: 'META' } })
+      .resolvesOnce({ Item: { SK: 'META' } })
+      .resolves({ Item: { SK: 'META', deleting: 'now' } });
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    const res = await run(record({ vaultId: 'v1', op: 'rebuild' }));
+    expect(res.batchItemFailures).toEqual([]);
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
+  });
+
+  it('other vaults in the batch are still indexed', async () => {
+    withMeta('v1', { deleting: 'now' });
+    existingIndex('v2', [['n1', 'x']]);
+    await run(
+      record({ vaultId: 'v1', noteId: 'n1', op: 'delete' }),
+      record({ vaultId: 'v2', noteId: 'n1', op: 'delete' }),
+    );
+    expect(s3.commandCalls(PutObjectCommand).map((c) => c.args[0].input.Key)).toEqual([
+      'vaults/v2/search/index.json',
+    ]);
   });
 });
