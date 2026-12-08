@@ -149,3 +149,66 @@ String dailyNotePath(VaultSettings settings, DateTime now) {
   final folder = settings.dailyFolder.replaceAll(RegExp(r'^/+|/+$'), '');
   return folder.isEmpty ? name : '$folder/$name';
 }
+
+/* ── embeds ── */
+
+/// Blank out inline code spans (a backtick run closed by a run of equal length) with spaces,
+/// keeping the line's length. Port of maskInlineCode in packages/core/src/markdown.ts.
+String maskInlineCode(String line) {
+  final out = StringBuffer();
+  var i = 0;
+  while (i < line.length) {
+    if (line[i] != '`') {
+      out.write(line[i++]);
+      continue;
+    }
+    var j = i;
+    while (j < line.length && line[j] == '`') {
+      j++;
+    }
+    final run = j - i;
+    var k = j;
+    var end = -1;
+    while (k < line.length) {
+      final next = line.indexOf('`', k);
+      if (next < 0) break;
+      var e = next;
+      while (e < line.length && line[e] == '`') {
+        e++;
+      }
+      if (e - next == run) {
+        end = e;
+        break;
+      }
+      k = e;
+    }
+    if (end < 0) {
+      out.write(line.substring(i, j)); // no closer: literal backticks
+      i = j;
+    } else {
+      out.write(' ' * (end - i));
+      i = end;
+    }
+  }
+  return out.toString();
+}
+
+final _embed = RegExp(r'!\[\[([^\]\[\n]*)\]\]');
+
+/// The targets of the `![[…]]` embeds outside code, alias and heading dropped, in document
+/// order; each once (case-insensitive, the first spelling kept). Like embedTargets in
+/// backend/src/handlers/public.ts, which lowercases instead.
+List<String> embedTargets(String body) {
+  final lines = [for (final l in body.split('\n')) _stripCr(l)];
+  final inFence = fenceMask(lines);
+  final seen = <String>{};
+  final out = <String>[];
+  for (var i = 0; i < lines.length; i++) {
+    if (inFence[i]) continue;
+    for (final m in _embed.allMatches(maskInlineCode(lines[i]))) {
+      final target = (m[1] ?? '').split('|').first.split('#').first.trim();
+      if (target.isNotEmpty && seen.add(target.toLowerCase())) out.add(target);
+    }
+  }
+  return out;
+}
