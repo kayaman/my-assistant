@@ -1,5 +1,6 @@
 // NotesApi over the real HTTP API. Port of web/src/api.ts: same error mapping, same
 // version-conflict handling, same URL encoding (encodeURIComponent, never '+').
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -15,12 +16,23 @@ String _enc(String s) => Uri.encodeComponent(s);
 String _ifMatch(int version) => '"$version"';
 
 class HttpNotesApi implements NotesApi {
-  HttpNotesApi(this.config, this.client, this.auth)
-      : _base = config.apiBase.endsWith('/') ? config.apiBase.substring(0, config.apiBase.length - 1) : config.apiBase;
+  HttpNotesApi(
+    this.config,
+    this.client,
+    this.auth, {
+    this.requestTimeout = const Duration(seconds: 30),
+    this.uploadTimeout = const Duration(minutes: 10),
+  }) : _base = config.apiBase.endsWith('/') ? config.apiBase.substring(0, config.apiBase.length - 1) : config.apiBase;
 
   final AppConfig config;
   final http.Client client;
   final AuthService auth;
+
+  /// Limit for one API call, from sending the request to the last byte of the body.
+  final Duration requestTimeout;
+
+  /// Limit for the S3 upload POST (bodies up to [maxFileBytes]).
+  final Duration uploadTimeout;
   final String _base;
 
   /* ── transport ── */
@@ -40,7 +52,7 @@ class HttpNotesApi implements NotesApi {
         req.headers['Content-Type'] = 'application/json';
         req.body = jsonEncode(body);
       }
-      return http.Response.fromStream(await client.send(req));
+      return _fetch(req, requestTimeout);
     }
 
     var res = await attempt();
@@ -56,6 +68,13 @@ class HttpNotesApi implements NotesApi {
     }
     return res;
   }
+
+  /// Sends [req] and reads the whole body within [limit]. A half-open connection would
+  /// otherwise hang forever (autosave stuck on "Saving…"); the [TimeoutException] is an
+  /// ordinary error, deliberately not an ApiException, so autosave and the providers'
+  /// retry policy (lib/main.dart: ApiException < 500 is final) treat it as transient.
+  Future<http.Response> _fetch(http.BaseRequest req, Duration limit) =>
+      client.send(req).then(http.Response.fromStream).timeout(limit);
 
   /// [_raw], throwing the mapped exception on any non-2xx.
   Future<http.Response> _send(String method, String path, {Object? body}) async {
@@ -214,7 +233,7 @@ class HttpNotesApi implements NotesApi {
     final form = http.MultipartRequest('POST', Uri.parse(created.upload.url))
       ..fields.addAll(created.upload.fields)
       ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: name, contentType: _mediaType(contentType)));
-    final s3 = await http.Response.fromStream(await client.send(form));
+    final s3 = await _fetch(form, uploadTimeout);
     if (!_ok(s3)) throw ApiException(s3.statusCode, 'upload_failed');
 
     return FileMeta.fromJson(_json(await _send('POST', '${_vault(vaultId)}/files/${_enc(created.file.id)}/complete')));

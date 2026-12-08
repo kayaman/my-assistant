@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
@@ -376,6 +377,64 @@ void main() {
       final hits = await a.search('v1', 'hello');
       expect(requests.single.url.toString(), endsWith('/search?q=hello'));
       expect(hits.single.highlights.single, (0, 5));
+    });
+  });
+
+  group('timeouts', () {
+    const short = Duration(milliseconds: 50);
+
+    HttpNotesApi timed(MockClient client, {Duration request = short, Duration upload = short}) =>
+        HttpNotesApi(config, client, auth, requestTimeout: request, uploadTimeout: upload);
+
+    test('a request that never answers times out as an ordinary error', () async {
+      final a = timed(MockClient((r) => Completer<http.Response>().future));
+      await expectLater(a.saveNote('v1', 'n1', 3, 'x'), throwsA(isA<TimeoutException>()));
+    });
+
+    test('a body that never finishes streaming times out', () async {
+      final a = timed(MockClient.streaming((r, _) async {
+        final body = StreamController<List<int>>()..add(utf8.encode('{"folders":'));
+        return http.StreamedResponse(body.stream, 200, headers: {'content-type': 'application/json'});
+      }));
+      await expectLater(a.tree('v1'), throwsA(isA<TimeoutException>()));
+    });
+
+    test('the S3 upload uses its own (longer) timeout', () async {
+      final a = timed(
+        MockClient((r) async {
+          if (r.url.host == 's3.test') {
+            await Future<void>.delayed(const Duration(milliseconds: 150));
+            return http.Response('', 204);
+          }
+          if (r.url.path.endsWith('/complete')) {
+            return json({'id': 'f1', 'name': 'a', 'size': 1, 'contentType': 'x/y', 'status': 'ready', 'createdAt': 't', 'createdBy': 'u'}, 200);
+          }
+          return json({
+            'file': {'id': 'f1', 'name': 'a', 'size': 1, 'contentType': 'x/y', 'status': 'pending', 'createdAt': 't', 'createdBy': 'u'},
+            'upload': {'url': 'https://s3.test/b', 'fields': <String, String>{}},
+          }, 201);
+        }),
+        request: const Duration(milliseconds: 100),
+        upload: const Duration(seconds: 5),
+      );
+      expect((await a.uploadFile('v1', 'a', 'x/y', [1])).ready, isTrue);
+    });
+
+    test('an S3 upload that never answers times out', () async {
+      final a = timed(MockClient((r) {
+        if (r.url.host == 's3.test') return Completer<http.Response>().future;
+        return Future.value(json({
+          'file': {'id': 'f1', 'name': 'a', 'size': 1, 'contentType': 'x/y', 'status': 'pending', 'createdAt': 't', 'createdBy': 'u'},
+          'upload': {'url': 'https://s3.test/b', 'fields': <String, String>{}},
+        }, 201));
+      }), request: const Duration(seconds: 5));
+      await expectLater(a.uploadFile('v1', 'a', 'x/y', [1]), throwsA(isA<TimeoutException>()));
+    });
+
+    test('defaults: 30 s for API calls, 10 min for uploads', () {
+      final a = HttpNotesApi(config, MockClient((r) async => http.Response('', 200)), auth);
+      expect(a.requestTimeout, const Duration(seconds: 30));
+      expect(a.uploadTimeout, const Duration(minutes: 10));
     });
   });
 

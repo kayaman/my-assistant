@@ -15,7 +15,7 @@ const config = AppConfig(apiBase: 'https://api.test', authDomain: 'auth.test', c
 
 /// OAuthAuthService with a canned authorize step, to test the shared token logic.
 class FakeAuth extends OAuthAuthService {
-  FakeAuth({required super.client, required super.store, required super.now}) : super(config: config);
+  FakeAuth({required super.client, required super.store, required super.now, super.tokenTimeout}) : super(config: config);
   Tokens? next;
   @override
   Future<Tokens> authorize() async => next ?? (throw const AuthException('cancelled'));
@@ -141,6 +141,25 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(states, isEmpty);
       await sub.cancel();
+    });
+
+    test('a token endpoint that never answers times out and keeps the session', () async {
+      final auth = FakeAuth(
+        client: MockClient((_) => Completer<http.Response>().future),
+        store: store,
+        now: () => now,
+        tokenTimeout: const Duration(milliseconds: 50),
+      );
+      store.tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+      await auth.restore();
+      await expectLater(auth.refresh(), throwsA(isA<TimeoutException>()));
+      expect(auth.current, isA<SignedIn>());
+      expect(store.tokens, isNotNull);
+    });
+
+    test('token endpoint timeout defaults to 30 s', () {
+      final auth = FakeAuth(client: tokenEndpoint((_) => http.Response('', 500)), store: store, now: () => now);
+      expect(auth.tokenTimeout, const Duration(seconds: 30));
     });
 
     test('refresh with a 5xx from the token endpoint keeps the session', () async {

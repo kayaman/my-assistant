@@ -29,12 +29,17 @@ abstract class OAuthAuthService implements AuthService {
     required this.client,
     required this.store,
     DateTime Function()? now,
+    this.tokenTimeout = const Duration(seconds: 30),
   }) : now = now ?? DateTime.now;
 
   final AppConfig config;
   final http.Client client;
   final TokenStore store;
   final DateTime Function() now;
+
+  /// Limit for one /oauth2/token request, so a half-open connection cannot hang every
+  /// API call waiting on a refresh.
+  final Duration tokenTimeout;
 
   final _states = StreamController<AuthState>.broadcast();
   AuthState _current = const SignedOut();
@@ -138,7 +143,9 @@ abstract class OAuthAuthService implements AuthService {
   /// callers; other failures throw [AuthException].
   @protected
   Future<Tokens> postToken(Map<String, String> form) async {
-    final res = await client.post(tokenEndpoint, body: form); // form-encodes and sets the content type
+    // post() form-encodes and sets the content type. A timeout is an ordinary error, so a
+    // refresh keeps the session (see [refresh]).
+    final res = await client.post(tokenEndpoint, body: form).timeout(tokenTimeout);
     if (res.statusCode >= 400 && res.statusCode < 500) {
       if (form['grant_type'] == 'refresh_token') throw _Rejected();
       throw AuthException('Sign-in was rejected (${_errorCode(res)}).');
