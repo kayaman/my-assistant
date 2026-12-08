@@ -1,10 +1,12 @@
 import type { FileMeta } from '@notes/core';
 import { useState } from 'react';
 import { Icon } from '../ui/Icon';
-import { ConfirmDialog } from '../ui/Modal';
 import { formatBytes } from './upload';
 
-/** "Attachments" in the left sidebar: name and size; click opens, editors can delete. */
+/**
+ * "Attachments" in the left sidebar: name and size; click opens, editors can move one to the
+ * trash (M9: no confirmation, the caller offers Undo).
+ */
 export function FilesSection({
   files,
   error,
@@ -19,7 +21,6 @@ export function FilesSection({
   onDelete: (file: FileMeta) => Promise<void>;
 }) {
   const [open, setOpen] = useState(true);
-  const [confirm, setConfirm] = useState<FileMeta>();
   if (!error && !files?.length) return null;
 
   return (
@@ -57,9 +58,9 @@ export function FilesSection({
                   <button
                     type="button"
                     className="icon-btn file-delete"
-                    aria-label={`Delete attachment ${f.name}`}
-                    title="Delete attachment"
-                    onClick={() => setConfirm(f)}
+                    aria-label={`Move attachment ${f.name} to the trash`}
+                    title="Move to trash"
+                    onClick={() => void onDelete(f)}
                   >
                     <Icon name="trash" size={14} />
                   </button>
@@ -68,24 +69,6 @@ export function FilesSection({
             ))}
           </ul>
         ))}
-      {confirm && (
-        <ConfirmDialog
-          title="Delete attachment?"
-          message={
-            <p>
-              “{confirm.name}” will be deleted for everyone in this vault. Notes that embed it will
-              show it as missing.
-            </p>
-          }
-          confirmLabel="Delete attachment"
-          danger
-          onClose={() => setConfirm(undefined)}
-          onConfirm={async () => {
-            await onDelete(confirm);
-            setConfirm(undefined);
-          }}
-        />
-      )}
     </section>
   );
 }

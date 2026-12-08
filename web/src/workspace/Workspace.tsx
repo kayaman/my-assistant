@@ -1,4 +1,4 @@
-import type { Me, Note, NoteMeta, Tree } from '@notes/core';
+import type { FileMeta, FilesRes, Me, Note, NoteMeta, Tree } from '@notes/core';
 import { roleAtLeast } from '@notes/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -12,7 +12,7 @@ import { newNotePathFor, resolveWikilink } from '../links';
 import { outline } from '../outline';
 import { liveNotes, loadRecent, pushRecent, togglePin } from '../recent';
 import type { PaletteMode } from '../search/fullText';
-import { nextVaultAfterLeaving } from '../sharing/model';
+import { membersKey, nextVaultAfterLeaving } from '../sharing/model';
 import { ShareDialog } from '../sharing/ShareDialog';
 import { loadTheme, setTheme, type ThemePrefs } from '../theme';
 import { ConfirmDialog, PromptDialog } from '../ui/Modal';
@@ -24,6 +24,7 @@ import { QuickSwitcher } from './QuickSwitcher';
 import { RightPanel } from './RightPanel';
 import { SettingsDialog } from './SettingsDialog';
 import { Sidebar } from './Sidebar';
+import { TrashView } from './TrashView';
 import { useRoute } from './useRoute';
 
 type Dialog =
@@ -69,6 +70,9 @@ function local(): Storage | undefined {
     return undefined;
   }
 }
+
+/** A toast is a message, optionally with one action (Undo). */
+type Toast = string | { text: string; action: { label: string; run: () => void } };
 
 const errText = (e: unknown) =>
   e instanceof ApiError ? `The server said “${e.code}” (${e.status}).` : String(e);
@@ -193,13 +197,106 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       alertError(e),
     );
 
-  const [toast, setToast] = useState<string>();
+  const [toast, setToast] = useState<Toast>();
   const alertError = (e: unknown) => setToast(`Something went wrong. ${errText(e)}`);
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(undefined), 6000);
+    // Undo stays a little longer than a plain message.
+    const t = setTimeout(() => setToast(undefined), typeof toast === 'string' ? 6000 : 10_000);
     return () => clearTimeout(t);
   }, [toast]);
+
+  /** M9: DELETE moves to the trash; Undo restores (and reopens) the note. */
+  const undoTrashNote = (id: string, title: string) =>
+    setToast({
+      text: `Moved “${title}” to the trash.`,
+      action: {
+        label: 'Undo',
+        run: () => {
+          if (!vaultId) return;
+          setToast(undefined);
+          void api
+            .restoreTrashedNote(vaultId, id)
+            .then((meta) => {
+              onMeta(meta);
+              void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
+              openNote(meta.id);
+              if (meta.title !== title) setToast(`Restored as “${meta.title}”.`);
+            })
+            .catch(alertError);
+        },
+      },
+    });
+  const onRestoredFile = (meta: FileMeta) => {
+    qc.setQueryData<FilesRes>(['files', vaultId], (r) =>
+      r ? { files: [...r.files.filter((f) => f.id !== meta.id), meta] } : r,
+    );
+    void qc.invalidateQueries({ queryKey: ['files', vaultId] });
+  };
+  const trashFile = async (file: FileMeta) => {
+    if (!vaultId) return;
+    try {
+      await files.remove(file);
+    } catch (e) {
+      alertError(e);
+      return;
+    }
+    void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
+    setToast({
+      text: `Moved “${file.name}” to the trash.`,
+      action: {
+        label: 'Undo',
+        run: () => {
+          setToast(undefined);
+          void api
+            .restoreTrashedFile(vaultId, file.id)
+            .then((meta) => {
+              onRestoredFile(meta);
+              void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
+              if (meta.name !== file.name) setToast(`Restored as “${meta.name}”.`);
+            })
+            .catch(alertError);
+        },
+      },
+    });
+  };
+  /** Move the open note to the trash; If-Match guards against trashing unseen changes. */
+  const trashNote = async (force = false) => {
+    if (!vaultId || !noteId) return;
+    let version: number | undefined;
+    if (!force) {
+      // Save pending edits first so our own autosave can't look like someone else's.
+      await ctl.current?.flush();
+      version = ctl.current?.current()?.version;
+    }
+    const r = await api.deleteNote(vaultId, noteId, version);
+    if (r.kind === 'conflict') {
+      setDialog({ kind: 'delete', changed: r.conflict.current });
+      return;
+    }
+    ctl.current?.discard();
+    qc.setQueryData<Tree>(['tree', vaultId], (t) =>
+      t ? { ...t, notes: t.notes.filter((n) => n.id !== noteId) } : t,
+    );
+    void qc.invalidateQueries({ queryKey: ['tags', vaultId] });
+    void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
+    setDialog(null);
+    navigate({ vaultId });
+    undoTrashNote(noteId, currentMeta?.title ?? 'the note');
+  };
+
+  // Names for "Deleted by …" in the trash.
+  const membersQ = useQuery({
+    queryKey: membersKey(vaultId ?? ''),
+    queryFn: () => api.members(vaultId ?? ''),
+    enabled: !!vaultId && view === 'trash',
+  });
+  const nameOf = (userId: string) =>
+    userId === me.user.id
+      ? 'you'
+      : (membersQ.data?.members.find((m) => m.userId === userId)?.name ??
+        membersQ.data?.members.find((m) => m.userId === userId)?.email ??
+        'someone else');
 
   const setPinsCache = (id: string, next: string[]) =>
     qc.setQueryData<Me>(['me'], (m) =>
@@ -340,9 +437,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           ? [
               { separator: true as const },
               {
-                label: 'Delete note…',
+                label: 'Move to trash',
                 danger: true,
-                onSelect: () => setDialog({ kind: 'delete' }),
+                onSelect: () => void trashNote().catch(alertError),
               },
             ]
           : []),
@@ -428,7 +525,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             error={files.filesError}
             canEdit={canEdit}
             onOpen={(f) => void files.open(f, false)}
-            onDelete={files.remove}
+            onDelete={trashFile}
           />
         </Sidebar>
       )}
@@ -441,7 +538,16 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             action="New vault"
             onAction={() => setDialog({ kind: 'newVault' })}
           />
-        ) : !vaultId ? null : noteId ? (
+        ) : !vaultId ? null : view === 'trash' ? (
+          <TrashView
+            vaultId={vaultId}
+            canEdit={canEdit}
+            nameOf={nameOf}
+            onRestoredNote={onMeta}
+            onRestoredFile={onRestoredFile}
+            notify={setToast}
+          />
+        ) : noteId ? (
           <NotePane
             key={`${vaultId}/${noteId}`}
             vaultId={vaultId}
@@ -500,7 +606,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
 
       {toast && (
         <div className="toast" role="status">
-          {toast}
+          {typeof toast === 'string' ? toast : toast.text}
+          {typeof toast !== 'string' && (
+            <button type="button" className="toast-action" onClick={toast.action.run}>
+              {toast.action.label}
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"
@@ -638,48 +749,20 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           }}
         />
       )}
-      {dialog?.kind === 'delete' && vaultId && noteId && (
+      {dialog?.kind === 'delete' && dialog.changed && vaultId && noteId && (
         <ConfirmDialog
-          key={dialog.changed ? 'changed' : 'first'}
-          title={dialog.changed ? 'This note changed since you opened it' : 'Delete note?'}
+          title="This note changed since you opened it"
           message={
-            dialog.changed ? (
-              <p>
-                A newer version (v{dialog.changed.version}, saved{' '}
-                {new Date(dialog.changed.updatedAt).toLocaleString()}) exists. Delete “{title}”
-                anyway? The newer text will be deleted too, for everyone in this vault.
-              </p>
-            ) : (
-              <p>
-                “{title}” will be deleted for everyone in this vault. Links to it will show as
-                missing.
-              </p>
-            )
+            <p>
+              A newer version (v{dialog.changed.version}, saved{' '}
+              {new Date(dialog.changed.updatedAt).toLocaleString()}) exists. Move “{title}” to the
+              trash anyway? You can restore it from the trash for 30 days.
+            </p>
           }
-          confirmLabel={dialog.changed ? 'Delete anyway' : 'Delete note'}
+          confirmLabel="Move to trash anyway"
           danger
           onClose={close}
-          onConfirm={async () => {
-            let version: number | undefined;
-            if (!dialog.changed) {
-              // Save pending edits first so our own autosave can't look like someone else's.
-              await ctl.current?.flush();
-              version = ctl.current?.current()?.version;
-            }
-            // Only an explicit "Delete anyway" sends no If-Match.
-            const r = await api.deleteNote(vaultId, noteId, version);
-            if (r.kind === 'conflict') {
-              setDialog({ kind: 'delete', changed: r.conflict.current });
-              return;
-            }
-            ctl.current?.discard();
-            qc.setQueryData<Tree>(['tree', vaultId], (t) =>
-              t ? { ...t, notes: t.notes.filter((n) => n.id !== noteId) } : t,
-            );
-            void qc.invalidateQueries({ queryKey: ['tags', vaultId] });
-            close();
-            navigate({ vaultId });
-          }}
+          onConfirm={() => trashNote(true)}
         />
       )}
       {dialog?.kind === 'deleteAccount' && <DeleteAccountDialog me={me} onClose={close} />}

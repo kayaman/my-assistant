@@ -149,3 +149,97 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- Toast action (Undo) ---------- */
+.toast-action {
+  padding: 0.2rem 0.6rem;
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--paper) 16%, transparent);
+  color: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.toast-action:hover {
+  background: color-mix(in srgb, var(--paper) 26%, transparent);
+}
+
+/* ---------- Vault-wide views (trash, tasks) ---------- */
+.view-page {
+  max-width: calc(var(--measure) + 4rem);
+  margin: 0 auto;
+  padding: 3rem 2rem 6rem;
+}
+.view-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.view-head h1 {
+  margin: 0;
+  font-family: var(--font-text);
+  font-weight: 500;
+  font-size: 2.25rem;
+  font-variation-settings: "opsz" 60;
+}
+.view-intro {
+  margin: 0.5rem 0 1.5rem;
+  color: var(--ink-2);
+}
+.view-empty {
+  margin: 3rem 0;
+  color: var(--muted);
+  font-family: var(--font-text);
+  font-size: 1.15rem;
+  text-align: center;
+}
+.btn-danger-quiet {
+  color: var(--danger);
+}
+.btn-danger-quiet:hover {
+  background: var(--danger-soft);
+}
+.trash-list,
+.task-groups,
+.task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.trash-item {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+.trash-main {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 0.15rem;
+}
+.trash-name {
+  overflow: hidden;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trash-folder,
+.trash-meta {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.trash-actions {
+  display: flex;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+@media (max-width: 560px) {
+  .trash-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
