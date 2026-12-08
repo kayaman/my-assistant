@@ -1,0 +1,811 @@
+// The offline sync engine (M10 client sync rules), driven by fakeAsync and a mocked API.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:mocktail/mocktail.dart';
+import 'package:notes_app/api/api.dart';
+import 'package:notes_app/api/models.dart';
+import 'package:notes_app/offline/offline_store.dart';
+import 'package:notes_app/offline/outbox.dart';
+import 'package:notes_app/offline/sync_engine.dart';
+
+class MockApi extends Mock implements NotesApi {}
+
+NoteMeta meta(String id, {int version = 1, String? path}) => NoteMeta(
+      id: id,
+      path: path ?? '$id.md',
+      title: (path ?? '$id.md').split('/').last.replaceAll('.md', ''),
+      tags: const [],
+      version: version,
+      updatedAt: '',
+      updatedBy: '',
+    );
+
+Note note(String id, {int version = 1, String body = 'body', String? path}) {
+  final m = meta(id, version: version, path: path);
+  return Note(
+    id: m.id,
+    path: m.path,
+    title: m.title,
+    tags: m.tags,
+    version: m.version,
+    updatedAt: '',
+    updatedBy: '',
+    body: body,
+  );
+}
+
+Tree tree(List<NoteMeta> notes, {List<String> folders = const []}) => Tree(folders: folders, notes: notes);
+
+late MockApi api;
+late MemoryOfflineStorage storage;
+late VaultStore store;
+
+/// Server state the stubs answer from.
+var serverTree = tree([]);
+var serverEtag = '"e0"';
+final serverBodies = <String, Note>{};
+
+void stubServer() {
+  when(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).thenAnswer((inv) async {
+    final sent = inv.namedArguments[#ifNoneMatch] as String?;
+    if (sent == serverEtag) return const TreeNotModified();
+    return TreeChanged(serverTree, serverEtag);
+  });
+  when(() => api.notesBatch('v1', any())).thenAnswer((inv) async {
+    final ids = inv.positionalArguments[1] as List<String>;
+    return NotesBatchRes(
+      notes: [for (final id in ids) ?serverBodies[id]],
+      missing: [for (final id in ids) if (!serverBodies.containsKey(id)) id],
+      deferred: const [],
+    );
+  });
+}
+
+void setServer(List<Note> notes, {String etag = '"e1"'}) {
+  serverTree = tree([for (final n in notes) meta(n.id, version: n.version, path: n.path)]);
+  serverEtag = etag;
+  serverBodies
+    ..clear()
+    ..addAll({for (final n in notes) n.id: n});
+}
+
+VaultSync engine({Duration poll = const Duration(seconds: 30)}) =>
+    VaultSync(api: api, store: store, vaultId: 'v1', pollInterval: poll);
+
+/// Opens [e] and lets everything queued run.
+void open(FakeAsync async, VaultSync e) {
+  e.open();
+  async.flushMicrotasks();
+}
+
+const offline = SocketException('no network');
+
+void main() {
+  setUpAll(() {
+    registerFallbackValue(<String>[]);
+  });
+
+  setUp(() {
+    api = MockApi();
+    storage = MemoryOfflineStorage();
+    store = storage.vault('u1', 'v1');
+    serverTree = tree([]);
+    serverEtag = '"e0"';
+    serverBodies.clear();
+    stubServer();
+  });
+
+  group('isNetworkError', () {
+    test('socket, timeout and client errors are network errors; API errors are not', () {
+      expect(isNetworkError(const SocketException('x')), isTrue);
+      expect(isNetworkError(TimeoutException('x')), isTrue);
+      expect(isNetworkError(http.ClientException('x')), isTrue);
+      expect(isNetworkError(const HandshakeException('x')), isTrue);
+      expect(isNetworkError(ApiException(500, 'boom')), isFalse);
+      expect(isNetworkError(StateError('x')), isFalse);
+    });
+  });
+
+  group('pull', () {
+    test('first sync downloads the tree and every body, then serves them locally', () {
+      fakeAsync((async) {
+        setServer([note('n1', body: 'one', version: 2), note('n2', body: 'two')]);
+        final e = engine();
+        final trees = <Tree>[];
+        e.trees.listen(trees.add);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        verify(() => api.treeSince('v1', ifNoneMatch: null)).called(1);
+        verify(() => api.notesBatch('v1', ['n1', 'n2'])).called(1);
+        expect(e.tree!.notes.map((n) => n.id), ['n1', 'n2']);
+        expect(trees, isNotEmpty);
+        expect(e.status.online, isTrue);
+        expect(e.status.lastSynced, isNotNull);
+        Note? got;
+        e.readNote('n1').then((n) => got = n);
+        async.flushMicrotasks();
+        expect(got!.body, 'one');
+        expect(got!.version, 2);
+        verifyNever(() => api.getNote(any(), any()));
+        e.dispose();
+      });
+    });
+
+    test('later polls send If-None-Match; a 304 fetches nothing', () {
+      fakeAsync((async) {
+        setServer([note('n1')]);
+        final e = engine();
+        open(async, e);
+        e.setActive(true);
+        async.flushMicrotasks();
+        clearInteractions(api);
+        async.elapse(const Duration(seconds: 30));
+        verify(() => api.treeSince('v1', ifNoneMatch: '"e1"')).called(1);
+        verifyNever(() => api.notesBatch(any(), any()));
+        e.dispose();
+      });
+    });
+
+    test('only notes whose version changed are fetched; the open note hears about it', () {
+      fakeAsync((async) {
+        setServer([note('n1', body: 'a'), note('n2', body: 'b')]);
+        final e = engine();
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        clearInteractions(api);
+        setServer([note('n1', body: 'a'), note('n2', body: 'b2', version: 2)], etag: '"e2"');
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        verify(() => api.notesBatch('v1', ['n2'])).called(1);
+        final changed = events.whereType<NoteChanged>().toList();
+        expect(changed.map((c) => (c.note.id, c.note.body)), [('n2', 'b2')]);
+        e.dispose();
+      });
+    });
+
+    test('bodies are asked for in batches of maxBatchNotes, and deferred ids again', () {
+      fakeAsync((async) {
+        setServer([for (var i = 0; i < 150; i++) note('n$i')]);
+        var first = true;
+        when(() => api.notesBatch('v1', any())).thenAnswer((inv) async {
+          final ids = inv.positionalArguments[1] as List<String>;
+          if (first) {
+            // The response budget ran out after one note.
+            first = false;
+            return NotesBatchRes(notes: [serverBodies[ids.first]!], missing: const [], deferred: ids.sublist(1));
+          }
+          return NotesBatchRes(notes: [for (final id in ids) serverBodies[id]!], missing: const [], deferred: const []);
+        });
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        final calls = verify(() => api.notesBatch('v1', captureAny())).captured.cast<List<String>>();
+        expect(calls.every((c) => c.length <= maxBatchNotes), isTrue);
+        expect(calls.first, hasLength(100));
+        expect(calls.expand((c) => c).toSet(), hasLength(150));
+        Note? last;
+        e.readNote('n149').then((n) => last = n);
+        async.flushMicrotasks();
+        expect(last, isNotNull);
+        e.dispose();
+      });
+    });
+
+    test('notes gone from the tree are dropped, unless the outbox still has them', () {
+      fakeAsync((async) {
+        setServer([note('n1'), note('n2'), note('n3')]);
+        final e = engine();
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        // An offline edit to n2 is waiting.
+        when(() => api.saveNote('v1', 'n2', 1, 'mine')).thenThrow(offline);
+        unawaited(e.save('n2', 1, 'mine'));
+        async.flushMicrotasks();
+        setServer([note('n3')], etag: '"e2"');
+        // Back online, the replay of n2 fails differently later; keep it waiting here.
+        when(() => api.saveNote('v1', 'n2', 1, 'mine')).thenThrow(ApiException(503, 'busy'));
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        expect(e.tree!.notes.map((n) => n.id), ['n3']);
+        Note? n1;
+        Note? n2;
+        e.readNote('n1').then<void>((n) {
+          n1 = n;
+        }, onError: (Object _) {});
+        e.readNote('n2').then((n) => n2 = n);
+        when(() => api.getNote('v1', 'n1')).thenThrow(NotFoundException(404, 'not_found'));
+        async.flushMicrotasks();
+        expect(n1, isNull);
+        expect(n2!.body, 'mine');
+        expect(events.whereType<NoteGone>().map((g) => g.noteId), ['n1']);
+        e.dispose();
+      });
+    });
+  });
+
+  group('online / offline', () {
+    test('polls every 30 s while active, not while inactive; activating syncs at once', () {
+      fakeAsync((async) {
+        setServer([note('n1')]);
+        final e = engine();
+        open(async, e);
+        verifyNever(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch')));
+        e.setActive(true);
+        async.flushMicrotasks();
+        verify(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).called(1);
+        async.elapse(const Duration(seconds: 29));
+        verifyNever(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch')));
+        async.elapse(const Duration(seconds: 1));
+        verify(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).called(1);
+        e.setActive(false);
+        async.elapse(const Duration(minutes: 5));
+        verifyNever(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch')));
+        e.setActive(true); // resume
+        async.flushMicrotasks();
+        verify(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).called(1);
+        e.dispose();
+        async.elapse(const Duration(minutes: 5));
+        verifyNever(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch')));
+      });
+    });
+
+    test('network failures go offline and retry with backoff; success goes online again', () {
+      fakeAsync((async) {
+        when(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).thenThrow(offline);
+        final e = engine();
+        final statuses = <SyncStatus>[];
+        e.statuses.listen(statuses.add);
+        open(async, e);
+        e.setActive(true);
+        async.flushMicrotasks();
+        expect(e.status.online, isFalse);
+        verify(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch'))).called(1);
+        // 5 s, then 10 s, then 20 s...
+        async.elapse(const Duration(seconds: 5));
+        verify(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch'))).called(1);
+        async.elapse(const Duration(seconds: 9));
+        verifyNever(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch')));
+        async.elapse(const Duration(seconds: 1));
+        verify(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch'))).called(1);
+        // ...capped at a minute.
+        async.elapse(const Duration(minutes: 10));
+        final n = verify(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch'))).callCount;
+        expect(n, inInclusiveRange(9, 11));
+        stubServer();
+        setServer([note('n1')]);
+        async.elapse(const Duration(seconds: 60));
+        expect(e.status.online, isTrue);
+        expect(statuses.any((s) => !s.online), isTrue);
+        // Back to the normal 30 s poll.
+        clearInteractions(api);
+        async.elapse(const Duration(seconds: 30));
+        verify(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch'))).called(1);
+        e.dispose();
+      });
+    });
+
+    test('server errors back off but do not mean offline', () {
+      fakeAsync((async) {
+        when(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).thenThrow(ApiException(503, 'x'));
+        final e = engine();
+        open(async, e);
+        e.setActive(true);
+        async.flushMicrotasks();
+        expect(e.status.online, isTrue);
+        expect(e.status.error, isA<ApiException>());
+        clearInteractions(api);
+        async.elapse(const Duration(seconds: 5));
+        verify(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch'))).called(1);
+        e.dispose();
+      });
+    });
+
+    test('concurrent syncNow calls share one run', () {
+      fakeAsync((async) {
+        setServer([note('n1')]);
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        unawaited(e.syncNow());
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        // One run, plus at most one follow-up for calls made while it ran.
+        final n = verify(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch'))).callCount;
+        expect(n, lessThanOrEqualTo(2));
+        e.dispose();
+      });
+    });
+
+    test('an unauthorized poll stops polling', () {
+      fakeAsync((async) {
+        when(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).thenThrow(UnauthorizedException());
+        final e = engine();
+        open(async, e);
+        e.setActive(true);
+        async.flushMicrotasks();
+        clearInteractions(api);
+        async.elapse(const Duration(minutes: 5));
+        verifyNever(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch')));
+        e.dispose();
+      });
+    });
+  });
+
+  group('saves', () {
+    setUp(() {
+      setServer([note('n1', version: 3, body: 'server')]);
+    });
+
+    test('online: PUT with If-Match, the local copy follows', () {
+      fakeAsync((async) {
+        when(() => api.saveNote('v1', 'n1', 3, 'new')).thenAnswer((_) async => Saved(meta('n1', version: 4)));
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        WriteResult? r;
+        e.save('n1', 3, 'new').then((x) => r = x);
+        async.flushMicrotasks();
+        expect((r as Saved).meta.version, 4);
+        expect(e.status.pending, 0);
+        Note? local;
+        e.readNote('n1').then((n) => local = n);
+        async.flushMicrotasks();
+        expect((local!.body, local!.version), ('new', 4));
+        e.dispose();
+      });
+    });
+
+    test('online conflict comes back as a Conflict result', () {
+      fakeAsync((async) {
+        when(() => api.saveNote('v1', 'n1', 3, 'new'))
+            .thenAnswer((_) async => Conflict(note('n1', version: 5, body: 'theirs')));
+        final e = engine();
+        open(async, e);
+        WriteResult? r;
+        e.save('n1', 3, 'new').then((x) => r = x);
+        async.flushMicrotasks();
+        expect((r as Conflict).current.body, 'theirs');
+        expect(e.status.pending, 0);
+        e.dispose();
+      });
+    });
+
+    test('a network failure queues the save: Saved at the same version, offline, 1 waiting', () {
+      fakeAsync((async) {
+        when(() => api.saveNote('v1', 'n1', 3, 'new')).thenThrow(offline);
+        final e = engine();
+        open(async, e);
+        WriteResult? r;
+        e.save('n1', 3, 'new').then((x) => r = x);
+        async.flushMicrotasks();
+        expect((r as Saved).meta.version, 3);
+        expect(e.status.online, isFalse);
+        expect(e.status.pending, 1);
+        expect(e.hasPending('n1'), isTrue);
+        List<OutboxEntry>? box;
+        store.readOutbox().then((b) => box = b);
+        async.flushMicrotasks();
+        final s = box!.single as SaveEntry;
+        expect((s.noteId, s.baseVersion, s.body), ('n1', 3, 'new'));
+        e.dispose();
+      });
+    });
+
+    test('offline saves coalesce (first base, last body) and replay as one PUT', () {
+      fakeAsync((async) {
+        when(() => api.saveNote('v1', 'n1', any(), any())).thenThrow(offline);
+        final e = engine();
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        unawaited(e.save('n1', 3, 'one'));
+        async.flushMicrotasks();
+        unawaited(e.save('n1', 3, 'two'));
+        unawaited(e.save('n1', 3, 'three'));
+        async.flushMicrotasks();
+        expect(e.status.pending, 1);
+        verify(() => api.saveNote('v1', 'n1', 3, 'one')).called(1);
+        // Offline: the later saves never hit the network.
+        verifyNever(() => api.saveNote('v1', 'n1', 3, 'two'));
+        Note? local;
+        e.readNote('n1').then((n) => local = n);
+        async.flushMicrotasks();
+        expect((local!.body, local!.version), ('three', 3));
+
+        when(() => api.saveNote('v1', 'n1', 3, 'three')).thenAnswer((_) async => Saved(meta('n1', version: 4)));
+        setServer([note('n1', version: 4, body: 'three')], etag: '"e2"');
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        verify(() => api.saveNote('v1', 'n1', 3, 'three')).called(1);
+        expect(e.status.pending, 0);
+        expect(e.status.online, isTrue);
+        final saved = events.whereType<NoteSaved>().single;
+        expect((saved.noteId, saved.meta.version, saved.body), ('n1', 4, 'three'));
+        e.dispose();
+      });
+    });
+
+    test('while a note has a waiting entry, saves join it even when online', () {
+      fakeAsync((async) {
+        when(() => api.saveNote('v1', 'n1', 3, 'one')).thenThrow(offline);
+        final e = engine();
+        open(async, e);
+        unawaited(e.save('n1', 3, 'one'));
+        async.flushMicrotasks();
+        final put = Completer<WriteResult>();
+        when(() => api.saveNote('v1', 'n1', 3, 'one')).thenAnswer((_) => put.future);
+        unawaited(e.syncNow()); // replay starts, PUT 'one' in flight
+        async.flushMicrotasks();
+        WriteResult? r;
+        e.save('n1', 3, 'two').then((x) => r = x); // typed meanwhile
+        async.flushMicrotasks();
+        expect((r as Saved).meta.version, 3);
+        when(() => api.saveNote('v1', 'n1', 4, 'two')).thenAnswer((_) async => Saved(meta('n1', version: 5)));
+        put.complete(Saved(meta('n1', version: 4)));
+        async.flushMicrotasks();
+        // The rest goes out against the version the first PUT produced.
+        verify(() => api.saveNote('v1', 'n1', 4, 'two')).called(1);
+        expect(e.status.pending, 0);
+        e.dispose();
+      });
+    });
+
+    test('a 409 on replay becomes a waiting conflict; it is never overwritten or replayed', () {
+      fakeAsync((async) {
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(offline);
+        final e = engine();
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        unawaited(e.save('n1', 3, 'mine'));
+        async.flushMicrotasks();
+        final theirs = note('n1', version: 6, body: 'theirs');
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenAnswer((_) async => Conflict(theirs));
+        setServer([theirs], etag: '"e2"');
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        final c = events.whereType<NoteConflict>().single;
+        expect((c.noteId, c.local, c.server.version), ('n1', 'mine', 6));
+        expect(e.conflictFor('n1')!.local, 'mine');
+        expect(e.conflictFor('n1')!.server.body, 'theirs');
+        expect(e.status.pending, 1);
+        clearInteractions(api);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        verifyNever(() => api.saveNote(any(), any(), any(), any()));
+
+        // Keep mine: a save with the server's version replaces the waiting conflict.
+        when(() => api.saveNote('v1', 'n1', 6, 'mine')).thenAnswer((_) async => Saved(meta('n1', version: 7)));
+        unawaited(e.save('n1', 6, 'mine'));
+        async.flushMicrotasks();
+        verify(() => api.saveNote('v1', 'n1', 6, 'mine')).called(1);
+        expect(e.conflictFor('n1'), isNull);
+        expect(e.status.pending, 0);
+        e.dispose();
+      });
+    });
+
+    test('take theirs drops the waiting conflict', () {
+      fakeAsync((async) {
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(offline);
+        final e = engine();
+        open(async, e);
+        unawaited(e.save('n1', 3, 'mine'));
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'n1', 3, 'mine'))
+            .thenAnswer((_) async => Conflict(note('n1', version: 6, body: 'theirs')));
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        expect(e.conflictFor('n1'), isNotNull);
+        unawaited(e.dropConflict('n1'));
+        async.flushMicrotasks();
+        expect(e.conflictFor('n1'), isNull);
+        expect(e.status.pending, 0);
+        e.dispose();
+      });
+    });
+
+    test('a save replayed onto a note deleted meanwhile is kept as a new note', () {
+      fakeAsync((async) {
+        final e = engine();
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(offline);
+        unawaited(e.save('n1', 3, 'mine'));
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(NotFoundException(404, 'not_found'));
+        when(() => api.createNote('v1', 'n1.md', body: 'mine'))
+            .thenAnswer((_) async => note('r1', version: 1, body: 'mine'));
+        setServer([], etag: '"e2"');
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        verify(() => api.createNote('v1', 'n1.md', body: 'mine')).called(1);
+        final remap = events.whereType<NoteRemapped>().single;
+        expect((remap.oldId, remap.note.id), ('n1', 'r1'));
+        expect(e.status.pending, 0);
+        e.dispose();
+      });
+    });
+
+    test('other API errors keep the entry waiting and let later entries go', () {
+      fakeAsync((async) {
+        setServer([note('n1', version: 3), note('n2', version: 1)]);
+        when(() => api.saveNote('v1', any(), any(), any())).thenThrow(offline);
+        final e = engine();
+        open(async, e);
+        unawaited(e.save('n1', 3, 'a'));
+        async.flushMicrotasks();
+        unawaited(e.save('n2', 1, 'b'));
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'n1', 3, 'a')).thenThrow(ForbiddenException(403, 'forbidden'));
+        when(() => api.saveNote('v1', 'n2', 1, 'b')).thenAnswer((_) async => Saved(meta('n2', version: 2)));
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        verify(() => api.saveNote('v1', 'n2', 1, 'b')).called(1);
+        expect(e.status.pending, 1);
+        expect(e.hasPending('n1'), isTrue);
+        expect(e.status.error, isA<ForbiddenException>());
+        e.dispose();
+      });
+    });
+  });
+
+  group('creates', () {
+    test('online: POST at once', () {
+      fakeAsync((async) {
+        when(() => api.createNote('v1', 'New.md', body: 'x')).thenAnswer((_) async => note('r1', path: 'New.md', body: 'x'));
+        final e = engine();
+        open(async, e);
+        Note? n;
+        e.create('New.md', body: 'x').then((x) => n = x);
+        async.flushMicrotasks();
+        expect(n!.id, 'r1');
+        expect(e.tree!.notes.map((m) => m.id), contains('r1'));
+        expect(e.status.pending, 0);
+        e.dispose();
+      });
+    });
+
+    test('online path_taken is passed on', () {
+      fakeAsync((async) {
+        when(() => api.createNote('v1', 'New.md', body: null)).thenThrow(PathTakenException(409, 'path_taken'));
+        final e = engine();
+        open(async, e);
+        Object? err;
+        e.create('New.md').then<void>((_) {}, onError: (Object x) {
+          err = x;
+        });
+        async.flushMicrotasks();
+        expect(err, isA<PathTakenException>());
+        e.dispose();
+      });
+    });
+
+    test('offline: a temp note appears in the tree, edits join the create, replay remaps', () {
+      fakeAsync((async) {
+        setServer([note('n1')]);
+        final e = engine();
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        when(() => api.createNote('v1', 'Journal/Day.md', body: 'start')).thenThrow(offline);
+        Note? temp;
+        e.create('Journal/Day.md', body: 'start').then((x) => temp = x);
+        async.flushMicrotasks();
+        expect(isTempId(temp!.id), isTrue);
+        expect(temp!.path, 'Journal/Day.md');
+        expect(e.tree!.notes.map((n) => n.path), contains('Journal/Day.md'));
+        expect(e.status.pending, 1);
+
+        // Edits to the temp note go into the create.
+        WriteResult? r;
+        e.save(temp!.id, temp!.version, 'start and more').then((x) => r = x);
+        async.flushMicrotasks();
+        expect(r, isA<Saved>());
+        expect(e.status.pending, 1);
+        Note? read;
+        e.readNote(temp!.id).then((n) => read = n);
+        async.flushMicrotasks();
+        expect(read!.body, 'start and more');
+
+        // Back online: the name was taken meanwhile, twice.
+        when(() => api.createNote('v1', 'Journal/Day.md', body: 'start and more'))
+            .thenThrow(PathTakenException(409, 'path_taken'));
+        when(() => api.createNote('v1', 'Journal/Day 2.md', body: 'start and more'))
+            .thenThrow(PathTakenException(409, 'path_taken'));
+        when(() => api.createNote('v1', 'Journal/Day 3.md', body: 'start and more'))
+            .thenAnswer((_) async => note('r9', path: 'Journal/Day 3.md', body: 'start and more'));
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        verify(() => api.createNote('v1', 'Journal/Day 3.md', body: 'start and more')).called(1);
+        final remap = events.whereType<NoteRemapped>().single;
+        expect((remap.oldId, remap.note.id, remap.note.path), (temp!.id, 'r9', 'Journal/Day 3.md'));
+        expect(e.status.pending, 0);
+        expect(e.resolveId(temp!.id), 'r9');
+
+        // A late save under the temp id lands on the real note.
+        when(() => api.saveNote('v1', 'r9', 1, 'late')).thenAnswer((_) async => Saved(meta('r9', version: 2)));
+        unawaited(e.save(temp!.id, 0, 'late'));
+        async.flushMicrotasks();
+        verify(() => api.saveNote('v1', 'r9', 1, 'late')).called(1);
+        e.dispose();
+      });
+    });
+
+    test('an edit typed while the create is in flight is saved right after it', () {
+      fakeAsync((async) {
+        when(() => api.createNote('v1', 'A.md', body: '')).thenThrow(offline);
+        final e = engine();
+        open(async, e);
+        Note? temp;
+        e.create('A.md', body: '').then((x) => temp = x);
+        async.flushMicrotasks();
+        final post = Completer<Note>();
+        when(() => api.createNote('v1', 'A.md', body: '')).thenAnswer((_) => post.future);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        unawaited(e.save(temp!.id, 0, 'typed'));
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'r1', 1, 'typed')).thenAnswer((_) async => Saved(meta('r1', version: 2)));
+        post.complete(note('r1', path: 'A.md', body: ''));
+        async.flushMicrotasks();
+        verify(() => api.saveNote('v1', 'r1', 1, 'typed')).called(1);
+        expect(e.status.pending, 0);
+        e.dispose();
+      });
+    });
+
+    test('offline: a path already in the local tree is taken', () {
+      fakeAsync((async) {
+        setServer([note('n1', path: 'Taken.md')]);
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        when(() => api.createNote('v1', any(), body: any(named: 'body'))).thenThrow(offline);
+        Object? err;
+        e.create('taken.md').then<void>((_) {}, onError: (Object x) {
+          err = x;
+        });
+        async.flushMicrotasks();
+        expect(err, isA<PathTakenException>());
+        e.dispose();
+      });
+    });
+
+    test('the outbox replays in order: a create before a later save', () {
+      fakeAsync((async) {
+        setServer([note('n1', version: 2)]);
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        when(() => api.createNote('v1', any(), body: any(named: 'body'))).thenThrow(offline);
+        when(() => api.saveNote('v1', any(), any(), any())).thenThrow(offline);
+        unawaited(e.create('B.md', body: 'b'));
+        async.flushMicrotasks();
+        unawaited(e.save('n1', 2, 'x'));
+        async.flushMicrotasks();
+        final order = <String>[];
+        when(() => api.createNote('v1', 'B.md', body: 'b')).thenAnswer((_) async {
+          order.add('create');
+          return note('r1', path: 'B.md', body: 'b');
+        });
+        when(() => api.saveNote('v1', 'n1', 2, 'x')).thenAnswer((_) async {
+          order.add('save');
+          return Saved(meta('n1', version: 3));
+        });
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        expect(order, ['create', 'save']);
+        e.dispose();
+      });
+    });
+  });
+
+  group('reads and persistence', () {
+    test('a note not held locally is fetched and kept', () {
+      fakeAsync((async) {
+        when(() => api.getNote('v1', 'n5')).thenAnswer((_) async => note('n5', body: 'fresh'));
+        final e = engine();
+        open(async, e);
+        Note? n;
+        e.readNote('n5').then((x) => n = x);
+        async.flushMicrotasks();
+        expect(n!.body, 'fresh');
+        Note? kept;
+        store.readNote('n5').then((x) => kept = x);
+        async.flushMicrotasks();
+        expect(kept!.body, 'fresh');
+        e.dispose();
+      });
+    });
+
+    test('offline and not held locally: the read fails and the engine goes offline', () {
+      fakeAsync((async) {
+        when(() => api.getNote('v1', 'n5')).thenThrow(offline);
+        final e = engine();
+        open(async, e);
+        Object? err;
+        e.readNote('n5').then<void>((_) {}, onError: (Object x) {
+          err = x;
+        });
+        async.flushMicrotasks();
+        expect(err, isA<SocketException>());
+        expect(e.status.online, isFalse);
+        e.dispose();
+      });
+    });
+
+    test('a new engine on the same store has the tree and the outbox (app restart)', () {
+      fakeAsync((async) {
+        setServer([note('n1', version: 3, body: 'server')]);
+        final a = engine();
+        open(async, a);
+        unawaited(a.syncNow());
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'n1', 3, 'offline text')).thenThrow(offline);
+        unawaited(a.save('n1', 3, 'offline text'));
+        async.flushMicrotasks();
+        a.dispose();
+
+        when(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).thenThrow(offline);
+        final b = engine();
+        open(async, b);
+        expect(b.tree!.notes.single.id, 'n1');
+        expect(b.status.pending, 1);
+        Note? n;
+        b.readNote('n1').then((x) => n = x);
+        async.flushMicrotasks();
+        expect((n!.body, n!.version), ('offline text', 3));
+        b.dispose();
+      });
+    });
+
+    test('localTree waits for the first sync when nothing is held yet', () {
+      fakeAsync((async) {
+        setServer([note('n1')]);
+        final e = engine();
+        Tree? t;
+        e.localTree().then((x) => t = x);
+        async.flushMicrotasks();
+        expect(t!.notes.single.id, 'n1');
+        e.dispose();
+      });
+    });
+
+    test('localTree fails when nothing is held and the server is unreachable', () {
+      fakeAsync((async) {
+        when(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).thenThrow(offline);
+        final e = engine();
+        Object? err;
+        e.localTree().then<void>((_) {}, onError: (Object x) {
+          err = x;
+        });
+        async.flushMicrotasks();
+        expect(err, isA<SocketException>());
+        e.dispose();
+      });
+    });
+  });
+}
