@@ -297,6 +297,62 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('a save that changes tags refreshes the tags panel; one that doesn\'t, doesn\'t',
+      (tester) async {
+    when(() => api.tags('v1')).thenAnswer((_) async => const []);
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Projects');
+    await openNote(tester, 'Plan'); // plan has no tags; the stubbed save answers no tags
+    clearInteractions(api);
+    await tester.enterText(find.byKey(const Key('note-editor')), 'same tags');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    verifyNever(() => api.tags('v1'));
+
+    await openNote(tester, 'Ideas'); // tagged #work; the save answers no tags
+    clearInteractions(api);
+    await tester.enterText(find.byKey(const Key('note-editor')), 'no more tags');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    verify(() => api.tags('v1')).called(1);
+    await unmount(tester);
+  });
+
+  testWidgets('creating a note refreshes the tags panel', (tester) async {
+    when(() => api.tags('v1')).thenAnswer((_) async => const []);
+    final created = meta('n7', 'Groceries.md');
+    when(() => api.createNote('v1', 'Groceries.md', body: any(named: 'body')))
+        .thenAnswer((_) async => note(created, ''));
+    stubNote(created, '');
+    await pumpWorkspace(tester, editorVault);
+    clearInteractions(api);
+    await tester.tap(find.byKey(const Key('new-note')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('prompt-field')), 'Groceries');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    verify(() => api.tags('v1')).called(1);
+    await unmount(tester);
+  });
+
+  testWidgets('a save that changes links refreshes backlinks', (tester) async {
+    when(() => api.backlinks('v1', any())).thenAnswer((_) async => const []);
+    await pumpWorkspace(tester, editorVault);
+    await openNote(tester, 'Projects');
+    await openNote(tester, 'Plan');
+    clearInteractions(api);
+    await tester.enterText(find.byKey(const Key('note-editor')), 'The plan body, longer');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    verifyNever(() => api.backlinks('v1', any()));
+
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Links to [[Plan]] now');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    verify(() => api.backlinks('v1', 'n2')).called(1);
+    await unmount(tester);
+  });
+
   testWidgets('viewer sees no edit, create, rename or delete controls', (tester) async {
     await pumpWorkspace(tester, viewerVault);
     expect(find.byKey(const Key('new-note')), findsNothing);

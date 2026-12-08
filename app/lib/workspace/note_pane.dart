@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
 import '../api/models.dart';
+import '../core/links.dart';
 import '../core/paths.dart';
 import '../providers.dart';
 import 'autosave.dart';
@@ -32,6 +33,7 @@ class NotePane extends ConsumerStatefulWidget {
     required this.isResolved,
     required this.onWikilink,
     this.onMeta,
+    this.onLinksChanged,
     this.onMissing,
   });
 
@@ -42,6 +44,9 @@ class NotePane extends ConsumerStatefulWidget {
 
   /// A save, rename or restore produced new metadata.
   final void Function(NoteMeta meta)? onMeta;
+
+  /// A save changed which notes this one links to (backlinks elsewhere are stale).
+  final VoidCallback? onLinksChanged;
 
   /// The note does not exist (any more).
   final VoidCallback? onMissing;
@@ -61,6 +66,9 @@ class NotePaneState extends ConsumerState<NotePane> {
   AutosaveState? _save;
   String _path = '';
   bool _preview = false;
+
+  /// Link targets of the text the server last confirmed (see [_linkTargets]).
+  String _savedLinks = '';
 
   /// The conflict note already routed to the policy/dialog (identity), so it is asked once.
   Note? _handledConflict;
@@ -186,11 +194,19 @@ class NotePaneState extends ConsumerState<NotePane> {
             version: note.version,
             save: (body, version) async {
               final r = await api.saveNote(vaultId, noteId, version, body);
-              if (r is Saved) widget.onMeta?.call(r.meta);
+              if (r is Saved) {
+                widget.onMeta?.call(r.meta);
+                final links = _linkTargets(body);
+                if (links != _savedLinks) {
+                  _savedLinks = links;
+                  widget.onLinksChanged?.call();
+                }
+              }
               return r;
             },
             onChange: _onSaveState,
           );
+    _savedLinks = _linkTargets(note.body);
     setState(() {
       _note = note;
       _path = note.path;
@@ -380,6 +396,15 @@ class NotePaneState extends ConsumerState<NotePane> {
       ],
     );
   }
+}
+
+final _wikilink = RegExp(r'(?<!!)\[\[([^\]\[\n]*)\]\]');
+
+/// The wikilink targets in [body] (embeds excluded), as one comparable string.
+String _linkTargets(String body) {
+  final targets = {for (final m in _wikilink.allMatches(body)) parseWikilink(m[1] ?? '').target.toLowerCase()}
+    ..remove('');
+  return (targets.toList()..sort()).join('\n');
 }
 
 extension on Note {

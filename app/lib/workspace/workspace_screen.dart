@@ -54,7 +54,12 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   NotePaneState? get _pane => _paneKey.currentState;
   List<NoteMeta> get _notes => ref.read(treeProvider(_vault.id)).value?.notes ?? const [];
 
-  void _refreshTree() => ref.invalidate(treeProvider(_vault.id));
+  /// Re-fetch what the sidebar shows: the tree and the tag counts.
+  void _refreshTree() {
+    if (!mounted) return;
+    ref.invalidate(treeProvider(_vault.id));
+    ref.invalidate(tagsProvider(_vault.id));
+  }
 
   void _toast(String text) {
     if (!mounted) return;
@@ -114,12 +119,19 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     }
   }
 
-  /// After a save: refresh the tree when something it shows (path, tags) changed.
+  /// After a save: refresh the tree and tags when something they show (path, tags) changed.
+  /// Saves can land after the workspace is gone (the final flush), hence the mounted check.
   void _onMeta(NoteMeta meta) {
+    if (!mounted) return;
     final known = _notes.where((n) => n.id == meta.id).firstOrNull;
     if (known == null || known.path != meta.path || known.tags.join('\n') != meta.tags.join('\n')) {
       _refreshTree();
     }
+  }
+
+  /// A save changed the open note's outgoing links: any note's backlinks may be stale.
+  void _onLinksChanged() {
+    if (mounted) ref.invalidate(backlinksProvider);
   }
 
   void _onMissing() {
@@ -425,6 +437,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       isResolved: _isResolved,
       onWikilink: _openTarget,
       onMeta: _onMeta,
+      onLinksChanged: _onLinksChanged,
       onMissing: _onMissing,
     );
   }
