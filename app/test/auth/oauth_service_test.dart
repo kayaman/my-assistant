@@ -17,8 +17,12 @@ const config = AppConfig(apiBase: 'https://api.test', authDomain: 'auth.test', c
 class FakeAuth extends OAuthAuthService {
   FakeAuth({required super.client, required super.store, required super.now, super.tokenTimeout}) : super(config: config);
   Tokens? next;
+  final providers = <IdentityProvider>[];
   @override
-  Future<Tokens> authorize() async => next ?? (throw const AuthException('cancelled'));
+  Future<Tokens> authorize(IdentityProvider provider) async {
+    providers.add(provider);
+    return next ?? (throw const AuthException('cancelled'));
+  }
 }
 
 String tokenJson({String access = 'a2', String? refresh, String? id, int expiresIn = 3600}) {
@@ -203,6 +207,27 @@ void main() {
       expect(store.tokens, isNotNull);
     });
 
+    test('signIn defaults to Google and passes the chosen provider to authorize', () async {
+      final auth = FakeAuth(client: tokenEndpoint((_) => http.Response('', 500)), store: store, now: () => now);
+      Tokens t() => Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+      auth.next = t();
+      await auth.signIn();
+      auth.next = t();
+      await auth.signIn(provider: IdentityProvider.apple);
+      expect(auth.providers, [IdentityProvider.google, IdentityProvider.apple]);
+    });
+
+    test('Cognito identity_provider names', () {
+      expect(IdentityProvider.google.cognitoName, 'Google');
+      expect(IdentityProvider.apple.cognitoName, 'SignInWithApple');
+    });
+
+    test('AppConfig: Apple is off unless enabled', () {
+      expect(config.appleEnabled, isFalse);
+      expect(AppConfig.fromEnvironment.appleEnabled, isFalse);
+      expect(const AppConfig(apiBase: 'a', authDomain: 'b', clientId: 'c', appleEnabled: true).appleEnabled, isTrue);
+    });
+
     test('signOut clears tokens and emits SignedOut', () async {
       final auth = FakeAuth(client: tokenEndpoint((_) => http.Response('', 500)), store: store, now: () => now);
       store.tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
@@ -288,6 +313,26 @@ void main() {
 
       expect(auth.current, isA<SignedIn>().having((s) => s.email, 'email', 'ana@x.y'));
       expect(store.tokens!.refreshToken, 'ref');
+    });
+
+    test('authorize URL uses SignInWithApple when Apple is chosen, Google by default', () {
+      final auth = DesktopAuthService(config: config, client: MockClient((_) async => http.Response('', 500)), store: store, launch: (_) async => true);
+      final g = auth.authorizeUrl(redirectUri: auth.redirectUriFor(8765), challenge: 'c', state: 's');
+      expect(g.queryParameters['identity_provider'], 'Google');
+      final a = auth.authorizeUrl(
+          redirectUri: auth.redirectUriFor(8765), challenge: 'c', state: 's', provider: IdentityProvider.apple);
+      expect(a.queryParameters['identity_provider'], 'SignInWithApple');
+    });
+
+    test('signIn with Apple opens the Apple authorize URL', () async {
+      late Uri opened;
+      final auth = desktop((u) async {
+        opened = u;
+        hitCallback(u, {'code': 'the-code', 'state': u.queryParameters['state']!});
+        return true;
+      });
+      await auth.signIn(provider: IdentityProvider.apple);
+      expect(opened.queryParameters['identity_provider'], 'SignInWithApple');
     });
 
     test('default redirect uri uses port 8765', () {

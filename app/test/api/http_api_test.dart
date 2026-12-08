@@ -24,7 +24,7 @@ class _NoBrowserAuth extends OAuthAuthService {
   _NoBrowserAuth(http.Client client, TokenStore store, DateTime Function() now)
       : super(config: config, client: client, store: store, now: now);
   @override
-  Future<Tokens> authorize() => throw const AuthException('no browser in tests');
+  Future<Tokens> authorize(IdentityProvider provider) => throw const AuthException('no browser in tests');
 }
 
 const config = AppConfig(apiBase: 'https://api.test', authDomain: 'auth.test', clientId: 'cid');

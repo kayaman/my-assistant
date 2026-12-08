@@ -4,6 +4,7 @@
 import 'package:flutter_appauth/flutter_appauth.dart';
 import 'package:flutter/services.dart';
 
+import 'auth.dart';
 import 'oauth.dart';
 import 'tokens.dart';
 
@@ -20,7 +21,7 @@ class MobileAuthService extends OAuthAuthService {
 
   static const redirectUri = 'notes://callback';
 
-  AuthorizationTokenRequest request() => AuthorizationTokenRequest(
+  AuthorizationTokenRequest request({IdentityProvider provider = IdentityProvider.google}) => AuthorizationTokenRequest(
         config.clientId,
         redirectUri,
         serviceConfiguration: AuthorizationServiceConfiguration(
@@ -28,14 +29,14 @@ class MobileAuthService extends OAuthAuthService {
           tokenEndpoint: tokenEndpoint.toString(),
         ),
         scopes: scopes,
-        additionalParameters: {'identity_provider': 'Google'},
+        additionalParameters: {'identity_provider': provider.cognitoName},
       );
 
   @override
-  Future<Tokens> authorize() async {
+  Future<Tokens> authorize(IdentityProvider provider) async {
     final AuthorizationTokenResponse res;
     try {
-      res = await appAuth.authorizeAndExchangeCode(request());
+      res = await appAuth.authorizeAndExchangeCode(request(provider: provider));
     } on PlatformException catch (e) {
       throw AuthException(e.message ?? 'Sign-in was cancelled.');
     }

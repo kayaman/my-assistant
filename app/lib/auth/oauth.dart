@@ -52,9 +52,9 @@ abstract class OAuthAuthService implements AuthService {
   Uri get tokenEndpoint => Uri.https(config.authDomain, '/oauth2/token');
   Uri get authorizeEndpoint => Uri.https(config.authDomain, '/oauth2/authorize');
 
-  /// Runs the browser step and returns a fresh token set. Throws [AuthException].
+  /// Runs the browser step for [provider] and returns a fresh token set. Throws [AuthException].
   @protected
-  Future<Tokens> authorize();
+  Future<Tokens> authorize(IdentityProvider provider);
 
   @override
   Stream<AuthState> get states => _states.stream;
@@ -97,7 +97,8 @@ abstract class OAuthAuthService implements AuthService {
   }
 
   @override
-  Future<void> signIn() async => _adopt(await authorize());
+  Future<void> signIn({IdentityProvider provider = IdentityProvider.google}) async =>
+      _adopt(await authorize(provider));
 
   @override
   Future<void> signOut({bool accountDeleted = false}) async {

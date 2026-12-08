@@ -28,6 +28,22 @@ void main() {
     expect(r.serviceConfiguration!.tokenEndpoint, 'https://auth.test/oauth2/token');
   });
 
+  test('Apple request asks Cognito for SignInWithApple', () {
+    final auth = MobileAuthService(config: config, client: MockClient((_) async => http.Response('', 500)), store: MemoryTokenStore());
+    expect(auth.request(provider: IdentityProvider.apple).additionalParameters, {'identity_provider': 'SignInWithApple'});
+  });
+
+  test('signIn(provider: apple) sends the Apple request to AppAuth', () async {
+    final appAuth = MockAppAuth();
+    when(() => appAuth.authorizeAndExchangeCode(any())).thenAnswer((_) async => AuthorizationTokenResponse(
+          'acc', 'ref', DateTime.utc(2026, 1, 1, 13), fakeJwt({'email': 'm@x', 'name': 'M'}), 'Bearer', null, null, null));
+    final auth = MobileAuthService(
+        config: config, client: MockClient((_) async => http.Response('', 500)), store: MemoryTokenStore(), appAuth: appAuth);
+    await auth.signIn(provider: IdentityProvider.apple);
+    final sent = verify(() => appAuth.authorizeAndExchangeCode(captureAny())).captured.single as AuthorizationTokenRequest;
+    expect(sent.additionalParameters, {'identity_provider': 'SignInWithApple'});
+  });
+
   test('signIn maps the AppAuth response', () async {
     final appAuth = MockAppAuth();
     final exp = DateTime.utc(2026, 1, 1, 13);

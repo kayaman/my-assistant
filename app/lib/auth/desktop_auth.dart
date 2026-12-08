@@ -7,6 +7,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'auth.dart';
 import 'oauth.dart';
 import 'pkce.dart';
 import 'tokens.dart';
@@ -34,7 +35,12 @@ class DesktopAuthService extends OAuthAuthService {
   String redirectUriFor(int port) => 'http://127.0.0.1:$port/callback';
 
   @visibleForTesting
-  Uri authorizeUrl({required String redirectUri, required String challenge, required String state}) {
+  Uri authorizeUrl({
+    required String redirectUri,
+    required String challenge,
+    required String state,
+    IdentityProvider provider = IdentityProvider.google,
+  }) {
     // Built by hand so scope is space-joined with '+', the form Cognito documents.
     final q = {
       'response_type': 'code',
@@ -44,8 +50,8 @@ class DesktopAuthService extends OAuthAuthService {
       'code_challenge': challenge,
       'code_challenge_method': 'S256',
       'state': state,
-      // Skip the Cognito provider chooser: Google is the only way in.
-      'identity_provider': 'Google',
+      // Skip the Cognito provider chooser: go straight to the chosen provider.
+      'identity_provider': provider.cognitoName,
     };
     return authorizeEndpoint.replace(
       query: q.entries.map((e) => '${e.key}=${Uri.encodeQueryComponent(e.value)}').join('&'),
@@ -53,7 +59,7 @@ class DesktopAuthService extends OAuthAuthService {
   }
 
   @override
-  Future<Tokens> authorize() async {
+  Future<Tokens> authorize(IdentityProvider provider) async {
     final verifier = codeVerifier(random);
     final state = randomState(random);
     final HttpServer server;
@@ -64,7 +70,8 @@ class DesktopAuthService extends OAuthAuthService {
     }
     try {
       final redirectUri = redirectUriFor(server.port);
-      final url = authorizeUrl(redirectUri: redirectUri, challenge: codeChallenge(verifier), state: state);
+      final url =
+          authorizeUrl(redirectUri: redirectUri, challenge: codeChallenge(verifier), state: state, provider: provider);
       if (!await launch(url)) throw const AuthException('Could not open the browser.');
       final code = await _awaitCode(server, state).timeout(
         timeout,
