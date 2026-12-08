@@ -7,27 +7,42 @@ import {
   type ConflictRes,
   DEFAULT_VAULT_SETTINGS,
   type DeleteAccountRes,
+  extractTasks,
   type HistoryEntry,
+  type Job,
+  MAX_IMPORT_BYTES,
+  MAX_PINS,
   type Me,
   type Note,
   type NoteMeta,
+  normalizePath,
   type Role,
+  type TrashedNote,
   type Tree,
   type VaultSettings,
   type VaultSummary,
+  type VaultTask,
 } from '@notes/core';
 import type { Fetcher } from '../api';
 import { setUploadTransport } from '../files/upload';
 import { parseWikilink, resolveWikilink } from '../links';
 import { mockSearch } from '../search/mockSearch';
 import { createMockSharing } from '../sharing/mock';
-import { handleFiles, mockUploadTransport } from './files';
+import {
+  fileTrash,
+  handleFiles,
+  mockFileUrlByName,
+  mockUploadTransport,
+  restoredName,
+  takeUpload,
+} from './files';
 import { seed } from './seed';
 
 export const MOCK_BANNER = 'notes-mock-in-memory-api';
 
 type Version = { version: number; body: string; updatedAt: string; updatedBy: string };
-type StoredNote = { id: string; path: string; versions: Version[] };
+type StoredNote = { id: string; path: string; versions: Version[]; publicToken?: string };
+type Trashed = { note: StoredNote; deletedAt: string; deletedBy: string; expiresAt: string };
 type Vault = {
   id: string;
   name: string;
@@ -37,7 +52,16 @@ type Vault = {
   settings: VaultSettings;
   /** The dev user's pins (per user per vault on the server). */
   pins: string[];
+  trash: Map<string, Trashed>;
 };
+
+/** Dev knobs: tests set jobMs to 0 so export/import jobs finish at once. */
+export const mockTiming = { jobMs: 1500 };
+const TRASH_MS = 30 * 86_400_000;
+/** token -> where the published note lives. */
+const published = new Map<string, { vaultId: string; noteId: string }>();
+type StoredJob = Job & { vaultId: string; readyAt: number; done: () => Job };
+const jobs = new Map<string, StoredJob>();
 
 const me = { id: 'u-dev', email: 'dev@example.test', name: 'Dev User' };
 const vaults = new Map<string, Vault>();
@@ -70,6 +94,7 @@ function metaOf(n: StoredNote): NoteMeta {
     version: v.version,
     updatedAt: v.updatedAt,
     updatedBy: v.updatedBy,
+    ...(n.publicToken ? { publicToken: n.publicToken } : {}),
   };
 }
 const noteOf = (n: StoredNote): Note => ({ ...metaOf(n), body: latest(n).body });
@@ -106,8 +131,85 @@ function newVault(id: string, name: string, role: Role): Vault {
     notes: new Map(),
     settings: { ...DEFAULT_VAULT_SETTINGS },
     pins: [],
+    trash: new Map(),
   };
 }
+function unpublish(n: StoredNote) {
+  if (n.publicToken) published.delete(n.publicToken);
+  delete n.publicToken;
+}
+/** M9: DELETE moves to the trash; the path is freed and the public link revoked. */
+function trashNote(v: Vault, n: StoredNote, by = me.id, at = Date.now()) {
+  unpublish(n);
+  v.notes.delete(n.id);
+  v.trash.set(n.id, {
+    note: n,
+    deletedAt: new Date(at).toISOString(),
+    deletedBy: by,
+    expiresAt: new Date(at + TRASH_MS).toISOString(),
+  });
+}
+const trashedOf = (t: Trashed): TrashedNote => ({
+  ...metaOf(t.note),
+  deletedAt: t.deletedAt,
+  deletedBy: t.deletedBy,
+  expiresAt: t.expiresAt,
+});
+function restoreNote(v: Vault, t: Trashed): NoteMeta {
+  const slash = t.note.path.lastIndexOf('/');
+  const folder = t.note.path.slice(0, slash + 1);
+  const name = t.note.path.slice(slash + 1);
+  let p = t.note.path;
+  for (let i = 1; pathTaken(v, p); i++) p = folder + restoredName(name, i);
+  t.note.path = p;
+  v.trash.delete(t.note.id);
+  v.notes.set(t.note.id, t.note);
+  addParents(v, p);
+  return metaOf(t.note);
+}
+const tasksOf = (v: Vault): VaultTask[] =>
+  [...v.notes.values()]
+    .sort((a, b) => a.path.localeCompare(b.path))
+    .flatMap((n) =>
+      extractTasks(latest(n).body).map((t) => ({
+        noteId: n.id,
+        path: n.path,
+        title: titleOf(n.path),
+        ...t,
+      })),
+    );
+function cleanFolder(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  if (raw.trim().replace(/^\/+|\/+$/g, '') === '') return '';
+  try {
+    return normalizePath(raw);
+  } catch {
+    return undefined;
+  }
+}
+function newJob(v: Vault, kind: Job['kind'], done: (job: Job) => Job): Job {
+  const job: Job = { id: newId('j'), kind, status: 'queued', createdAt: now() };
+  jobs.set(job.id, {
+    ...job,
+    vaultId: v.id,
+    readyAt: Date.now() + mockTiming.jobMs,
+    done: () => done(job),
+  });
+  return job;
+}
+/** Jobs run while nobody looks: queued, then running until readyAt, then done(). */
+function jobState(id: string, vaultId: string): Job | undefined {
+  const j = jobs.get(id);
+  if (!j || j.vaultId !== vaultId) return undefined;
+  const { vaultId: _v, readyAt, done, ...job } = j;
+  if (job.status === 'done' || job.status === 'failed') return job;
+  if (readyAt === Number.POSITIVE_INFINITY) return job;
+  if (Date.now() < readyAt) return { ...job, status: 'running' };
+  const finished = done();
+  jobs.set(id, { ...finished, vaultId, readyAt, done });
+  return finished;
+}
+
 const summaryOf = (v: Vault): VaultSummary => ({
   id: v.id,
   name: v.name,
@@ -120,6 +222,11 @@ for (const s of seed) {
   const v = newVault(s.id, s.name, s.role);
   for (const f of s.folders ?? []) v.folders.add(f);
   for (const [path, body] of s.notes) insertNote(v, path, body);
+  Object.assign(v.settings, s.settings);
+  for (const [path, body, by, daysAgo] of s.trashed ?? []) {
+    trashNote(v, insertNote(v, path, body, by), by, Date.now() - daysAgo * 86_400_000);
+  }
+  v.pins = (s.pins ?? []).flatMap((p) => [...v.notes.values()].find((n) => n.path === p)?.id ?? []);
   vaults.set(v.id, v);
 }
 
@@ -162,6 +269,7 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     };
     return json(200, out);
   }
+  if (seg[0] === 'public' && method === 'GET') return handlePublic(seg.slice(1));
   if (seg[0] !== 'vaults') return err(404, 'not_found');
   if (seg.length === 1 && method === 'POST') {
     const name = String(body.name ?? '').trim();
@@ -176,9 +284,33 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
 
   if (seg.length === 2 && method === 'PATCH') {
     if (!need('owner')) return err(403, 'role_too_low');
-    const name = String(body.name ?? '').trim();
-    if (!name) return err(400, 'name_required');
-    v.name = name;
+    if (body.name === undefined && body.settings === undefined) return err(400, 'invalid_body');
+    const next = { ...v.settings };
+    if (body.settings !== undefined) {
+      const s = body.settings as Partial<Record<keyof VaultSettings, unknown>>;
+      for (const key of ['dailyFolder', 'templatesFolder'] as const) {
+        if (s[key] === undefined) continue;
+        const f = cleanFolder(s[key]);
+        if (f === undefined) return err(400, 'invalid_path');
+        next[key] = f;
+      }
+      if (s.dailyFormat !== undefined) {
+        const f = String(s.dailyFormat).trim();
+        if (!f || /[\\:*?"<>|]/.test(f)) return err(400, 'invalid_body');
+        next.dailyFormat = f;
+      }
+      if (s.dailyTemplate !== undefined) {
+        const t = String(s.dailyTemplate ?? '').trim();
+        if (t) next.dailyTemplate = t;
+        else delete next.dailyTemplate;
+      }
+    }
+    if (body.name !== undefined) {
+      const name = String(body.name).trim();
+      if (!name) return err(400, 'name_required');
+      v.name = name;
+    }
+    v.settings = next;
     return json(200, summaryOf(v));
   }
   const res = seg[2];
@@ -218,6 +350,34 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   }
   // M5 attachments (mock/files.ts).
   if (res === 'files') return handleFiles(v.id, need, seg.slice(3), method, body, url);
+  if (res === 'trash') return handleTrash(v, need, seg.slice(3), method);
+  if (res === 'tasks' && method === 'GET') {
+    const status = url.searchParams.get('status') ?? 'open';
+    const tasks = tasksOf(v).filter((t) =>
+      status === 'all' ? true : status === 'done' ? t.done : !t.done,
+    );
+    return json(200, { tasks });
+  }
+  if (res === 'pins' && method === 'PUT') {
+    const ids = Array.isArray(body.noteIds) ? body.noteIds.map(String) : undefined;
+    if (!ids) return err(400, 'invalid_body');
+    if (ids.length > MAX_PINS) return err(400, 'too_many_pins');
+    v.pins = [...new Set(ids)].filter((id) => v.notes.has(id));
+    return json(200, { noteIds: v.pins });
+  }
+  if (res === 'export' && method === 'POST') {
+    const job = newJob(v, 'export', (j) => ({
+      ...j,
+      status: 'done',
+      url: URL.createObjectURL(new Blob(['mock export'], { type: 'application/zip' })),
+    }));
+    return json(202, { job });
+  }
+  if (res === 'import') return handleImport(v, need, seg.slice(3), method, body);
+  if (res === 'jobs' && method === 'GET') {
+    const job = jobState(seg[3] ?? '', v.id);
+    return job ? json(200, { job }) : err(404, 'job_not_found');
+  }
   if (res === 'search' && method === 'GET') {
     const q = (url.searchParams.get('q') ?? '').trim();
     if (!q) return err(400, 'invalid_query');
@@ -249,7 +409,7 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
       if (expected !== undefined && expected !== latest(n).version) {
         return json(409, { error: 'version_conflict', current: noteOf(n) } satisfies ConflictRes);
       }
-      v.notes.delete(n.id);
+      trashNote(v, n);
       return new Response(null, { status: 204 });
     }
     if (method === 'PUT') {
@@ -298,6 +458,19 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     n.versions.push({ version: expected + 1, body: ver.body, updatedAt: now(), updatedBy: me.id });
     return json(200, metaOf(n));
   }
+  if (sub === 'publish' && (method === 'POST' || method === 'DELETE')) {
+    if (!need('editor')) return err(403, 'role_too_low');
+    if (method === 'DELETE') {
+      unpublish(n);
+      return new Response(null, { status: 204 });
+    }
+    if (!n.publicToken) {
+      n.publicToken = `pub${newId('')}${Math.random().toString(36).slice(2, 10)}`;
+      published.set(n.publicToken, { vaultId: v.id, noteId: n.id });
+    }
+    const origin = globalThis.location?.origin ?? 'http://localhost:5173';
+    return json(200, { token: n.publicToken, url: `${origin}/p/${n.publicToken}` });
+  }
   if (sub === 'backlinks' && method === 'GET') {
     const all = [...v.notes.values()].map(metaOf);
     const notes = [...v.notes.values()]
@@ -310,6 +483,117 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     return json(200, { notes });
   }
   return err(404, 'not_found');
+}
+
+function handleTrash(
+  v: Vault,
+  need: (r: Role) => boolean,
+  rest: string[],
+  method: string,
+): Response {
+  const [kind, id, action] = rest;
+  if (!kind) {
+    if (method === 'GET') {
+      const notes = [...v.trash.values()]
+        .map(trashedOf)
+        .sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+      return json(200, { notes, files: fileTrash.list(v.id) });
+    }
+    if (method !== 'DELETE') return err(404, 'not_found');
+    if (!need('editor')) return err(403, 'forbidden');
+    v.trash.clear();
+    fileTrash.empty(v.id);
+    return new Response(null, { status: 204 });
+  }
+  if (!need('editor')) return err(403, 'forbidden');
+  if (kind === 'notes') {
+    const t = v.trash.get(id ?? '');
+    if (!t) return err(404, 'trash_not_found');
+    if (action === 'restore' && method === 'POST') return json(200, restoreNote(v, t));
+    if (!action && method === 'DELETE') {
+      v.trash.delete(t.note.id);
+      return new Response(null, { status: 204 });
+    }
+  }
+  if (kind === 'files') {
+    if (action === 'restore' && method === 'POST') {
+      const meta = fileTrash.restore(v.id, id ?? '');
+      return meta ? json(200, meta) : err(404, 'trash_not_found');
+    }
+    if (!action && method === 'DELETE') {
+      return fileTrash.purge(v.id, id ?? '')
+        ? new Response(null, { status: 204 })
+        : err(404, 'trash_not_found');
+    }
+  }
+  return err(404, 'not_found');
+}
+
+/** Pretend import: a real one unzips; the mock adds one note describing the upload. */
+function handleImport(
+  v: Vault,
+  need: (r: Role) => boolean,
+  rest: string[],
+  method: string,
+  body: Record<string, unknown>,
+): Response {
+  if (method !== 'POST') return err(404, 'not_found');
+  if (!need('editor')) return err(403, 'forbidden');
+  const [jobId, action] = rest;
+  if (!jobId) {
+    const size = body.size;
+    if (typeof size !== 'number' || !Number.isInteger(size) || size < 1) {
+      return err(400, 'invalid_body');
+    }
+    if (size > MAX_IMPORT_BYTES) return err(413, 'import_too_large');
+    const job = newJob(v, 'import', (j) => {
+      const zip = takeUpload(key);
+      if (!zip) return { ...j, status: 'failed', error: 'invalid_archive' };
+      let p = 'Imported/Import notes.md';
+      for (let i = 2; pathTaken(v, p); i++) p = `Imported/Import notes ${i}.md`;
+      insertNote(
+        v,
+        p,
+        `The mock API can't unzip, so this note stands in for the ${zip.size}-byte archive you imported.\n`,
+      );
+      return { ...j, status: 'done', stats: { notes: 1, files: 0, skipped: 0, renamed: 0 } };
+    });
+    const key = `imports/${v.id}/${job.id}.zip`;
+    const stored = jobs.get(job.id);
+    if (stored) stored.readyAt = Number.POSITIVE_INFINITY; // waits for /start
+    return json(201, {
+      job,
+      upload: {
+        url: `mock-upload:${key}`,
+        fields: { key, Policy: 'mock', 'X-Amz-Signature': 'mock' },
+      },
+    });
+  }
+  const j = jobs.get(jobId);
+  if (!j || j.vaultId !== v.id || action !== 'start') return err(404, 'job_not_found');
+  j.readyAt = Date.now() + mockTiming.jobMs;
+  return json(202, { job: jobState(jobId, v.id) });
+}
+
+/** GET /api/public/{token}[/files/{name}]: no auth, like the real route. */
+function handlePublic(rest: string[]): Response {
+  const [token, files, name] = rest;
+  const where = published.get(token ?? '');
+  const v = where && vaults.get(where.vaultId);
+  const n = where && v?.notes.get(where.noteId);
+  if (!n || !v) return err(404, 'not_found');
+  const robots = { 'X-Robots-Tag': 'noindex' };
+  if (!files) {
+    const { title, updatedAt } = metaOf(n);
+    return json(200, { title, body: latest(n).body, updatedAt }, robots);
+  }
+  if (files !== 'files' || !name || rest.length > 3) return err(404, 'not_found');
+  const embedded = [...latest(n).body.matchAll(/!\[\[([^[\]\n|#]+)[^\]\n]*\]\]/g)].some(
+    (m) => (m[1] ?? '').trim().toLowerCase() === name.toLowerCase(),
+  );
+  const to = embedded ? mockFileUrlByName(v.id, name) : undefined;
+  if (!to) return err(404, 'not_found');
+  return new Response(null, { status: 302, headers: { Location: to, ...robots } });
 }
 
 /** Pretend another device saved the open note, so the next autosave hits a 409. */
