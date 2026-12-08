@@ -13,6 +13,7 @@ import {
   MAX_BATCH_NOTES,
   MAX_IMPORT_BYTES,
   MAX_PINS,
+  type McpConnection,
   type Me,
   type Note,
   type NoteMeta,
@@ -281,6 +282,8 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     return json(200, out);
   }
   if (seg[0] === 'public' && method === 'GET') return handlePublic(seg.slice(1));
+  if (seg[0] === 'mcp' && seg[1] === 'connections')
+    return handleMcpConnections(method, seg.slice(2));
   if (seg[0] !== 'vaults') return err(404, 'not_found');
   if (seg.length === 1 && method === 'POST') {
     const name = String(body.name ?? '').trim();
@@ -638,6 +641,55 @@ function handleImport(
   if (!j || j.vaultId !== v.id || action !== 'start') return err(404, 'job_not_found');
   j.readyAt = Date.now() + mockTiming.jobMs;
   return json(202, { job: jobState(jobId, v.id) });
+}
+
+/** Claude connections: one pending (to try Approve) and one approved, like a fresh sign-in. */
+const HOUR = 3_600_000;
+const mcpConns: McpConnection[] = [
+  {
+    id: 'conn-pending',
+    status: 'pending',
+    createdAt: new Date(Date.now() - 2 * 60_000).toISOString(),
+  },
+  {
+    id: 'conn-approved',
+    status: 'approved',
+    createdAt: new Date(Date.now() - 72 * HOUR).toISOString(),
+    approvedAt: new Date(Date.now() - 72 * HOUR).toISOString(),
+    lastUsedAt: new Date(Date.now() - 3 * HOUR).toISOString(),
+  },
+];
+
+/** GET /api/mcp/connections, POST .../{id}/approve|revoke (packages/core "MCP connections"). */
+function handleMcpConnections(method: string, rest: string[]): Response {
+  if (rest.length === 0 && method === 'GET') {
+    const live = mcpConns.filter(
+      (c) => c.status !== 'pending' || Date.now() - Date.parse(c.createdAt) < 24 * HOUR,
+    );
+    const rank = (c: McpConnection) => (c.status === 'pending' ? 0 : 1);
+    const connections = [...live].sort(
+      (a, b) => rank(a) - rank(b) || b.createdAt.localeCompare(a.createdAt),
+    );
+    return json(200, { connections });
+  }
+  const [id, action] = rest;
+  if (rest.length !== 2 || method !== 'POST' || (action !== 'approve' && action !== 'revoke')) {
+    return err(404, 'not_found');
+  }
+  const i = mcpConns.findIndex((c) => c.id === id);
+  const c = mcpConns[i];
+  if (!c) return err(404, 'connection_not_found');
+  let next: McpConnection;
+  if (action === 'approve') {
+    if (c.status !== 'pending') return err(409, 'connection_state');
+    if (Date.now() - Date.parse(c.createdAt) >= 24 * HOUR) return err(409, 'connection_expired');
+    next = { ...c, status: 'approved', approvedAt: now() };
+  } else {
+    if (c.status === 'revoked') return err(409, 'connection_state');
+    next = { ...c, status: 'revoked', revokedAt: now() };
+  }
+  mcpConns[i] = next;
+  return json(200, { connection: next });
 }
 
 /** GET /api/public/{token}[/files/{name}]: no auth, like the real route. */

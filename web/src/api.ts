@@ -22,6 +22,8 @@ import type {
   ImportStartRes,
   InviteReq,
   JobRes,
+  McpConnectionRes,
+  McpConnectionsRes,
   Me,
   Member,
   MembersRes,
@@ -322,6 +324,13 @@ export function createApi(fetcher: Fetcher, publicFetcher: Fetcher = anonymousFe
     startImport: (vaultId: string, jobId: string) =>
       post<JobRes>(`${vault(vaultId)}/import/${enc(jobId)}/start`),
     job: (vaultId: string, jobId: string) => get<JobRes>(`${vault(vaultId)}/jobs/${enc(jobId)}`),
+
+    // Claude (MCP) connection approval.
+    mcpConnections: () => get<McpConnectionsRes>('/api/mcp/connections'),
+    approveMcpConnection: (id: string) =>
+      post<McpConnectionRes>(`/api/mcp/connections/${enc(id)}/approve`),
+    revokeMcpConnection: (id: string) =>
+      post<McpConnectionRes>(`/api/mcp/connections/${enc(id)}/revoke`),
   };
 }
 
