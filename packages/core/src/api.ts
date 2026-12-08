@@ -333,3 +333,47 @@ export type JobRes = { job: Job };
 /** 409 body of POST export / import while a job of that kind is queued or running. */
 export type JobRunningRes = { error: 'job_running'; jobId: string };
 export type ImportStartRes = { job: Job; upload: { url: string; fields: Record<string, string> } };
+
+/* ------------------------------------------------------------------------------------------
+ * M10 — offline-first and live sync
+ *
+ * Clients keep a local copy of each vault (tree + note bodies) and an outbox of offline
+ * writes, and poll for changes. Two server additions; nothing else changes.
+ *
+ *   GET  /api/vaults/{vaultId}/tree   (unchanged body) now sends `ETag: "<hex>"` (a hash of
+ *        the exact response body; strong, quoted). A request with a matching
+ *        `If-None-Match` gets 304 with no body. Clients poll it about every 30 s while
+ *        visible/foregrounded, and at once on focus/online/resume.
+ *   POST /api/vaults/{vaultId}/notes-batch   NotesBatchReq -> NotesBatchRes   (viewer)
+ *        Up to MAX_BATCH_NOTES ids (deduped; more -> 400 invalid_body). Returns current
+ *        notes (same shape as GET note, pinned to their current version). Ids that don't
+ *        exist, are trashed or are not in this vault go to `missing`. If the response would
+ *        exceed BATCH_RESPONSE_BYTES, the remaining ids go to `deferred` (in request
+ *        order) and the client asks again for them. At least one note is always returned
+ *        when any exist, even if it alone exceeds the budget.
+ *
+ * Client sync model (web and Flutter, same rules):
+ *  - The local store is per signed-in user (keyed by user id) and is wiped on sign-out
+ *    and on account deletion, like drafts.
+ *  - Sync: fetch tree (If-None-Match). For every note whose version differs from the local
+ *    copy (or is missing locally), fetch bodies via notes-batch; delete local notes absent
+ *    from the tree (unless they have pending outbox entries). Attachments are not cached
+ *    beyond what the browser/http cache already keeps.
+ *  - Offline writes allowed: edit an existing note's body, create a new note. Everything
+ *    else (rename/move, delete/trash, folders, uploads, publish, pins, members, settings,
+ *    import/export, history/restore) is online-only and disabled while offline.
+ *  - Outbox entries: { kind:'save', noteId, baseVersion, body } (coalesced per note: last
+ *    body wins, baseVersion is the first) and { kind:'create', tempId, path, body }.
+ *    Replayed in order when online: save -> PUT with If-Match baseVersion; a 409
+ *    version_conflict goes to the existing conflict flow (the local text becomes a draft;
+ *    nothing is silently overwritten). create -> POST notes; 409 path_taken retries as
+ *    "<name> 2.md", "<name> 3.md"...; then later outbox entries/open editors referring to
+ *    tempId switch to the real id.
+ *  - Reads while offline come from the local copy; full-text search, backlinks, tags,
+ *    tasks, trash and history need the network (title search works offline).
+ * ---------------------------------------------------------------------------------------- */
+export const MAX_BATCH_NOTES = 100;
+/** Server-side budget for one notes-batch response (Lambda's limit is 6 MB). */
+export const BATCH_RESPONSE_BYTES = 4 * 1024 * 1024;
+export type NotesBatchReq = { ids: string[] };
+export type NotesBatchRes = { notes: Note[]; missing: string[]; deferred: string[] };
