@@ -18,7 +18,7 @@ beforeAll(() => {
     zoneName: 'magj.dev',
   });
   t = Template.fromStack(stack);
-});
+}, 60_000);
 
 describe('NotesStack', () => {
   it('table: PK/SK, GSI1, on-demand, PITR', () => {
@@ -159,12 +159,28 @@ describe('NotesStack', () => {
       'GET /api/vaults/{vaultId}/files/{fileId}/url',
       'DELETE /api/vaults/{vaultId}/files/{fileId}',
       'GET /api/vaults/{vaultId}/search',
+      // M9: pins, trash, tasks, publish, export/import jobs
+      'PUT /api/vaults/{vaultId}/pins',
+      'GET /api/vaults/{vaultId}/trash',
+      'DELETE /api/vaults/{vaultId}/trash',
+      'POST /api/vaults/{vaultId}/trash/notes/{noteId}/restore',
+      'DELETE /api/vaults/{vaultId}/trash/notes/{noteId}',
+      'POST /api/vaults/{vaultId}/trash/files/{fileId}/restore',
+      'DELETE /api/vaults/{vaultId}/trash/files/{fileId}',
+      'GET /api/vaults/{vaultId}/tasks',
+      'POST /api/vaults/{vaultId}/notes/{noteId}/publish',
+      'DELETE /api/vaults/{vaultId}/notes/{noteId}/publish',
+      'POST /api/vaults/{vaultId}/export',
+      'POST /api/vaults/{vaultId}/import',
+      'POST /api/vaults/{vaultId}/import/{jobId}/start',
+      'GET /api/vaults/{vaultId}/jobs/{jobId}',
     ];
     for (const RouteKey of routeKeys) {
       t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey, AuthorizationType: 'JWT' });
     }
     const all = Object.values(t.findResources('AWS::ApiGatewayV2::Route'));
-    expect(all).toHaveLength(routeKeys.length + SHARING_ROUTES.length + 2); // + GET/DELETE /api/me
+    // + GET/DELETE /api/me + the two unauthenticated public-link routes (m9-stack.test.ts)
+    expect(all).toHaveLength(routeKeys.length + SHARING_ROUTES.length + 2 + 2);
   });
 
   it('every M7 sharing route exists behind the JWT authorizer, on the notes API Lambda', () => {

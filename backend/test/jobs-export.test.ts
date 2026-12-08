@@ -1,0 +1,205 @@
+import { randomBytes } from 'node:crypto';
+import { Readable } from 'node:stream';
+import {
+  CompleteMultipartUploadCommand,
+  CreateMultipartUploadCommand,
+  GetObjectCommand,
+  type GetObjectCommandInput,
+  PutObjectCommand,
+  type PutObjectCommandInput,
+  S3Client,
+  UploadPartCommand,
+  type UploadPartCommandInput,
+} from '@aws-sdk/client-s3';
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { mockClient } from 'aws-sdk-client-mock';
+import { beforeEach, describe, expect, it } from 'vitest';
+import * as yauzl from 'yauzl';
+import { type FakeTable, fakeTable } from './fake-ddb';
+
+process.env.TABLE_NAME = 'T';
+process.env.DATA_BUCKET = 'B';
+process.env.AWS_REGION = 'us-east-1';
+const { handler } = await import('../src/jobs/export');
+
+const ddb = mockClient(DynamoDBDocumentClient);
+const s3 = mockClient(S3Client);
+let table: FakeTable;
+/** Object store: `${Key}@${VersionId ?? ''}` -> body. */
+let objects: Map<string, string>;
+
+const ctx = { getRemainingTimeInMillis: () => 900_000 };
+
+function note(id: string, path: string, s3VersionId: string) {
+  table.put({ PK: 'VAULT#v1', SK: `NOTE#${id}`, type: 'Note', id, path, s3VersionId, version: 2 });
+}
+function file(id: string, name: string, status = 'ready') {
+  table.put({ PK: 'VAULT#v1', SK: `FILE#${id}`, type: 'File', id, name, status });
+}
+function job(status = 'queued') {
+  table.put({
+    PK: 'VAULT#v1',
+    SK: 'JOB#j1',
+    id: 'j1',
+    kind: 'export',
+    status,
+    createdAt: 'x',
+    createdBy: 'u1',
+  });
+}
+const jobItem = () => table.get('VAULT#v1', 'JOB#j1');
+
+async function unzip(buf: Buffer): Promise<Record<string, string>> {
+  const zip = await yauzl.fromBufferPromise(buf, { lazyEntries: true });
+  const out: Record<string, string> = {};
+  for await (const entry of zip.eachEntry()) {
+    const chunks: Buffer[] = [];
+    for await (const c of await zip.openReadStreamPromise(entry)) chunks.push(c as Buffer);
+    out[entry.fileName] = Buffer.concat(chunks).toString('utf8');
+  }
+  return out;
+}
+
+function uploaded(): { key: string; body: Buffer } {
+  const calls = s3.commandCalls(PutObjectCommand);
+  expect(calls).toHaveLength(1);
+  const input = calls[0]!.args[0].input as PutObjectCommandInput;
+  return { key: input.Key as string, body: Buffer.from(input.Body as Uint8Array) };
+}
+
+beforeEach(() => {
+  ddb.reset();
+  s3.reset();
+  table = fakeTable(ddb);
+  objects = new Map();
+  table.put({ PK: 'VAULT#v1', SK: 'META', id: 'v1', name: 'V', ownerId: 'u1' });
+  s3.on(GetObjectCommand).callsFake((input: GetObjectCommandInput) => {
+    const body = objects.get(`${input.Key}@${input.VersionId ?? ''}`);
+    if (body === undefined) throw Object.assign(new Error('nope'), { name: 'NoSuchKey' });
+    return { Body: Readable.from([Buffer.from(body)]) };
+  });
+  s3.on(PutObjectCommand).resolves({ ETag: '"e"' });
+});
+
+describe('ExportFn', () => {
+  it('zips every note at its pinned version and ready attachments under attachments/', async () => {
+    job();
+    note('n1', 'a.md', 'sv-a');
+    note('n2', 'Projects/b.md', 'sv-b');
+    objects.set('vaults/v1/notes/n1.md@sv-a', '# A');
+    objects.set('vaults/v1/notes/n1.md@', 'LATEST, must not be used');
+    objects.set('vaults/v1/notes/n2.md@sv-b', 'see [[a]]');
+    file('f1', 'pic.png');
+    file('f2', 'pending.png', 'pending');
+    objects.set('vaults/v1/files/f1@', 'PNGDATA');
+    // Trashed note: not under NOTE#, never exported.
+    table.put({ PK: 'VAULT#v1', SK: 'TRASH#NOTE#n3', id: 'n3', path: 'gone.md', s3VersionId: 's' });
+    table.put({ PK: 'VAULT#v1', SK: 'NOTEVER#n1#00000001', s3VersionId: 'old' });
+    table.put({ PK: 'VAULT#v1', SK: 'FILENAME#pic.png', fileId: 'f1' });
+
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    const { key, body } = uploaded();
+    expect(key).toBe('exports/v1/j1.zip');
+    expect(await unzip(body)).toEqual({
+      'a.md': '# A',
+      'Projects/b.md': 'see [[a]]',
+      'attachments/pic.png': 'PNGDATA',
+    });
+    expect(jobItem()).toMatchObject({
+      status: 'done',
+      stats: { notes: 2, files: 1, skipped: 0, renamed: 0 },
+    });
+    expect(jobItem()?.finishedAt).toBeDefined();
+  });
+
+  it('a large export streams as a multipart upload', async () => {
+    job();
+    file('f1', 'big.bin');
+    const big = randomBytes(4.5 * 1024 * 1024).toString('base64'); // 6 MB: two parts
+    objects.set('vaults/v1/files/f1@', big);
+    const parts = new Map<number, Buffer>();
+    s3.on(CreateMultipartUploadCommand).resolves({ UploadId: 'up1' });
+    s3.on(UploadPartCommand).callsFake(async (input: UploadPartCommandInput) => {
+      const body = input.Body as Uint8Array | Readable;
+      let buf: Buffer;
+      if (body instanceof Uint8Array) buf = Buffer.from(body);
+      else {
+        const chunks: Buffer[] = [];
+        for await (const c of body) chunks.push(Buffer.from(c as Uint8Array));
+        buf = Buffer.concat(chunks);
+      }
+      parts.set(input.PartNumber as number, buf);
+      return { ETag: `"p${input.PartNumber}"` };
+    });
+    s3.on(CompleteMultipartUploadCommand).resolves({});
+
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    expect(s3.commandCalls(CreateMultipartUploadCommand)[0]!.args[0].input.Key).toBe(
+      'exports/v1/j1.zip',
+    );
+    expect(parts.size).toBeGreaterThan(1);
+    const whole = Buffer.concat([...parts.entries()].sort((a, b) => a[0] - b[0]).map((p) => p[1]));
+    expect((await unzip(whole))['attachments/big.bin']).toBe(big);
+  });
+
+  it('an empty vault exports an empty zip', async () => {
+    job();
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    expect(await unzip(uploaded().body)).toEqual({});
+  });
+
+  it('a duplicate delivery (job no longer queued) does nothing', async () => {
+    job('running');
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('skipped');
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
+  });
+
+  it('a missing object fails the job with internal, no partial zip left', async () => {
+    job();
+    note('n1', 'a.md', 'sv-a');
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('failed');
+    expect(jobItem()).toMatchObject({ status: 'failed', error: 'internal' });
+  });
+
+  it('a vault being deleted fails with forbidden', async () => {
+    job();
+    table.put({ PK: 'VAULT#v1', SK: 'META', id: 'v1', deleting: 'x' });
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('failed');
+    expect(jobItem()).toMatchObject({ status: 'failed', error: 'forbidden' });
+  });
+
+  it('runs out of time mid-export: marked failed with timeout', async () => {
+    job();
+    note('n1', 'a.md', 'sv-a');
+    s3.on(GetObjectCommand).callsFake(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+      return { Body: Readable.from([Buffer.from('slow')]) };
+    });
+    const { runLimits } = await import('../src/jobs/run');
+    const reserve = runLimits.reserveMs;
+    runLimits.reserveMs = 950; // 50 ms of budget
+    try {
+      const res = await handler({ vaultId: 'v1', jobId: 'j1' }, {
+        getRemainingTimeInMillis: () => 1000,
+      } as never);
+      expect(res).toBe('failed');
+      expect(jobItem()).toMatchObject({ status: 'failed', error: 'timeout' });
+    } finally {
+      runLimits.reserveMs = reserve;
+    }
+  });
+
+  it('no time left at all: failed with timeout before any work', async () => {
+    job();
+    const res = await handler({ vaultId: 'v1', jobId: 'j1' }, {
+      getRemainingTimeInMillis: () => 1000,
+    } as never);
+    expect(res).toBe('failed');
+    expect(jobItem()).toMatchObject({ status: 'failed', error: 'timeout' });
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
+  });
+
+  it('a bad event is ignored', async () => {
+    expect(await handler({ vaultId: 'v1' }, ctx as never)).toBe('skipped');
+  });
+});

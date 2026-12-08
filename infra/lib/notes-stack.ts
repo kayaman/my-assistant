@@ -4,6 +4,7 @@ import {
   Duration,
   RemovalPolicy,
   SecretValue,
+  Size,
   Stack,
   type StackProps,
 } from 'aws-cdk-lib';
@@ -19,7 +20,7 @@ import * as ddb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import { SqsDestination } from 'aws-cdk-lib/aws-lambda-destinations';
-import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
+import { DynamoEventSource, SqsDlq, SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import { NodejsFunction, OutputFormat } from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as targets from 'aws-cdk-lib/aws-route53-targets';
@@ -39,6 +40,10 @@ export interface NotesStackProps extends StackProps {
 }
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
+
+/** Per-route throttling of the unauthenticated public-link routes (requests/s, burst). */
+const PUBLIC_RATE = 20;
+const PUBLIC_BURST = 40;
 
 export class NotesStack extends Stack {
   constructor(scope: Construct, id: string, props: NotesStackProps) {
@@ -61,8 +66,11 @@ export class NotesStack extends Stack {
       sortKey: { name: 'SK', type: ddb.AttributeType.STRING },
       billingMode: ddb.BillingMode.PAY_PER_REQUEST,
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
-      // Account-deletion tombstones (USER#sub / DELETED) expire on their own.
+      // Account-deletion tombstones (USER#sub / DELETED), trash items (30 d) and jobs (7 d)
+      // expire on their own.
       timeToLiveAttribute: 'expiresAt',
+      // M9: TTL removals of TRASH# items reach TrashExpiryFn, which purges their S3 data.
+      stream: ddb.StreamViewType.NEW_AND_OLD_IMAGES,
       removalPolicy,
     });
     table.addGlobalSecondaryIndex({
@@ -89,6 +97,19 @@ export class NotesStack extends Stack {
         },
       ],
     });
+    // M9 export/import zips are transient: a day is plenty to download or to start the import.
+    for (const [id, prefix] of [
+      ['ExpireExports', 'exports/'],
+      ['ExpireImports', 'imports/'],
+    ] as const) {
+      dataBucket.addLifecycleRule({
+        id,
+        prefix,
+        expiration: Duration.days(1),
+        noncurrentVersionExpiration: Duration.days(1),
+        abortIncompleteMultipartUploadAfter: Duration.days(1),
+      });
+    }
 
     // ---- auth ----
     const pool = new cognito.UserPool(this, 'Users', {
@@ -378,9 +399,19 @@ export class NotesStack extends Stack {
     indexerFn.addEventSource(
       new SqsEventSource(indexQueue, { batchSize: 10, reportBatchItemFailures: true }),
     );
-    table.grantReadData(indexerFn);
+    // M9: the indexer also relinks renamed notes (saving them as new versions, which enqueues
+    // more index work) and writes vaults/{v}/tasks/index.json next to the search index.
+    table.grantReadWriteData(indexerFn);
     dataBucket.grantRead(indexerFn);
-    dataBucket.grantPut(indexerFn, 'vaults/*/search/*');
+    dataBucket.grantPut(indexerFn, 'vaults/*');
+    indexerFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:GetObjectVersion', 's3:DeleteObject', 's3:DeleteObjectVersion'],
+        resources: [dataBucket.arnForObjects('vaults/*')],
+      }),
+    );
+    indexQueue.grantSendMessages(indexerFn);
+    indexerFn.addEnvironment('INDEX_QUEUE_URL', indexQueue.queueUrl);
     indexQueue.grantSendMessages(apiFn);
     apiFn.addEnvironment('INDEX_QUEUE_URL', indexQueue.queueUrl);
     // Every index save is a new object version; keep only a day of old ones (tagged by the
@@ -390,12 +421,242 @@ export class NotesStack extends Stack {
       tagFilters: { kind: 'search-index' },
       noncurrentVersionExpiration: Duration.days(1),
     });
+    // M9: same for the tasks index (vaults/{v}/tasks/index.json), if the indexer tags it so.
+    dataBucket.addLifecycleRule({
+      id: 'ExpireOldTasksIndexVersions',
+      tagFilters: { kind: 'tasks-index' },
+      noncurrentVersionExpiration: Duration.days(1),
+    });
     api.addRoutes({
       path: `${v}/search`,
       methods: [GET],
       integration: apiInt,
       authorizer,
     });
+
+    // ---- M9: power features ----
+    // Trash, tasks, pins, publish and job routes all run in the notes API Lambda.
+    apiFn.addEnvironment('PUBLIC_BASE_URL', `https://${domain}`);
+    const m9Routes: [string, apigw.HttpMethod[]][] = [
+      [`${v}/pins`, [PUT]],
+      [`${v}/trash`, [GET, DELETE]],
+      [`${v}/trash/notes/{noteId}/restore`, [POST]],
+      [`${v}/trash/notes/{noteId}`, [DELETE]],
+      [`${v}/trash/files/{fileId}/restore`, [POST]],
+      [`${v}/trash/files/{fileId}`, [DELETE]],
+      [`${v}/tasks`, [GET]],
+      [`${n}/publish`, [POST, DELETE]],
+      [`${v}/export`, [POST]],
+      [`${v}/import`, [POST]],
+      [`${v}/import/{jobId}/start`, [POST]],
+      [`${v}/jobs/{jobId}`, [GET]],
+    ];
+    for (const [path, methods] of m9Routes) {
+      api.addRoutes({ path, methods, integration: apiInt, authorizer });
+    }
+
+    // Export/import workers: invoked asynchronously by the API (one event per job). No Lambda
+    // retries: the handler marks the job failed itself, and a retry would only find it running.
+    const jobFn = (id: string, entry: string, extra: Partial<lambda.FunctionOptions> = {}) =>
+      new NodejsFunction(this, id, {
+        entry: here(entry),
+        handler: 'handler',
+        runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
+        memorySize: 1024,
+        timeout: Duration.minutes(15),
+        projectRoot: here('../..'),
+        depsLockFilePath: here('../../pnpm-lock.yaml'),
+        bundling: {
+          format: OutputFormat.ESM,
+          minify: true,
+          sourceMap: true,
+          // yazl/yauzl are CommonJS and require() node builtins; give the ESM bundle a require.
+          banner:
+            "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);",
+        },
+        environment: {
+          TABLE_NAME: table.tableName,
+          DATA_BUCKET: dataBucket.bucketName,
+          NODE_OPTIONS: '--enable-source-maps',
+        },
+        retryAttempts: 0,
+        ...extra,
+      });
+    const exportFn = jobFn('ExportFn', '../../backend/src/jobs/export.ts');
+    const importFn = jobFn('ImportFn', '../../backend/src/jobs/import.ts', {
+      // The uploaded zip (<= 500 MB) is copied to /tmp before it is read.
+      ephemeralStorageSize: Size.mebibytes(2048),
+    });
+    table.grantReadWriteData(exportFn);
+    exportFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:GetObject', 's3:GetObjectVersion'],
+        resources: [dataBucket.arnForObjects('vaults/*')],
+      }),
+    );
+    exportFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:PutObject', 's3:AbortMultipartUpload'],
+        resources: [dataBucket.arnForObjects('exports/*')],
+      }),
+    );
+    table.grantReadWriteData(importFn);
+    importFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: [
+          's3:GetObject',
+          's3:GetObjectVersion',
+          's3:DeleteObject',
+          's3:DeleteObjectVersion',
+        ],
+        resources: [dataBucket.arnForObjects('imports/*')],
+      }),
+    );
+    // Notes and attachments are created through the same repo code as the API.
+    importFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: [
+          's3:PutObject',
+          's3:AbortMultipartUpload',
+          's3:GetObject',
+          's3:GetObjectVersion',
+          's3:DeleteObject',
+          's3:DeleteObjectVersion',
+        ],
+        resources: [dataBucket.arnForObjects('vaults/*')],
+      }),
+    );
+    importFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:ListBucketVersions'],
+        resources: [dataBucket.bucketArn],
+      }),
+    );
+    indexQueue.grantSendMessages(importFn);
+    importFn.addEnvironment('INDEX_QUEUE_URL', indexQueue.queueUrl);
+
+    exportFn.grantInvoke(apiFn);
+    importFn.grantInvoke(apiFn);
+    apiFn.addEnvironment('EXPORT_FUNCTION_NAME', exportFn.functionName);
+    apiFn.addEnvironment('IMPORT_FUNCTION_NAME', importFn.functionName);
+    // Presigned import POST and its HeadObject check; presigned GET of a finished export.
+    apiFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:PutObject', 's3:GetObject'],
+        resources: [dataBucket.arnForObjects('imports/*')],
+      }),
+    );
+    apiFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:GetObject'],
+        resources: [dataBucket.arnForObjects('exports/*')],
+      }),
+    );
+
+    // Public read-only links: no authorizer, their own small read-only Lambda, rate limited.
+    const publicFn = new NodejsFunction(this, 'PublicFn', {
+      entry: here('../../backend/src/handlers/public.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 256,
+      timeout: Duration.seconds(10),
+      projectRoot: here('../..'),
+      depsLockFilePath: here('../../pnpm-lock.yaml'),
+      bundling: { format: OutputFormat.ESM, minify: true, sourceMap: true },
+      environment: {
+        TABLE_NAME: table.tableName,
+        DATA_BUCKET: dataBucket.bucketName,
+        PUBLIC_BASE_URL: `https://${domain}`,
+        NODE_OPTIONS: '--enable-source-maps',
+      },
+    });
+    table.grantReadData(publicFn);
+    publicFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:GetObject', 's3:GetObjectVersion'],
+        resources: [dataBucket.arnForObjects('vaults/*')],
+      }),
+    );
+    const publicInt = new HttpLambdaIntegration('PublicInt', publicFn);
+    const publicRouteKeys = ['GET /api/public/{token}', 'GET /api/public/{token}/files/{name}'];
+    const publicRoutes = [
+      ...api.addRoutes({ path: '/api/public/{token}', methods: [GET], integration: publicInt }),
+      ...api.addRoutes({
+        path: '/api/public/{token}/files/{name}',
+        methods: [GET],
+        integration: publicInt,
+      }),
+    ];
+    const defaultStage = api.defaultStage?.node.defaultChild as apigw.CfnStage | undefined;
+    if (!defaultStage) throw new Error('HTTP API has no default stage');
+    // RouteSettings is untyped JSON in the L1, so it is passed through as is: CloudFormation
+    // casing.
+    defaultStage.routeSettings = Object.fromEntries(
+      publicRouteKeys.map((key) => [
+        key,
+        { ThrottlingRateLimit: PUBLIC_RATE, ThrottlingBurstLimit: PUBLIC_BURST },
+      ]),
+    );
+    // Route settings may only name routes that already exist.
+    for (const r of publicRoutes) defaultStage.node.addDependency(r);
+
+    // Trash expiry: the table's TTL deletes TRASH# items after 30 days; their S3 objects and
+    // note versions are purged from the stream. Only TTL removals (the DynamoDB service
+    // principal) of TRASH# items reach the function.
+    const trashExpiryDlq = new sqs.Queue(this, 'TrashExpiryDlq', {
+      retentionPeriod: Duration.days(14),
+      enforceSSL: true,
+    });
+    const trashExpiryFn = new NodejsFunction(this, 'TrashExpiryFn', {
+      entry: here('../../backend/src/handlers/trashExpiry.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 512,
+      timeout: Duration.minutes(5),
+      projectRoot: here('../..'),
+      depsLockFilePath: here('../../pnpm-lock.yaml'),
+      bundling: { format: OutputFormat.ESM, minify: true, sourceMap: true },
+      environment: {
+        TABLE_NAME: table.tableName,
+        DATA_BUCKET: dataBucket.bucketName,
+        NODE_OPTIONS: '--enable-source-maps',
+      },
+    });
+    trashExpiryFn.addEventSource(
+      new DynamoEventSource(table, {
+        startingPosition: lambda.StartingPosition.TRIM_HORIZON,
+        batchSize: 25,
+        bisectBatchOnError: true,
+        retryAttempts: 5,
+        onFailure: new SqsDlq(trashExpiryDlq),
+        filters: [
+          lambda.FilterCriteria.filter({
+            eventName: lambda.FilterRule.isEqual('REMOVE'),
+            userIdentity: {
+              type: lambda.FilterRule.isEqual('Service'),
+              principalId: lambda.FilterRule.isEqual('dynamodb.amazonaws.com'),
+            },
+            dynamodb: { OldImage: { SK: { S: lambda.FilterRule.beginsWith('TRASH#') } } },
+          }),
+        ],
+      }),
+    );
+    table.grantReadWriteData(trashExpiryFn);
+    trashExpiryFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:DeleteObject', 's3:DeleteObjectVersion'],
+        resources: [dataBucket.arnForObjects('vaults/*')],
+      }),
+    );
+    trashExpiryFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:ListBucketVersions'],
+        resources: [dataBucket.bucketArn],
+      }),
+    );
 
     // ---- web + cdn ----
     const webBucket = new s3.Bucket(this, 'WebBucket', {
