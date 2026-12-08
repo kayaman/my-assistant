@@ -1,6 +1,23 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { call, mkFile, mkNote, type World, world } from './harness';
 
+const purgeFn = (await import('../src/handlers/purge')).handler;
+const purgeCtx = {
+  getRemainingTimeInMillis: () => 900_000,
+  invokedFunctionArn: 'arn:aws:lambda:us-east-1:111:function:purge',
+};
+/** Delivers every PurgeQueue message sent so far to PurgeFn (as SQS records, batch size 1). */
+async function drainPurgeQueue(from = 0) {
+  const msgs = w.purgeSent().slice(from);
+  for (const [i, m] of msgs.entries()) {
+    await purgeFn(
+      { Records: [{ messageId: `m${i}`, body: JSON.stringify(m) }] } as never,
+      purgeCtx,
+    );
+  }
+  return msgs;
+}
+
 let w: World;
 beforeEach(() => {
   w = world();
@@ -246,7 +263,7 @@ describe('restore', () => {
 });
 
 describe('purge', () => {
-  it('one note: trash item, history and every S3 version go', async () => {
+  it('one note: 204 at once, hidden and unrestorable; PurgeFn then deletes history, versions, item last', async () => {
     const n = await mkNote('a.md', '1');
     await call('PUT /api/vaults/{vaultId}/notes/{noteId}', {
       params: { noteId: n.id },
@@ -257,6 +274,19 @@ describe('purge', () => {
     await trashNote(n.id);
     const res = await call(PURGE_NOTE, { params: { noteId: n.id }, sub: 'u2' });
     expect(res.status).toBe(204);
+
+    // The API only marks the item and hands the work to PurgeFn.
+    const t = w.table.get('VAULT#v1', `TRASH#NOTE#${n.id}`);
+    expect(t).toMatchObject({ purging: true });
+    expect(Number(t?.expiresAt)).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+    expect(sks()).toContain(`NOTEVER#${n.id}#00000001`);
+    expect(w.purgeSent()).toEqual([{ kind: 'trash', vaultId: 'v1', sk: `TRASH#NOTE#${n.id}` }]);
+    expect((await call(TRASH)).json.notes).toEqual([]);
+    const r = await call(RESTORE_NOTE, { params: { noteId: n.id } });
+    expect(r.status).toBe(404);
+    expect(r.json.error).toBe('trash_not_found');
+
+    await drainPurgeQueue();
     expect(sks().filter((s) => s.includes(n.id))).toEqual([]);
     expect(w.bucket.versions.filter((v) => v.Key.includes(n.id))).toEqual([]);
     expect(w.bucket.latest(`vaults/v1/notes/${keep.id}.md`)).toBe('keep');
@@ -265,10 +295,57 @@ describe('purge', () => {
     );
   });
 
+  it('the worker deletes the trash item last: a failed data purge leaves it for the retry', async () => {
+    const n = await mkNote('a.md', '1');
+    await trashNote(n.id);
+    await call(PURGE_NOTE, { params: { noteId: n.id } });
+    w.table.failWhen = (cmd) => (cmd === 'Query' ? new Error('throttled') : undefined);
+    await expect(drainPurgeQueue()).rejects.toThrow();
+    expect(w.table.get('VAULT#v1', `TRASH#NOTE#${n.id}`)).toMatchObject({ purging: true });
+    w.table.failWhen = undefined;
+    await drainPurgeQueue(); // SQS redelivers
+    expect(sks().filter((s) => s.includes(n.id))).toEqual([]);
+    await drainPurgeQueue(); // a duplicate delivery is a no-op
+  });
+
+  it('an item marked purging is never restored, even before it is due', async () => {
+    const n = await mkNote('a.md', '1');
+    await trashNote(n.id);
+    const t = w.table.get('VAULT#v1', `TRASH#NOTE#${n.id}`);
+    w.table.put({ ...t, purging: true });
+    expect((await call(RESTORE_NOTE, { params: { noteId: n.id } })).json.error).toBe(
+      'trash_not_found',
+    );
+    expect(w.table.get('VAULT#v1', `NOTE#${n.id}`)).toBeUndefined();
+    expect((await call(TRASH)).json.notes).toEqual([]);
+  });
+
+  it('purging an item already being purged answers 204 again and re-enqueues it', async () => {
+    const n = await mkNote('a.md', '1');
+    await trashNote(n.id);
+    expect((await call(PURGE_NOTE, { params: { noteId: n.id } })).status).toBe(204);
+    expect((await call(PURGE_NOTE, { params: { noteId: n.id } })).status).toBe(204);
+    expect(w.purgeSent()).toHaveLength(2);
+  });
+
+  it('the worker never purges a trash item that is not marked purging, nor a live note', async () => {
+    const n = await mkNote('a.md', '1');
+    await trashNote(n.id);
+    await purgeFn({ kind: 'trash', vaultId: 'v1', sk: `TRASH#NOTE#${n.id}` } as never, purgeCtx);
+    expect(w.table.get('VAULT#v1', `TRASH#NOTE#${n.id}`)).toBeDefined();
+    expect(sks()).toContain(`NOTEVER#${n.id}#00000001`);
+    await expect(
+      purgeFn({ kind: 'trash', vaultId: 'v1', sk: `NOTE#${n.id}` } as never, purgeCtx),
+    ).rejects.toThrow(/sk/);
+  });
+
   it('one file: item and object versions go', async () => {
     mkFile(w, 'f1', 'Pic.png');
     await call(DEL_FILE, { params: { fileId: 'f1' } });
     expect((await call(PURGE_FILE, { params: { fileId: 'f1' } })).status).toBe(204);
+    expect(w.table.get('VAULT#v1', 'TRASH#FILE#f1')).toMatchObject({ purging: true });
+    expect((await call(RESTORE_FILE, { params: { fileId: 'f1' } })).status).toBe(404);
+    await drainPurgeQueue();
     expect(w.table.get('VAULT#v1', 'TRASH#FILE#f1')).toBeUndefined();
     expect(w.bucket.versions.filter((v) => v.Key.includes('f1'))).toEqual([]);
   });
@@ -277,9 +354,10 @@ describe('purge', () => {
     const n = await mkNote('a.md');
     expect((await call(PURGE_NOTE, { params: { noteId: n.id } })).status).toBe(404);
     expect(w.table.get('VAULT#v1', `NOTE#${n.id}`)).toBeDefined();
+    expect(w.purgeSent()).toEqual([]);
   });
 
-  it('empty trash: everything trashed goes, live items stay; viewer 403', async () => {
+  it('empty trash: 204 at once, every item marked and enqueued; PurgeFn deletes them; viewer 403', async () => {
     const a = await mkNote('a.md');
     const b = await mkNote('b.md');
     const live = await mkNote('c.md');
@@ -289,8 +367,16 @@ describe('purge', () => {
     await call(DEL_FILE, { params: { fileId: 'f1' } });
     expect((await call(EMPTY, { sub: 'u3' })).status).toBe(403);
     expect((await call(EMPTY)).status).toBe(204);
-    expect(sks().filter((s) => s.startsWith('TRASH#'))).toEqual([]);
     expect((await call(TRASH)).json).toEqual({ notes: [], files: [] });
+    expect(
+      w
+        .purgeSent()
+        .map((m) => m.sk)
+        .sort(),
+    ).toEqual([`TRASH#FILE#f1`, `TRASH#NOTE#${a.id}`, `TRASH#NOTE#${b.id}`].sort());
+    await drainPurgeQueue();
+    expect(sks().filter((s) => s.startsWith('TRASH#'))).toEqual([]);
+    expect(sks().filter((s) => s.startsWith(`NOTEVER#${a.id}`))).toEqual([]);
     expect(w.table.get('VAULT#v1', `NOTE#${live.id}`)).toBeDefined();
     expect(w.bucket.latest(`vaults/v1/notes/${live.id}.md`)).toBe('');
   });

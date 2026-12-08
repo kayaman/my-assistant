@@ -155,6 +155,13 @@ describe('ApiFn (M9)', () => {
     expect(res).toContain(importId);
   });
 
+  it('hands trash purges to PurgeFn: PURGE_QUEUE_URL + SendMessage on PurgeQueue', () => {
+    const [queueId] = byLogicalId('AWS::SQS::Queue', 'PurgeQueue');
+    expect(env('ApiFn').PURGE_QUEUE_URL).toEqual({ Ref: queueId });
+    const send = statementsOf('ApiFn').filter((s) => [s.Action].flat().includes('sqs:SendMessage'));
+    expect(JSON.stringify(send.map((s) => s.Resource))).toContain(queueId);
+  });
+
   it('may PutObject (presigned POST) and HeadObject on imports/*, GetObject on exports/*', () => {
     expect(actionsOn('ApiFn', '/imports/*')).toEqual(
       expect.arrayContaining(['s3:PutObject', 's3:GetObject']),

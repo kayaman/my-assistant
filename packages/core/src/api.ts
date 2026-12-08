@@ -230,6 +230,9 @@ export type DeleteAccountRes = { deletedVaults: string[] };
  *   DELETE /api/vaults/{vaultId}/trash/files/{fileId}          -> 204 purge one         (editor)
  *   DELETE /api/vaults/{vaultId}/trash                         -> 204 empty trash       (editor)
  *          404 'trash_not_found' for an unknown/expired trash item.
+ *          Purge is asynchronous: on 204 the item(s) are already gone from GET trash and can
+ *          no longer be restored (404 'trash_not_found'); the history and stored bytes are
+ *          deleted in the background shortly after. Repeating the DELETE is harmless.
  *
  * Rename relinks: a PUT that changes a note's path answers as before; the server then
  * asynchronously rewrites [[links]] in the notes linking to it (rewriteWikilinks), saving them as

@@ -319,6 +319,9 @@ export class NotesStack extends Stack {
       },
     });
     table.grantReadWriteData(apiFn);
+    // M9: purging trash items is PurgeFn's work (repo/trash.ts); the API only queues it.
+    purgeQueue.grantSendMessages(apiFn);
+    apiFn.addEnvironment('PURGE_QUEUE_URL', purgeQueue.queueUrl);
     // Covers s3:GetObject* (incl. GetObjectVersion), PutObject and DeleteObject*.
     dataBucket.grantReadWrite(apiFn);
     // M5 attachments: presigned POST/GET carry this role's permissions; delete purges versions.

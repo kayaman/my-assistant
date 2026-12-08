@@ -6,22 +6,29 @@
  * through the table's TTL (`expiresAt`, epoch seconds); handlers/trashExpiry.ts then purges
  * what they left behind.
  *
+ * Purge (one item or the whole trash) is asynchronous: the API marks each trash item `purging`
+ * (hidden from the list, not restorable) with `expiresAt` = now, and queues
+ * `{ kind: 'trash', vaultId, sk }` on PurgeQueue. PurgeFn (runTrashPurge) deletes the note's
+ * history and every S3 version, then the trash item LAST, so a failure is retried with the
+ * item still there. Should the message be lost, TTL removes the item (it is already due) and
+ * TrashExpiryFn does the same data purge (purgeTrashedData, shared and idempotent).
+ *
  * Every listing reads NOTE# / FILE# prefixes or exact Note / File keys, so trashed items are
  * invisible to the tree, note reads, backlinks, tags, files and search without any filtering.
  */
-import { DeleteCommand, GetCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { FileMeta, NoteMeta, TrashedFile, TrashedNote, TrashRes } from '@notes/core';
 import { batchDelete, batchGet, queryAll } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
 import { vaultLive } from '../db/guards';
 import { fileObjectKey, type Key, keys, noteObjectKey } from '../db/keys';
-import { getBody } from '../db/s3';
+import { deleteAllVersions, getBody } from '../db/s3';
 import { canceledAt, isTxConflict, type TxItem, transact } from '../db/tx';
 import { HttpError } from '../http';
 import { ancestorFolders, pathKey, titleFromPath } from '../lib/parse';
 import { mapLimit } from '../search/build';
 import { enqueueIndex } from '../search/queue';
-import { getFileItem, purgeObject, toFileMeta } from './files';
+import { getFileItem, toFileMeta } from './files';
 import {
   busy,
   canonicalPath,
@@ -34,6 +41,7 @@ import {
   toMeta,
   vaultGone,
 } from './notes';
+import { sendNow, type TrashPurgeEvent } from './purgeEvents';
 
 export const TRASH_DAYS = 30;
 
@@ -64,6 +72,7 @@ function strip(i: Item): Item {
     deletedAt: _da,
     deletedBy: _db,
     expiresAt: _ea,
+    purging: _pg,
     ...rest
   } = i;
   return rest;
@@ -168,7 +177,9 @@ export async function trashFile(v: string, sub: string, id: string): Promise<voi
 
 // ---- list ----
 
-const expired = (i: Item) => typeof i.expiresAt === 'number' && i.expiresAt <= nowSeconds();
+/** Past its expiry (TTL has not removed it yet) or being purged: gone as far as users see. */
+const expired = (i: Item) =>
+  i.purging === true || (typeof i.expiresAt === 'number' && i.expiresAt <= nowSeconds());
 
 function trashFields(i: Item) {
   return {
@@ -189,7 +200,7 @@ async function trashItems(v: string, kind: 'NOTE' | 'FILE'): Promise<Item[]> {
   return items;
 }
 
-/** Trashed notes and files, newest first. Expired items TTL has not removed yet are hidden. */
+/** Trashed notes and files, newest first. Expired and purging items are hidden. */
 export async function listTrash(v: string): Promise<TrashRes> {
   const [notes, files] = await Promise.all([trashItems(v, 'NOTE'), trashItems(v, 'FILE')]);
   return {
@@ -204,11 +215,11 @@ export async function listTrash(v: string): Promise<TrashRes> {
   };
 }
 
-async function getTrash(key: Key, allowExpired = false): Promise<Item> {
+async function getTrash(key: Key): Promise<Item> {
   const { Item } = await ddb.send(
     new GetCommand({ TableName: TABLE, Key: key, ConsistentRead: true }),
   );
-  if (!Item || (!allowExpired && expired(Item))) throw notFound();
+  if (!Item || expired(Item)) throw notFound();
   return Item;
 }
 
@@ -221,6 +232,9 @@ export function restoredName(name: string, n: number): string {
   const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
   return `${stem} (restored${n > 1 ? ` ${n}` : ''})${ext}`;
 }
+
+/** The trash item is still there and no purge has started on it. */
+const RESTORABLE = 'attribute_exists(PK) AND attribute_not_exists(purging)';
 
 const CANDIDATES = 20;
 const ROUNDS = 3;
@@ -270,7 +284,7 @@ export async function restoreTrashedNote(v: string, id: string): Promise<NoteMet
     };
     try {
       await transact([
-        del(keys.trashNote(v, id), 'attribute_exists(PK)'),
+        del(keys.trashNote(v, id), RESTORABLE),
         putNew({ ...keys.pathLock(v, pk), type: 'PathLock', noteId: id }),
         putNew(item),
         vaultLive(v),
@@ -302,7 +316,7 @@ export async function restoreTrashedFile(v: string, id: string): Promise<FileMet
     const item = { ...keys.file(v, id), type: 'File', ...strip(t), name, nameKey };
     try {
       await transact([
-        del(keys.trashFile(v, id), 'attribute_exists(PK)'),
+        del(keys.trashFile(v, id), RESTORABLE),
         putNew({ ...keys.fileName(v, nameKey), type: 'FileName', fileId: id }),
         putNew(item),
         vaultLive(v),
@@ -342,22 +356,99 @@ export async function purgeNoteData(
     ...strings(leftovers.linkTargets).map((l) => linkKey(v, id, l)),
     ...history.map((h) => ({ PK: String(h.PK), SK: String(h.SK) })),
   ]);
-  await purgeObject(noteObjectKey(v, id));
+  await deleteAllVersions(noteObjectKey(v, id), { exactKey: true });
 }
 
 /** Every S3 version of a deleted file's object. Idempotent. */
 export async function purgeFileData(v: string, id: string): Promise<void> {
-  await purgeObject(fileObjectKey(v, id));
+  await deleteAllVersions(fileObjectKey(v, id), { exactKey: true });
 }
 
-/** Deletes the trash item; false when it was already gone (someone restored or purged it). */
-async function claim(key: Key): Promise<boolean> {
+const TRASH_SK = /^TRASH#(NOTE|FILE)#([^#]+)$/;
+
+async function exists(key: Key): Promise<boolean> {
+  const res = await ddb.send(new GetCommand({ TableName: TABLE, Key: key, ConsistentRead: true }));
+  return !!res?.Item;
+}
+
+/**
+ * The data a trash item (`sk` TRASH#NOTE#id / TRASH#FILE#id) leaves behind, purged: shared by
+ * PurgeFn (runTrashPurge) and TrashExpiryFn. Never touches a note / file that is live again
+ * under the same id. Idempotent. Returns false when `sk` is not a trash key or it was live.
+ */
+export async function purgeTrashedData(
+  v: string,
+  sk: string,
+  leftovers: { tags?: unknown; linkTargets?: unknown } = {},
+): Promise<boolean> {
+  const m = TRASH_SK.exec(sk);
+  if (!m) return false;
+  const kind = m[1] as 'NOTE' | 'FILE';
+  const id = m[2] as string;
+  if (kind === 'NOTE') {
+    if (await exists(keys.note(v, id))) return false;
+    await purgeNoteData(v, id, leftovers);
+  } else {
+    if (await exists(keys.file(v, id))) return false;
+    await purgeFileData(v, id);
+  }
+  return true;
+}
+
+const VAULT_ID = /^[A-Za-z0-9-]{1,64}$/;
+
+/**
+ * PurgeFn worker for `{ kind: 'trash', vaultId, sk }`: purges the data of a trash item marked
+ * `purging`, then deletes the item. A missing item is done already (a duplicate delivery, or
+ * TTL took it and TrashExpiryFn purges); an item not marked `purging` is never touched.
+ * Failures throw (SQS redelivers; the item is still there, so the retry starts over).
+ */
+export async function runTrashPurge(e: TrashPurgeEvent): Promise<'done' | 'gone' | 'skipped'> {
+  if (typeof e.vaultId !== 'string' || !VAULT_ID.test(e.vaultId)) {
+    throw new Error(`trash purge: invalid vaultId ${JSON.stringify(e.vaultId)}`);
+  }
+  if (typeof e.sk !== 'string' || !TRASH_SK.test(e.sk)) {
+    throw new Error(`trash purge: invalid sk ${JSON.stringify(e.sk)}`);
+  }
+  const v = e.vaultId;
+  const key = { PK: `VAULT#${v}`, SK: e.sk };
+  const { Item } = await ddb.send(
+    new GetCommand({ TableName: TABLE, Key: key, ConsistentRead: true }),
+  );
+  if (!Item) return 'gone';
+  if (Item.purging !== true) {
+    console.error(`trash purge of ${v}/${e.sk} refused: not marked purging`);
+    return 'skipped';
+  }
+  await purgeTrashedData(v, e.sk, Item);
   try {
     await ddb.send(
       new DeleteCommand({
         TableName: TABLE,
         Key: key,
+        ConditionExpression: 'attribute_exists(PK) AND purging = :t',
+        ExpressionAttributeValues: { ':t': true },
+      }),
+    );
+  } catch (err) {
+    if ((err as { name?: string })?.name !== 'ConditionalCheckFailedException') throw err;
+  }
+  return 'done';
+}
+
+/**
+ * Marks a trash item `purging` and due now (expiresAt, the TTL backstop); false when it is
+ * gone. Already purging is fine (the caller queues it again).
+ */
+async function markPurging(key: Key): Promise<boolean> {
+  try {
+    await ddb.send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: key,
+        UpdateExpression: 'SET purging = :t, expiresAt = :now',
         ConditionExpression: 'attribute_exists(PK)',
+        ExpressionAttributeValues: { ':t': true, ':now': nowSeconds() },
       }),
     );
     return true;
@@ -367,35 +458,25 @@ async function claim(key: Key): Promise<boolean> {
   }
 }
 
-/**
- * The trash item goes first, so a concurrent restore cannot bring back a note whose body is
- * being purged (restore's transaction needs the item). If the data purge then fails, only
- * unreachable history items / object versions are left over.
- */
-async function purgeItem(v: string, kind: 'NOTE' | 'FILE', t: Item): Promise<boolean> {
-  const id = String(t.id);
-  if (kind === 'NOTE') {
-    if (!(await claim(keys.trashNote(v, id)))) return false;
-    await purgeNoteData(v, id, t);
-  } else {
-    if (!(await claim(keys.trashFile(v, id)))) return false;
-    await purgeFileData(v, id);
-  }
-  return true;
-}
+const purgeEvent = (v: string, key: Key): TrashPurgeEvent => ({
+  kind: 'trash',
+  vaultId: v,
+  sk: key.SK,
+});
 
+/** DELETE one trash item: marked and queued for PurgeFn; 404 when there is no such item. */
 export async function purgeTrashed(v: string, kind: 'NOTE' | 'FILE', id: string): Promise<void> {
   const key = kind === 'NOTE' ? keys.trashNote(v, id) : keys.trashFile(v, id);
-  const t = await getTrash(key, true);
-  if (!(await purgeItem(v, kind, t))) throw notFound();
+  if (!(await markPurging(key))) throw notFound();
+  await sendNow([purgeEvent(v, key)]);
 }
 
-/** DELETE trash: purges every trashed note and file of the vault. */
+/** DELETE trash: every trashed note and file of the vault, marked and queued for PurgeFn. */
 export async function emptyTrash(v: string): Promise<void> {
   const [notes, files] = await Promise.all([trashItems(v, 'NOTE'), trashItems(v, 'FILE')]);
-  await mapLimit(
-    [...notes.map((t) => ['NOTE', t] as const), ...files.map((t) => ['FILE', t] as const)],
-    4,
-    ([kind, t]) => purgeItem(v, kind, t),
-  );
+  const marked = await mapLimit([...notes, ...files], 16, async (t) => {
+    const key = { PK: String(t.PK), SK: String(t.SK) };
+    return (await markPurging(key)) ? key : undefined;
+  });
+  await sendNow(marked.filter((k): k is Key => !!k).map((k) => purgeEvent(v, k)));
 }
