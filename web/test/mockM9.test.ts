@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { createApi, ForbiddenError, NotFoundError } from '../src/api';
 import { uploadFile } from '../src/files/upload';
 import { mockUploadTransport } from '../src/mock/files';
-import { mockFetch, mockTiming } from '../src/mock/server';
+import { mockExportEntries, mockFetch, mockTiming } from '../src/mock/server';
 
 const api = createApi(mockFetch, mockFetch);
 const transport = mockUploadTransport;
@@ -202,6 +202,28 @@ describe('mock export / import', () => {
       code: 'import_too_large',
     });
     await expect(api.job('personal', 'nope')).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it('a folder export reports its folder and zips only that folder, at relative paths', async () => {
+    const v = await newVault('Folder export');
+    await api.createNote(v, { path: 'Projects/Plan.md', body: 'plan' });
+    await api.createNote(v, { path: 'Projects/Deep/Spec.md', body: 'spec' });
+    await api.createNote(v, { path: 'Other.md', body: 'other' });
+    const { job } = await api.startExport(v, 'projects/');
+    expect(job.folder).toBe('projects');
+    const done = (await api.job(v, job.id)).job;
+    expect(done).toMatchObject({ status: 'done', folder: 'projects' });
+    expect(done.url).toBeTruthy();
+    expect(Object.keys(mockExportEntries(v, 'projects')).sort()).toEqual([
+      'Deep/Spec.md',
+      'Plan.md',
+    ]);
+  });
+
+  it('a bad folder is refused like the server does', async () => {
+    await expect(api.startExport('personal', '../x')).rejects.toMatchObject({
+      code: 'invalid_path',
+    });
   });
 
   it('a viewer can export but not import', async () => {

@@ -17,6 +17,7 @@ import {
   type Note,
   type NoteMeta,
   normalizePath,
+  pathKey,
   type Role,
   type TrashedNote,
   type Tree,
@@ -24,6 +25,7 @@ import {
   type VaultSummary,
   type VaultTask,
 } from '@notes/core';
+import { strToU8, zipSync } from 'fflate';
 import type { Fetcher } from '../api';
 import { setUploadTransport } from '../files/upload';
 import { parseWikilink, resolveWikilink } from '../links';
@@ -192,8 +194,14 @@ function cleanFolder(raw: unknown): string | undefined {
     return undefined;
   }
 }
-function newJob(v: Vault, kind: Job['kind'], done: (job: Job) => Job): Job {
-  const job: Job = { id: newId('j'), kind, status: 'queued', createdAt: now() };
+function newJob(v: Vault, kind: Job['kind'], done: (job: Job) => Job, folder?: string): Job {
+  const job: Job = {
+    id: newId('j'),
+    kind,
+    status: 'queued',
+    createdAt: now(),
+    ...(folder === undefined ? {} : { folder }),
+  };
   jobs.set(job.id, {
     ...job,
     vaultId: v.id,
@@ -202,6 +210,22 @@ function newJob(v: Vault, kind: Job['kind'], done: (job: Job) => Job): Job {
   });
   return job;
 }
+/**
+ * What the mock's export zips: the notes (under `folder`, at paths relative to it, when
+ * given). Attachments are left out: the mock keeps their bytes as Blobs, read asynchronously.
+ */
+export function mockExportEntries(vaultId: string, folder?: string): Record<string, string> {
+  const v = vaults.get(vaultId);
+  if (!v) return {};
+  const prefix = folder === undefined ? '' : `${pathKey(folder)}/`;
+  const out: Record<string, string> = {};
+  for (const n of v.notes.values()) {
+    if (!pathKey(n.path).startsWith(prefix)) continue;
+    out[n.path.slice(prefix.length)] = latest(n).body;
+  }
+  return out;
+}
+
 /** Jobs run while nobody looks: queued, then running until readyAt, then done(). */
 function jobState(id: string, vaultId: string): Job | undefined {
   const j = jobs.get(id);
@@ -387,11 +411,31 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     return json(200, { noteIds: v.pins });
   }
   if (res === 'export' && method === 'POST') {
-    const job = newJob(v, 'export', (j) => ({
-      ...j,
-      status: 'done',
-      url: URL.createObjectURL(new Blob(['mock export'], { type: 'application/zip' })),
-    }));
+    let folder: string | undefined;
+    if (body.folder !== undefined) {
+      if (typeof body.folder !== 'string') return err(400, 'invalid_body');
+      try {
+        folder = normalizePath(body.folder);
+      } catch {
+        return err(400, 'invalid_path');
+      }
+    }
+    const job = newJob(
+      v,
+      'export',
+      (j) => {
+        const files = Object.fromEntries(
+          Object.entries(mockExportEntries(v.id, folder)).map(([p, b]) => [p, strToU8(b)]),
+        );
+        const zip = zipSync(files) as Uint8Array<ArrayBuffer>;
+        return {
+          ...j,
+          status: 'done',
+          url: URL.createObjectURL(new Blob([zip], { type: 'application/zip' })),
+        };
+      },
+      folder,
+    );
     return json(202, { job });
   }
   if (res === 'import') return handleImport(v, need, seg.slice(3), method, body);
