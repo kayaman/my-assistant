@@ -1,6 +1,7 @@
 import { dailyNotePath, type NoteMeta, type VaultSettings, type VaultSummary } from '@notes/core';
 import { useId, useState } from 'react';
 import { templatesIn } from '../daily';
+import { OFFLINE_HINT } from '../offline/ui';
 import { ACCENTS, FONT_SIZES, type FontSize, type ThemeMode, type ThemePrefs } from '../theme';
 import { Modal } from '../ui/Modal';
 
@@ -79,11 +80,14 @@ export function VaultSettingsForm({
   vault,
   notes,
   now = new Date(),
+  offline = false,
   onSave,
 }: {
   vault: VaultSummary;
   notes: readonly Pick<NoteMeta, 'id' | 'path'>[];
   now?: Date;
+  /** M10: saving needs the server. */
+  offline?: boolean;
   /** Resolves with an error message to show, or undefined when saved. */
   onSave: (settings: VaultSettings) => Promise<string | undefined>;
 }) {
@@ -184,7 +188,13 @@ export function VaultSettingsForm({
             {msg.ok}
           </span>
         )}
-        <button type="submit" className="btn btn-primary" disabled={busy}>
+        {offline && <span className="field-hint">{OFFLINE_HINT}</span>}
+        <button
+          type="submit"
+          className="btn btn-primary"
+          disabled={busy || offline}
+          title={offline ? OFFLINE_HINT : undefined}
+        >
           Save vault settings
         </button>
       </div>
@@ -198,6 +208,7 @@ export function SettingsDialog({
   vault,
   notes,
   onSaveVault,
+  offline = false,
   onClose,
 }: {
   prefs: ThemePrefs;
@@ -206,12 +217,15 @@ export function SettingsDialog({
   vault: VaultSummary | undefined;
   notes: readonly NoteMeta[];
   onSaveVault: (settings: VaultSettings) => Promise<string | undefined>;
+  offline?: boolean;
   onClose: () => void;
 }) {
   return (
     <Modal title="Settings" onClose={onClose} className="settings-dialog">
       <AppearanceSection prefs={prefs} onChange={onTheme} />
-      {vault && <VaultSettingsForm vault={vault} notes={notes} onSave={onSaveVault} />}
+      {vault && (
+        <VaultSettingsForm vault={vault} notes={notes} offline={offline} onSave={onSaveVault} />
+      )}
       {!vault && (
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onClose}>

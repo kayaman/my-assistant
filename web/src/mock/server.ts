@@ -10,6 +10,7 @@ import {
   extractTasks,
   type HistoryEntry,
   type Job,
+  MAX_BATCH_NOTES,
   MAX_IMPORT_BYTES,
   MAX_PINS,
   type Me,
@@ -26,6 +27,7 @@ import {
 import type { Fetcher } from '../api';
 import { setUploadTransport } from '../files/upload';
 import { parseWikilink, resolveWikilink } from '../links';
+import { browserOffline } from '../offline/net';
 import { setPublicFileResolver } from '../public/publicFiles';
 import { mockSearch } from '../search/mockSearch';
 import { createMockSharing } from '../sharing/mock';
@@ -58,6 +60,8 @@ type Vault = {
 
 /** Dev knobs: tests set jobMs to 0 so export/import jobs finish at once. */
 export const mockTiming = { jobMs: 1500 };
+/** M10: the notes-batch response budget (BATCH_RESPONSE_BYTES on the server); tests shrink it. */
+export const mockLimits = { batchBytes: 4 * 1024 * 1024 };
 const TRASH_MS = 30 * 86_400_000;
 /** token -> where the published note lives. */
 const published = new Map<string, { vaultId: string; noteId: string }>();
@@ -326,8 +330,18 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   }
   if (res === 'tree' && method === 'GET') {
     const out: Tree = { folders: [...v.folders].sort(), notes: [...v.notes.values()].map(metaOf) };
-    return json(200, out);
+    // M10: a strong ETag over the exact body; a matching If-None-Match gets 304.
+    const text = JSON.stringify(out);
+    const etag = `"${fnv1a(text)}"`;
+    if (headers.get('If-None-Match') === etag) {
+      return new Response(null, { status: 304, headers: { ETag: etag } });
+    }
+    return new Response(text, {
+      status: 200,
+      headers: { 'content-type': 'application/json', ETag: etag },
+    });
   }
+  if (res === 'notes-batch' && method === 'POST') return notesBatch(v, body);
   if (res === 'tags' && method === 'GET') {
     const counts = new Map<string, number>();
     for (const n of v.notes.values())
@@ -492,6 +506,50 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   return err(404, 'not_found');
 }
 
+/** 32-bit FNV-1a as hex: enough to tell tree bodies apart in the mock. */
+function fnv1a(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+/** M10: POST notes-batch. Deduped ids; over budget -> the rest are deferred, in order. */
+function notesBatch(v: Vault, body: Record<string, unknown>): Response {
+  const raw = body.ids;
+  if (!Array.isArray(raw) || raw.some((x) => typeof x !== 'string')) {
+    return err(400, 'invalid_body');
+  }
+  const ids = [...new Set(raw as string[])];
+  if (ids.length > MAX_BATCH_NOTES) return err(400, 'invalid_body');
+  const notes: Note[] = [];
+  const missing: string[] = [];
+  const deferred: string[] = [];
+  let bytes = 0;
+  for (const id of ids) {
+    if (deferred.length) {
+      deferred.push(id);
+      continue;
+    }
+    const n = v.notes.get(id);
+    if (!n) {
+      missing.push(id);
+      continue;
+    }
+    const note = noteOf(n);
+    const size = JSON.stringify(note).length;
+    if (notes.length > 0 && bytes + size > mockLimits.batchBytes) {
+      deferred.push(id);
+      continue;
+    }
+    bytes += size;
+    notes.push(note);
+  }
+  return json(200, { notes, missing, deferred });
+}
+
 function handleTrash(
   v: Vault,
   need: (r: Role) => boolean,
@@ -622,7 +680,10 @@ export function simulateRemoteEdit(noteId?: string): string {
 }
 
 export const mockFetch: Fetcher = async (path, init = {}) => {
+  // M10: the in-memory API is "unreachable" while the browser is offline (devtools, airplane).
+  if (browserOffline()) throw new TypeError('Failed to fetch');
   await new Promise((r) => setTimeout(r, 120 + Math.random() * 120));
+  if (browserOffline()) throw new TypeError('Failed to fetch');
   return handle(path, init);
 };
 

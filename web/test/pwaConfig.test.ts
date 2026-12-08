@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { manifest, navigateFallbackDenylist } from '../vite.config';
+import { manifest, navigateFallbackDenylist, runtimeCaching } from '../vite.config';
 
 describe('PWA config', () => {
   it('declares a GET share target at /share with title, text and url', () => {
@@ -17,5 +17,23 @@ describe('PWA config', () => {
     expect(denied('/p/abc')).toBe(false);
     expect(denied('/api/public/abc')).toBe(true);
     expect(denied('/callback')).toBe(true);
+  });
+
+  it('M10: deep links into the app (/v/<vault>/n/<note>) open the cached shell offline', () => {
+    const denied = (p: string) => navigateFallbackDenylist.some((re) => re.test(p));
+    expect(denied('/v/abc')).toBe(false);
+    expect(denied('/v/abc/n/def')).toBe(false);
+    expect(denied('/v/abc/tasks')).toBe(false);
+  });
+
+  it('M10: the API is never cached; lazily loaded chunks are, once fetched', () => {
+    const handlerFor = (path: string) =>
+      runtimeCaching.find((r) =>
+        typeof r.urlPattern === 'function'
+          ? r.urlPattern({ url: new URL(path, 'https://notes.example') } as never)
+          : false,
+      )?.handler;
+    expect(handlerFor('/api/vaults/v/tree')).toBe('NetworkOnly');
+    expect(handlerFor('/assets/c/python-abc123.js')).toBe('CacheFirst');
   });
 });

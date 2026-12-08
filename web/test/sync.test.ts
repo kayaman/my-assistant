@@ -1,0 +1,410 @@
+import 'fake-indexeddb/auto';
+import { IDBFactory } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Draft } from '../src/drafts';
+import { type LocalStore, openLocalStore } from '../src/offline/store';
+import { type NoteEvent, SyncEngine, type SyncStatus } from '../src/offline/sync';
+import { FakeServer } from './syncFake';
+
+type Timer = { fn: () => void; ms: number };
+
+function setup(opts: { online?: boolean } = {}) {
+  const server = new FakeServer('v');
+  const store = openLocalStore('u1');
+  stores.push(store);
+  const drafts = new Map<string, Draft>();
+  const timers: Timer[] = [];
+  const net = { online: opts.online ?? true };
+  let temp = 0;
+  const engine = new SyncEngine({
+    api: server,
+    store,
+    isOnline: () => net.online,
+    drafts: {
+      stash: (v, id, d) => void drafts.set(`${v}/${id}`, d),
+      take: (v, id) => drafts.get(`${v}/${id}`),
+      clear: (v, id) => void drafts.delete(`${v}/${id}`),
+    },
+    timers: {
+      set: (fn, ms) => {
+        const t = { fn, ms };
+        timers.push(t);
+        return t;
+      },
+      clear: (h) => {
+        const i = timers.indexOf(h as Timer);
+        if (i >= 0) timers.splice(i, 1);
+      },
+    },
+    newTempId: () => `tmp-${++temp}`,
+  });
+  engine.setVaults(['v'], 'v');
+  const events: NoteEvent[] = [];
+  engine.onNote((e) => events.push(e));
+  const statuses: SyncStatus[] = [];
+  engine.subscribe((s) => statuses.push(s));
+  return { server, store, drafts, timers, net, engine, events, statuses };
+}
+
+let stores: LocalStore[] = [];
+beforeEach(() => {
+  globalThis.indexedDB = new IDBFactory();
+  stores = [];
+});
+afterEach(() => {
+  for (const s of stores) s.close();
+});
+
+describe('sync engine: pulling a vault', () => {
+  it('downloads the tree and every body on first sync, then polls with If-None-Match', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    t.server.add('B.md', 'beta');
+    await t.engine.sync();
+    expect(t.server.ops()).toEqual(['tree', 'batch']);
+    expect((await t.store.getNote('v', a.id))?.body).toBe('alpha');
+    expect((await t.engine.readTree('v'))?.notes.map((n) => n.path).sort()).toEqual([
+      'A.md',
+      'B.md',
+    ]);
+    t.server.calls = [];
+    await t.engine.sync();
+    expect(t.server.ops()).toEqual(['tree']);
+    expect(t.server.calls[0]?.args[1]).toMatch(/^"/);
+    expect(t.engine.status).toMatchObject({ online: true, syncing: false, pending: 0 });
+    expect(t.engine.status.lastSyncedAt).toBeTypeOf('number');
+  });
+
+  it('fetches only notes whose version changed, and reports other devices’ edits', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    const b = t.server.add('B.md', 'beta');
+    await t.engine.sync();
+    t.server.calls = [];
+    t.server.edit(b.id, 'beta 2');
+    await t.engine.sync();
+    expect(t.server.calls.find((c) => c.op === 'batch')?.args[1]).toEqual([b.id]);
+    expect((await t.store.getNote('v', b.id))?.body).toBe('beta 2');
+    expect(t.events).toEqual([
+      { kind: 'remote', vaultId: 'v', note: expect.objectContaining({ id: b.id, version: 2 }) },
+    ]);
+    expect((await t.store.getNote('v', a.id))?.version).toBe(1);
+  });
+
+  it('asks again for deferred ids', async () => {
+    const t = setup();
+    for (const p of ['A.md', 'B.md', 'C.md']) t.server.add(p, p);
+    t.server.batchLimit = 1;
+    await t.engine.sync();
+    expect(t.server.ops()).toEqual(['tree', 'batch', 'batch', 'batch']);
+    expect((await t.store.noteVersions('v')).size).toBe(3);
+  });
+
+  it('drops notes gone from the tree, but keeps those with pending changes', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    const b = t.server.add('B.md', 'beta');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.save('v', b.id, 1, 'beta offline');
+    t.server.notes.delete(a.id);
+    t.server.notes.delete(b.id);
+    // Pull without replaying: b has an outbox entry and must survive.
+    await t.engine.pullVault('v');
+    expect(await t.store.getNote('v', a.id)).toBeUndefined();
+    expect(await t.store.getNote('v', b.id)).toBeDefined();
+    expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+  });
+
+  it('treats ids the batch reports missing as gone', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    const real = t.server.notesBatch.bind(t.server);
+    t.server.notesBatch = async (v, ids) => ({ ...(await real(v, ids)), notes: [], missing: ids });
+    await t.engine.sync();
+    expect(await t.store.getNote('v', a.id)).toBeUndefined();
+  });
+});
+
+describe('sync engine: saving', () => {
+  it('saves straight to the server when online and nothing is queued', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    const r = await t.engine.save('v', a.id, 1, 'alpha 2');
+    expect(r).toMatchObject({ kind: 'saved', meta: { version: 2 } });
+    expect(await t.store.getNote('v', a.id)).toMatchObject({ version: 2, body: 'alpha 2' });
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('queues while offline, without a request, and counts the pending changes', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.server.calls = [];
+    t.net.online = false;
+    expect(await t.engine.save('v', a.id, 1, 'offline')).toEqual({ kind: 'queued' });
+    expect(t.server.calls).toEqual([]);
+    expect(t.engine.status).toMatchObject({ online: false, pending: 1 });
+    expect(await t.engine.readNote('v', a.id)).toMatchObject({
+      pending: true,
+      note: { body: 'offline', version: 1 },
+    });
+  });
+
+  it('queues when the request fails like a dropped connection, and goes offline', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.server.down = true;
+    expect(await t.engine.save('v', a.id, 1, 'x')).toEqual({ kind: 'queued' });
+    expect(t.engine.status).toMatchObject({ online: false, pending: 1 });
+  });
+
+  it('replays coalesced saves with If-Match of the first base version', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.save('v', a.id, 1, 'one');
+    await t.engine.save('v', a.id, 1, 'two');
+    t.net.online = true;
+    t.server.calls = [];
+    await t.engine.sync();
+    expect(t.server.calls.filter((c) => c.op === 'save').map((c) => c.args)).toEqual([
+      ['v', a.id, 1, 'two'],
+    ]);
+    expect(t.server.notes.get(a.id)?.body).toBe('two');
+    expect(t.events).toContainEqual({
+      kind: 'saved',
+      vaultId: 'v',
+      noteId: a.id,
+      version: 2,
+      body: 'two',
+    });
+    expect(t.engine.status).toMatchObject({ online: true, pending: 0 });
+  });
+
+  it('sends later saves through the queue while an entry for the note is pending', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.save('v', a.id, 1, 'one');
+    t.net.online = true;
+    // Back online, but the queue hasn't drained: this must not race it with a direct PUT.
+    const r = await t.engine.save('v', a.id, 1, 'one two');
+    expect(r).toEqual({ kind: 'queued' });
+    await t.engine.sync();
+    expect(t.server.notes.get(a.id)).toMatchObject({ body: 'one two', version: 2 });
+  });
+
+  it('turns a 409 on replay into a draft and a conflict, never overwriting', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.save('v', a.id, 1, 'mine');
+    t.server.edit(a.id, 'theirs');
+    t.net.online = true;
+    await t.engine.sync();
+    expect(t.server.notes.get(a.id)?.body).toBe('theirs');
+    expect(t.drafts.get(`v/${a.id}`)).toMatchObject({ body: 'mine', baseVersion: 1 });
+    expect(t.events).toContainEqual({
+      kind: 'conflict',
+      vaultId: 'v',
+      noteId: a.id,
+      body: 'mine',
+      current: expect.objectContaining({ body: 'theirs', version: 2 }),
+    });
+    expect(await t.store.outbox()).toEqual([]);
+    expect(await t.store.getNote('v', a.id)).toMatchObject({ body: 'theirs', version: 2 });
+  });
+
+  it('clears the note’s draft once the replay saved exactly that text', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.save('v', a.id, 1, 'mine');
+    t.drafts.set(`v/${a.id}`, { body: 'mine', baseVersion: 1, savedAt: '' });
+    t.net.online = true;
+    await t.engine.sync();
+    expect(t.drafts.has(`v/${a.id}`)).toBe(false);
+  });
+
+  it('recreates a note trashed elsewhere instead of dropping the offline text', async () => {
+    const t = setup();
+    const a = t.server.add('Plan.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.save('v', a.id, 1, 'offline text');
+    t.server.notes.delete(a.id);
+    t.net.online = true;
+    await t.engine.sync();
+    const created = [...t.server.notes.values()];
+    expect(created.map((n) => [n.path, n.body])).toEqual([['Plan.md', 'offline text']]);
+    expect(t.events).toContainEqual(
+      expect.objectContaining({ kind: 'created', tempId: a.id, note: created[0] }),
+    );
+  });
+
+  it('stops at a dropped connection, keeps the queue and retries with backoff', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.save('v', a.id, 1, 'x');
+    t.net.online = true;
+    t.server.down = true;
+    t.engine.start({ win: new EventTarget(), doc: visibleDoc() });
+    await t.engine.idle();
+    expect(await t.store.outbox()).toHaveLength(1);
+    expect(t.engine.status.online).toBe(false);
+    expect(t.timers.at(-1)?.ms).toBe(5000);
+    await t.engine.sync();
+    expect(t.timers.at(-1)?.ms).toBe(10_000);
+    t.server.down = false;
+    await t.engine.sync();
+    expect(await t.store.outbox()).toEqual([]);
+    expect(t.timers.at(-1)?.ms).toBe(30_000);
+    t.engine.dispose();
+  });
+});
+
+describe('sync engine: creating', () => {
+  it('creates online straight away, as "<name> 2.md" when the path is taken', async () => {
+    const t = setup();
+    t.server.add('Idea.md', '');
+    await t.engine.sync();
+    const n = await t.engine.create('v', 'Idea.md', 'x');
+    expect(n).toMatchObject({ path: 'Idea 2.md', body: 'x' });
+    expect(await t.store.getNote('v', n.id)).toEqual(n);
+  });
+
+  it('creates offline under a temporary id, visible in the local tree and readable', async () => {
+    const t = setup();
+    await t.engine.sync();
+    t.net.online = false;
+    const n = await t.engine.create('v', 'Daily/2026-12-08.md', '# Today');
+    expect(n.id).toBe('tmp-1');
+    expect((await t.engine.readTree('v'))?.notes.map((x) => x.id)).toContain('tmp-1');
+    expect(await t.engine.readNote('v', 'tmp-1')).toMatchObject({
+      pending: true,
+      note: { path: 'Daily/2026-12-08.md', body: '# Today', version: 0 },
+    });
+    expect(t.engine.status.pending).toBe(1);
+  });
+
+  it('replays creates with path_taken retries and swaps the temp id for the real one', async () => {
+    const t = setup();
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.create('v', 'Idea.md', '');
+    await t.engine.save('v', 'tmp-1', 0, 'typed offline');
+    t.server.add('Idea.md', 'someone else’s');
+    t.server.add('Idea 2.md', 'and another');
+    t.net.online = true;
+    await t.engine.sync();
+    const mine = [...t.server.notes.values()].find((n) => n.body === 'typed offline');
+    expect(mine?.path).toBe('Idea 3.md');
+    expect(t.events).toContainEqual({ kind: 'created', vaultId: 'v', tempId: 'tmp-1', note: mine });
+    expect(await t.store.getNote('v', 'tmp-1')).toBeUndefined();
+    expect((await t.engine.readTree('v'))?.notes.map((n) => n.id)).not.toContain('tmp-1');
+    // An editor still holding the temp id saves to the real note.
+    expect(await t.engine.readNote('v', 'tmp-1')).toMatchObject({ note: { id: mine?.id } });
+    const r = await t.engine.save('v', 'tmp-1', 0, 'typed offline, then more');
+    expect(r).toMatchObject({ kind: 'saved' });
+    expect(mine && t.server.notes.get(mine.id)?.body).toBe('typed offline, then more');
+  });
+
+  it('picks a free name locally when creating offline', async () => {
+    const t = setup();
+    t.server.add('Idea.md', '');
+    await t.engine.sync();
+    t.net.online = false;
+    expect((await t.engine.create('v', 'Idea.md', '')).path).toBe('Idea 2.md');
+  });
+});
+
+describe('sync engine: reading', () => {
+  it('opens notes from the local copy, and refreshes them from the network', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.server.edit(a.id, 'alpha 2');
+    expect((await t.engine.readNote('v', a.id))?.note.body).toBe('alpha');
+    await t.engine.refreshNote('v', a.id);
+    expect(t.events).toContainEqual({
+      kind: 'remote',
+      vaultId: 'v',
+      note: expect.objectContaining({ body: 'alpha 2' }),
+    });
+    t.server.notes.delete(a.id);
+    await t.engine.refreshNote('v', a.id);
+    expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+  });
+
+  it('fetches a note it doesn’t hold yet, and says so offline', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    expect((await t.engine.loadNote('v', a.id)).note.body).toBe('alpha');
+    t.net.online = false;
+    const b = t.server.add('B.md', 'beta');
+    await expect(t.engine.loadNote('v', b.id)).rejects.toMatchObject({
+      name: 'NotAvailableOffline',
+    });
+  });
+});
+
+function visibleDoc() {
+  const doc = new EventTarget() as EventTarget & { visibilityState: string };
+  doc.visibilityState = 'visible';
+  return doc;
+}
+
+describe('sync engine: when it polls', () => {
+  it('polls every 30 s while visible, not while hidden, and at once on focus/online/visible', async () => {
+    const t = setup();
+    const win = new EventTarget();
+    const doc = visibleDoc();
+    const stop = t.engine.start({ win, doc });
+    await t.engine.idle();
+    expect(t.server.ops()).toEqual(['tree']);
+    expect(t.timers.map((x) => x.ms)).toEqual([30_000]);
+
+    t.timers[0]?.fn();
+    await t.engine.idle();
+    expect(t.server.ops()).toEqual(['tree', 'tree']);
+
+    doc.visibilityState = 'hidden';
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(t.timers).toEqual([]);
+
+    doc.visibilityState = 'visible';
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await t.engine.idle();
+    win.dispatchEvent(new Event('focus'));
+    await t.engine.idle();
+    win.dispatchEvent(new Event('online'));
+    await t.engine.idle();
+    expect(t.server.ops()).toEqual(['tree', 'tree', 'tree', 'tree', 'tree']);
+
+    stop();
+    expect(t.timers).toEqual([]);
+    win.dispatchEvent(new Event('focus'));
+    await t.engine.idle();
+    expect(t.server.ops()).toHaveLength(5);
+  });
+
+  it('marks itself offline on the offline event without a request', async () => {
+    const t = setup();
+    const win = new EventTarget();
+    t.engine.start({ win, doc: visibleDoc() });
+    await t.engine.idle();
+    t.net.online = false;
+    win.dispatchEvent(new Event('offline'));
+    expect(t.engine.status.online).toBe(false);
+    t.engine.dispose();
+  });
+});

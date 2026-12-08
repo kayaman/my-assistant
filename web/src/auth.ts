@@ -1,5 +1,7 @@
 import { UserManager, type UserManagerSettings, WebStorageStateStore } from 'oidc-client-ts';
 import { clearDeletedOnDevice, deletedOnDevice } from './accountEvents';
+import { browserOffline } from './offline/net';
+import { wipeOffline } from './offline/session';
 
 export type AuthEnv = { poolId: string; clientId: string; authDomain: string };
 
@@ -87,6 +89,8 @@ export async function signOutLocally(): Promise<void> {
 }
 
 export async function signOut(): Promise<void> {
+  // M10: this device's copy of the notes and its unsent changes go with the session.
+  await wipeOffline();
   await signOutLocally();
   globalThis.location.assign(logoutUrl(globalThis.location.origin, authEnv));
 }
@@ -120,6 +124,8 @@ async function redirectToSignIn(): Promise<Response> {
   // The account was deleted in some tab of this browser: an automatic redirect would let
   // Google SSO silently create a fresh account. Only the user's "Sign in" click may.
   if (deletedOnDevice()) return accountDeletedResponse();
+  // M10: offline, a redirect can only fail; act like the request did, so the app stays usable.
+  if (browserOffline()) throw new TypeError('Failed to fetch (offline, session expired)');
   if (!takeRedirect(globalThis.sessionStorage)) {
     throw new Error(
       'Signed in, but the API still rejects the session (401). Sign out and try again.',

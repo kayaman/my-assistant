@@ -1,7 +1,15 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 
 export type MenuItem =
-  | { label: string; onSelect: () => void; danger?: boolean; current?: boolean; hint?: string }
+  | {
+      label: string;
+      onSelect: () => void;
+      danger?: boolean;
+      current?: boolean;
+      hint?: string;
+      /** Shown but not selectable; `hint` says why (M10: offline). */
+      disabled?: boolean;
+    }
   | { separator: true }
   | { heading: string };
 
@@ -28,7 +36,9 @@ export function Menu({
 
   useEffect(() => {
     if (!open) return;
-    const first = root.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+    const first = root.current?.querySelector<HTMLButtonElement>(
+      '[role="menuitem"]:not(:disabled)',
+    );
     first?.focus();
     const onDown = (e: PointerEvent) => {
       if (!root.current?.contains(e.target as Node)) setOpen(false);
@@ -38,7 +48,10 @@ export function Menu({
   }, [open]);
 
   const onKey = (e: React.KeyboardEvent) => {
-    const all = [...(root.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+    const all = [
+      ...(root.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ??
+        []),
+    ];
     const i = all.indexOf(document.activeElement as HTMLButtonElement);
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -91,6 +104,8 @@ export function Menu({
                 role="menuitem"
                 className={`menu-item${item.danger ? ' danger' : ''}${item.current ? ' current' : ''}`}
                 aria-current={item.current || undefined}
+                disabled={item.disabled}
+                title={item.disabled ? item.hint : undefined}
                 onClick={() => {
                   setOpen(false);
                   btn.current?.focus();

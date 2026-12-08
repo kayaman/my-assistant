@@ -9,12 +9,13 @@ import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-mar
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
-import { EditorState, type Extension } from '@codemirror/state';
+import { EditorState, type Extension, Transaction } from '@codemirror/state';
 import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 import { useEffect, useRef } from 'react';
 import { wikilinkCompletion } from './completion';
 import { followLinkKeymap, type LinkContext, linksChanged, livePreview } from './livePreview';
+import { minimalChange } from './minimalChange';
 import { wikilinkSyntax } from './wikilinkSyntax';
 
 const highlight = HighlightStyle.define([
@@ -38,6 +39,8 @@ const highlight = HighlightStyle.define([
 export type EditorHandle = {
   view: EditorView;
   goToLine: (line: number) => void;
+  /** M10: take text from elsewhere in place (cursor kept, not undoable); fires onChange. */
+  replaceDoc: (text: string) => void;
 };
 
 type Props = {
@@ -126,6 +129,11 @@ export function Editor({
           effects: EditorView.scrollIntoView(l.from, { y: 'start', yMargin: 48 }),
         });
         view.focus();
+      },
+      replaceDoc(text) {
+        const change = minimalChange(view.state.doc.toString(), text);
+        if (!change) return;
+        view.dispatch({ changes: change, annotations: Transaction.addToHistory.of(false) });
       },
     });
     return () => {

@@ -27,6 +27,8 @@ import type {
   MembersRes,
   Note,
   NoteMeta,
+  NotesBatchReq,
+  NotesBatchRes,
   PinsReq,
   PinsRes,
   PublicNote,
@@ -71,6 +73,9 @@ export class PreconditionRequiredError extends ApiError {}
 export type WriteResult =
   | { kind: 'saved'; meta: NoteMeta }
   | { kind: 'conflict'; conflict: ConflictRes };
+
+/** M10: GET tree with If-None-Match. */
+export type TreeResult = { kind: 'notModified' } | { kind: 'tree'; tree: Tree; etag?: string };
 
 export type DeleteResult = { kind: 'deleted' } | { kind: 'conflict'; conflict: ConflictRes };
 
@@ -175,6 +180,22 @@ export function createApi(fetcher: Fetcher, publicFetcher: Fetcher = anonymousFe
     renameVault: (vaultId: string, req: RenameVaultReq) =>
       write<VaultSummary>('PATCH', vault(vaultId), req),
     tree: (vaultId: string) => get<Tree>(`${vault(vaultId)}/tree`),
+    /** M10: the tree unless it still matches `etag` (304). */
+    treeIfChanged: async (vaultId: string, etag?: string): Promise<TreeResult> => {
+      const res = await fetcher(`${vault(vaultId)}/tree`, {
+        headers: etag ? { 'If-None-Match': etag } : {},
+      });
+      if (res.status === 304) return { kind: 'notModified' };
+      if (!res.ok) throw await errorFor(res);
+      const tree = (await res.json()) as Tree;
+      const tag = res.headers.get('ETag');
+      return tag ? { kind: 'tree', tree, etag: tag } : { kind: 'tree', tree };
+    },
+    /** M10: current notes by id; see NotesBatchRes for `missing` and `deferred`. */
+    notesBatch: (vaultId: string, ids: string[]) =>
+      write<NotesBatchRes>('POST', `${vault(vaultId)}/notes-batch`, {
+        ids,
+      } satisfies NotesBatchReq),
     createFolder: (vaultId: string, req: CreateFolderReq) =>
       write<{ path: string }>('POST', `${vault(vaultId)}/folders`, req),
     deleteFolder: async (vaultId: string, path: string) => {

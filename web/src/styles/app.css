@@ -391,6 +391,41 @@ kbd {
 .save-status.bad i {
   background: var(--danger);
 }
+/* M10: connection + outbox chip. */
+.sync-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: none;
+  padding: 0.1rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.sync-chip i {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.sync-chip.busy i {
+  background: var(--busy);
+  animation: pulse 1s ease-in-out infinite alternate;
+}
+.sync-chip.offline {
+  color: var(--ink-2);
+  background: color-mix(in srgb, var(--busy) 16%, transparent);
+}
+.sync-chip.offline i {
+  background: var(--busy);
+}
+.menu-item:disabled,
+.nav-row:disabled,
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 @keyframes pulse {
   to {
     opacity: 0.3;
