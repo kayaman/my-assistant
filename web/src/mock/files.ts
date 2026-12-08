@@ -3,11 +3,19 @@
  * create call returns a `mock-upload:` URL that `mockUploadTransport` accepts, and /url hands
  * out blob: URLs for what was "uploaded".
  */
-import { type FileMeta, MAX_FILE_BYTES, type Role } from '@notes/core';
+import {
+  type FileMeta,
+  MAX_FILE_BYTES,
+  MAX_IMPORT_BYTES,
+  type Role,
+  type TrashedFile,
+} from '@notes/core';
 import type { UploadTransport } from '../files/upload';
 
 type Stored = { meta: FileMeta; blob?: Blob; blobUrl?: string };
+type Trashed = Stored & { deletedAt: string; deletedBy: string; expiresAt: string };
 const store = new Map<string, Map<string, Stored>>();
+const trash = new Map<string, Map<string, Trashed>>();
 const uploads = new Map<string, Blob>();
 const UPLOAD_PREFIX = 'mock-upload:';
 let counter = 0;
@@ -20,6 +28,74 @@ const filesOf = (vaultId: string) => {
   }
   return m;
 };
+
+const trashOf = (vaultId: string) => {
+  let m = trash.get(vaultId);
+  if (!m) {
+    m = new Map();
+    trash.set(vaultId, m);
+  }
+  return m;
+};
+const TRASH_DAYS_MS = 30 * 86_400_000;
+
+/** 'pic.png', 1 -> 'pic (restored).png'; 2 -> 'pic (restored) 2.png' (api.ts M9). */
+export function restoredName(name: string, n: number): string {
+  if (n === 0) return name;
+  const dot = name.lastIndexOf('.');
+  const [base, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  return `${base} (restored)${n > 1 ? ` ${n}` : ''}${ext}`;
+}
+
+/** M9 trash for attachments, called from the mock's /trash routes. */
+export const fileTrash = {
+  list: (vaultId: string): TrashedFile[] =>
+    [...trashOf(vaultId).values()].map((t) => ({
+      ...t.meta,
+      deletedAt: t.deletedAt,
+      deletedBy: t.deletedBy,
+      expiresAt: t.expiresAt,
+    })),
+  restore(vaultId: string, id: string): FileMeta | undefined {
+    const t = trashOf(vaultId).get(id);
+    if (!t) return undefined;
+    const files = filesOf(vaultId);
+    const taken = (name: string) =>
+      [...files.values()].some((f) => f.meta.name.toLowerCase() === name.toLowerCase());
+    let n = 0;
+    while (taken(restoredName(t.meta.name, n))) n++;
+    trashOf(vaultId).delete(id);
+    const meta = { ...t.meta, name: restoredName(t.meta.name, n) };
+    files.set(id, { meta, blob: t.blob, blobUrl: t.blobUrl });
+    return meta;
+  },
+  purge(vaultId: string, id: string): boolean {
+    const t = trashOf(vaultId).get(id);
+    if (t?.blobUrl) URL.revokeObjectURL(t.blobUrl);
+    return trashOf(vaultId).delete(id);
+  },
+  empty(vaultId: string): void {
+    for (const id of [...trashOf(vaultId).keys()]) fileTrash.purge(vaultId, id);
+  },
+};
+
+/** A ready attachment by name (case-insensitive), for the mock's public file route. */
+export function mockFileUrlByName(vaultId: string, name: string): string | undefined {
+  const f = [...filesOf(vaultId).values()].find(
+    (x) => x.meta.name.toLowerCase() === name.toLowerCase(),
+  );
+  if (!f?.blob || f.meta.status !== 'ready') return undefined;
+  const type = ACTIVE.has(f.meta.contentType) ? 'application/octet-stream' : f.meta.contentType;
+  f.blobUrl ??= URL.createObjectURL(new Blob([f.blob], { type }));
+  return f.blobUrl;
+}
+
+/** The zip a mock import uploaded to `key` (see mockUploadTransport), if any. */
+export function takeUpload(key: string): Blob | undefined {
+  const b = uploads.get(key);
+  uploads.delete(key);
+  return b;
+}
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
@@ -96,10 +172,16 @@ export async function handleFiles(
   const key = `vaults/${vaultId}/files/${id}`;
 
   if (!sub && method === 'DELETE') {
+    // M9: moves to the trash; the "S3 object" (blob) is kept for a restore.
     if (!need('editor')) return err(403, 'forbidden');
-    if (f.blobUrl) URL.revokeObjectURL(f.blobUrl);
     files.delete(id);
-    uploads.delete(key);
+    const at = Date.now();
+    trashOf(vaultId).set(id, {
+      ...f,
+      deletedAt: new Date(at).toISOString(),
+      deletedBy: 'u-dev',
+      expiresAt: new Date(at + TRASH_DAYS_MS).toISOString(),
+    });
     return new Response(null, { status: 204 });
   }
   if (sub === 'complete' && method === 'POST') {
@@ -130,7 +212,8 @@ export const mockUploadTransport: UploadTransport = async (url, fields, file, on
   if (!url.startsWith(UPLOAD_PREFIX) || url.slice(UPLOAD_PREFIX.length) !== fields.key) {
     throw new Error('The upload was refused (403).');
   }
-  if (file.size > MAX_FILE_BYTES) throw new Error('The upload was refused (400).');
+  const limit = fields.key.startsWith('imports/') ? MAX_IMPORT_BYTES : MAX_FILE_BYTES;
+  if (file.size > limit) throw new Error('The upload was refused (400).');
   for (let i = 1; i <= 8; i++) {
     await new Promise((r) => setTimeout(r, 100));
     onProgress(i / 8);

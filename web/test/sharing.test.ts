@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError, createApi, ForbiddenError, NotFoundError } from '../src/api';
 import { mockFetch } from '../src/mock/server';
 import { initials, isSharedVault, nextVaultAfterLeaving, sharingError } from '../src/sharing/model';
+import { vs } from './fixtures';
 
 type Call = { path: string; init: RequestInit };
 
@@ -104,10 +105,7 @@ describe('sharing model', () => {
   });
 
   it('after leaving, picks another vault and drops the one left', () => {
-    const vaults = [
-      { id: 'a', name: 'A', role: 'owner' as const },
-      { id: 'b', name: 'B', role: 'viewer' as const },
-    ];
+    const vaults = [vs('a', 'A', 'owner'), vs('b', 'B', 'viewer')];
     expect(nextVaultAfterLeaving(vaults, 'b')).toEqual({ vaults: [vaults[0]], next: 'a' });
     expect(nextVaultAfterLeaving([vaults[1]!], 'b')).toEqual({ vaults: [], next: undefined });
   });

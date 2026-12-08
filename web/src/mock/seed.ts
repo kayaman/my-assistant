@@ -1,4 +1,4 @@
-import type { Role } from '@notes/core';
+import type { Role, VaultSettings } from '@notes/core';
 
 export type SeedVault = {
   id: string;
@@ -6,6 +6,12 @@ export type SeedVault = {
   role: Role;
   folders?: string[];
   notes: [path: string, body: string][];
+  /** M9 extras. */
+  settings?: Partial<VaultSettings>;
+  pins?: string[];
+  trashed?: [path: string, body: string, deletedBy: string, daysAgo: number][];
+  /** Notes published at /p/<token> from the start (try /p/demo-notes-app). */
+  published?: [path: string, token: string][];
 };
 
 export const seed: SeedVault[] = [
@@ -13,7 +19,14 @@ export const seed: SeedVault[] = [
     id: 'personal',
     name: 'Personal',
     role: 'owner',
-    folders: ['Journal', 'Projects', 'Projects/Notes app', 'Reading'],
+    folders: ['Journal', 'Projects', 'Projects/Notes app', 'Reading', 'Templates'],
+    settings: { dailyTemplate: 'Templates/Daily.md' },
+    pins: ['Projects/Notes app.md'],
+    published: [['Projects/Notes app.md', 'demo-notes-app']],
+    trashed: [
+      ['Old ideas.md', 'Things I no longer need.\n\n- [ ] Learn the banjo', 'u-ana', 3],
+      ['Projects/Draft plan.md', 'A first draft, replaced by [[Notes app]].', 'u-dev', 27],
+    ],
     notes: [
       [
         'Start here.md',
@@ -67,6 +80,29 @@ Options are listed in \`web/src/conflict.ts\`. Back to [[Notes app]].
 - [ ] Quick switcher
 
 #journal`,
+      ],
+      [
+        'Templates/Daily.md',
+        `# {{date:dddd, D MMMM YYYY}}
+
+## Plan
+- [ ] 
+
+## Notes
+
+#journal`,
+      ],
+      [
+        'Templates/Meeting.md',
+        `# {{title}}
+
+{{date}} {{time}}
+
+## Attendees
+- 
+
+## Actions
+- [ ] `,
       ],
       [
         'Reading/Reading list.md',

@@ -7,6 +7,9 @@ import { clearDeletedOnDevice, deletedOnDevice, onDeletedOnOtherTab } from './ac
 import { AccountDeletedError, ApiError, api } from './api';
 import { signIn, signOut, signOutLocally, userManager } from './auth';
 import { Gate } from './Gate';
+import { PublicPage } from './public/PublicPage';
+import { publicTokenOf } from './route';
+import { rememberShareReturn, takeShareReturn } from './share';
 import { Workspace } from './workspace/Workspace';
 
 type State =
@@ -43,11 +46,15 @@ async function load(mock: boolean): Promise<State> {
   const um = userManager();
   if (location.pathname === '/callback') {
     await um.signinRedirectCallback();
-    history.replaceState(null, '', '/');
+    // M9: a share that arrived while signed out continues after sign-in.
+    history.replaceState(null, '', takeShareReturn(session()) ?? '/');
     clearDeletedNotice(session());
   }
   const user: User | null = await um.getUser();
-  if (!user || user.expired) return { kind: wasDeleted(session()) ? 'deleted' : 'signedOut' };
+  if (!user || user.expired) {
+    rememberShareReturn(session(), location.pathname, location.search);
+    return { kind: wasDeleted(session()) ? 'deleted' : 'signedOut' };
+  }
   return me();
 }
 
@@ -58,7 +65,17 @@ const loadOnce = (mock: boolean) => {
   return pending;
 };
 
-export function App({ mock = false }: { mock?: boolean }) {
+/**
+ * M9: /p/<token> is a public note page. It is decided here, before SignedInApp mounts, so no
+ * auth or userManager code runs for it (no OIDC callback handling, no token, no redirect).
+ */
+export function App({ mock = false, pathname }: { mock?: boolean; pathname?: string }) {
+  const token = publicTokenOf(pathname ?? globalThis.location?.pathname ?? '/');
+  if (token) return <PublicPage token={token} />;
+  return <SignedInApp mock={mock} />;
+}
+
+function SignedInApp({ mock }: { mock: boolean }) {
   const [state, setState] = useState<State>({ kind: 'loading' });
   const qc = useQueryClient();
 

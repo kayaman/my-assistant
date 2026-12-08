@@ -65,6 +65,17 @@ else
   pass "GET /api/nope not HTML" "$CODE $CTYPE"
 fi
 
+# M9 public links: no authorizer on /api/public, and an unknown token is a JSON 404, not the
+# SPA fallback. The token is random so it can't collide with a real one.
+PUBLIC_TOKEN="smoke$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+if ! fetch "https://${DOMAIN}/api/public/${PUBLIC_TOKEN}"; then
+  fail "GET /api/public/<random> without auth" "curl error"
+elif [[ "$CODE" == "404" && "$CTYPE" == application/json* ]]; then
+  pass "GET /api/public/<random> without auth" "$CODE $CTYPE"
+else
+  fail "GET /api/public/<random> without auth" "expected 404 JSON, got $CODE $CTYPE"
+fi
+
 # Hosted UI: any HTTP response proves DNS + TLS work.
 AUTH_URL="https://auth.${DOMAIN}/login?client_id=x&response_type=code&redirect_uri=https://${DOMAIN}/callback"
 if fetch "$AUTH_URL"; then

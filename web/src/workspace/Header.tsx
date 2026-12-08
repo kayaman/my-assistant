@@ -9,6 +9,9 @@ type Props = {
   vaultName: string | undefined;
   path: string | undefined;
   status: AutosaveStatus | 'loading' | undefined;
+  /** M9: the open note is published at /p/<token>. */
+  published?: boolean;
+  onPublished?: () => void;
   leftOpen: boolean;
   rightOpen: boolean;
   noteActions: MenuItem[] | undefined;
@@ -19,6 +22,7 @@ type Props = {
   onFolder: (path: string) => void;
   onSignOut: () => void;
   onDeleteAccount: () => void;
+  onSettings: () => void;
 };
 
 function useOnline() {
@@ -86,6 +90,18 @@ export function Header(props: Props) {
         </ol>
       </nav>
 
+      {props.published && (
+        <button
+          type="button"
+          className="published-badge"
+          onClick={props.onPublished}
+          title="Anyone with the link can read this note"
+        >
+          <Icon name="globe" size={14} />
+          <span>Published</span>
+        </button>
+      )}
+
       <SaveStatus status={props.status} online={online} onRetry={props.onRetrySave} />
 
       <div className="topbar-actions">
@@ -125,6 +141,7 @@ export function Header(props: Props) {
           align="end"
           items={[
             { heading: props.user.email },
+            { label: 'Settings…', onSelect: props.onSettings },
             { label: 'Sign out', onSelect: props.onSignOut },
             { separator: true },
             { label: 'Delete account…', onSelect: props.onDeleteAccount, danger: true },

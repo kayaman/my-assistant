@@ -11,6 +11,7 @@ import {
 } from '../src/account';
 import { AccountDeletedError, ApiError, ConfirmMismatchError, createApi } from '../src/api';
 import { stashDraft, takeDraft } from '../src/drafts';
+import { vs } from './fixtures';
 
 type Call = { path: string; init: RequestInit };
 
@@ -111,10 +112,10 @@ describe('vaultsAffectedByDeletion', () => {
     const me: Me = {
       user: { id: 'u1', email: 'me@x.com', name: 'Me' },
       vaults: [
-        { id: 'a', name: 'Mine', role: 'owner' },
-        { id: 'b', name: 'Team', role: 'editor' },
-        { id: 'c', name: 'Read only', role: 'viewer' },
-        { id: 'd', name: 'Also mine', role: 'owner' },
+        vs('a', 'Mine', 'owner'),
+        vs('b', 'Team', 'editor'),
+        vs('c', 'Read only', 'viewer'),
+        vs('d', 'Also mine', 'owner'),
       ],
     };
     const { owned, left } = vaultsAffectedByDeletion(me);

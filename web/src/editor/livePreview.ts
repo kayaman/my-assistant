@@ -25,6 +25,8 @@ export type LinkContext = {
   open: (target: string) => void;
   /** Clicking a #tag filters the sidebar by it. */
   tag: (tag: string) => void;
+  /** M9 public pages: wikilinks render as plain text, not chips that open notes. */
+  plain?: boolean;
 };
 export type LinkContextRef = { current: LinkContext };
 
@@ -52,6 +54,23 @@ class WikiChip extends WidgetType {
   }
   ignoreEvent() {
     return false;
+  }
+}
+
+/** A wikilink shown as its text only (public pages have no other notes to open). */
+class PlainLink extends WidgetType {
+  constructor(readonly raw: string) {
+    super();
+  }
+  eq(other: PlainLink) {
+    return other.raw === this.raw;
+  }
+  toDOM() {
+    const { target, alias, heading } = parseWikilink(this.raw);
+    const el = document.createElement('span');
+    el.className = 'cm-wikilink-plain';
+    el.textContent = alias ?? (heading ? `${target} › ${heading}` : target);
+    return el;
   }
 }
 
@@ -158,6 +177,8 @@ function build(view: EditorView, ctx: LinkContextRef): DecorationSet {
               out.push(Decoration.mark({ class: 'cm-wikilink-raw' }).range(a, b));
             } else if (state.doc.sliceString(a - 1, a) === '!') {
               // ![[file]] is an attachment embed, rendered by editor/embeds.ts.
+            } else if (ctx.current.plain) {
+              out.push(Decoration.replace({ widget: new PlainLink(raw) }).range(a, b));
             } else {
               const exists = !!ctx.current.resolve(raw);
               out.push(Decoration.replace({ widget: new WikiChip(raw, exists) }).range(a, b));

@@ -1,25 +1,35 @@
-import type { Me, Note, NoteMeta, Tree } from '@notes/core';
+import type { FileMeta, FilesRes, Me, Note, NoteMeta, Tree } from '@notes/core';
 import { roleAtLeast } from '@notes/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, PathTakenError } from '../api';
 import type { AutosaveStatus } from '../autosave';
+import { bodyFromTemplate, planDaily } from '../daily';
 import type { LinkContext } from '../editor/livePreview';
 import { FilesSection } from '../files/FilesSection';
 import { useAttachments } from '../files/useAttachments';
 import { newNotePathFor, resolveWikilink } from '../links';
 import { outline } from '../outline';
+import { liveNotes, loadRecent, pushRecent, togglePin } from '../recent';
 import type { PaletteMode } from '../search/fullText';
-import { nextVaultAfterLeaving } from '../sharing/model';
+import { browserShareDeps, LAST_VAULT_KEY, parseShareParams, shareNote } from '../share';
+import { membersKey, nextVaultAfterLeaving } from '../sharing/model';
 import { ShareDialog } from '../sharing/ShareDialog';
+import { loadTheme, setTheme, type ThemePrefs } from '../theme';
 import { ConfirmDialog, PromptDialog } from '../ui/Modal';
 import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { Header } from './Header';
 import { HistoryDrawer } from './HistoryDrawer';
 import { type NoteController, NotePane } from './NotePane';
+import { PublishDialog, publicUrl } from './PublishDialog';
 import { QuickSwitcher } from './QuickSwitcher';
 import { RightPanel } from './RightPanel';
+import { SettingsDialog } from './SettingsDialog';
+import { INBOX, ShareTargetForm } from './ShareTarget';
 import { Sidebar } from './Sidebar';
+import { TasksView } from './TasksView';
+import { ExportDialog, ImportDialog } from './TransferDialog';
+import { TrashView } from './TrashView';
 import { useRoute } from './useRoute';
 
 type Dialog =
@@ -33,7 +43,12 @@ type Dialog =
   | { kind: 'history' }
   | { kind: 'switcher'; mode?: PaletteMode }
   | { kind: 'share' }
-  | { kind: 'deleteAccount' };
+  | { kind: 'deleteAccount' }
+  | { kind: 'settings' }
+  | { kind: 'fromTemplate'; template: NoteMeta }
+  | { kind: 'publish' }
+  | { kind: 'export' }
+  | { kind: 'import' };
 
 const NARROW = '(max-width: 860px)';
 const isNarrow = () => matchMedia(NARROW).matches;
@@ -56,6 +71,17 @@ function usePanes() {
   return [panes, set] as const;
 }
 
+function local(): Storage | undefined {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A toast is a message, optionally with one action (Undo). */
+type Toast = string | { text: string; action: { label: string; run: () => void } };
+
 const errText = (e: unknown) =>
   e instanceof ApiError ? `The server said “${e.code}” (${e.status}).` : String(e);
 
@@ -68,10 +94,13 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const vaultId = vault?.id;
   const canEdit = !!vault && roleAtLeast(vault.role, 'editor');
 
-  // No vault in the URL (or an unknown one): open the first.
+  const view = route.view;
+  // No vault in the URL (or an unknown one): open the first. The share target picks its own.
   useEffect(() => {
-    if (!vault && me.vaults[0]) navigate({ vaultId: me.vaults[0].id }, { replace: true });
-  }, [vault, me.vaults, navigate]);
+    if (!vault && me.vaults[0] && view !== 'share') {
+      navigate({ vaultId: me.vaults[0].id }, { replace: true });
+    }
+  }, [vault, me.vaults, navigate, view]);
 
   const treeQ = useQuery({
     queryKey: ['tree', vaultId],
@@ -87,6 +116,23 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const noteId = route.noteId;
   const currentMeta = notes.find((n) => n.id === noteId);
 
+  // M9 recent notes (this device): the last 15 opened, newest first.
+  const [recentIds, setRecentIds] = useState<{ vaultId?: string; ids: string[] }>({ ids: [] });
+  useEffect(() => {
+    if (!vaultId) return;
+    setRecentIds({
+      vaultId,
+      ids: noteId ? pushRecent(local(), vaultId, noteId) : loadRecent(local(), vaultId),
+    });
+  }, [vaultId, noteId]);
+  const recentNotes = useMemo(
+    () => liveNotes(recentIds.vaultId === vaultId ? recentIds.ids : [], notes),
+    [recentIds, vaultId, notes],
+  );
+  // M9 pins (server, per user per vault).
+  const pins = vault?.pins ?? [];
+  const pinnedNotes = useMemo(() => liveNotes(vault?.pins ?? [], notes), [vault?.pins, notes]);
+
   const backlinksQ = useQuery({
     queryKey: ['backlinks', vaultId, noteId],
     queryFn: () => api.backlinks(vaultId ?? '', noteId ?? ''),
@@ -99,6 +145,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const tagFilter = tagState.vaultId === vaultId ? tagState.tag : undefined;
   const setTagFilter = (tag: string | undefined) => setTagState({ vaultId, tag });
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  /** M9: open a note at a line (a task picked in the tasks view). */
+  const [pendingLine, setPendingLine] = useState<{ noteId: string; line: number }>();
+  const [theme, setThemeState] = useState<ThemePrefs>(() => loadTheme(localStorage));
   const [status, setStatus] = useState<AutosaveStatus | 'loading'>();
   const [text, setText] = useState('');
   const [focusTitleFor, setFocusTitleFor] = useState<string>();
@@ -136,16 +185,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     [qc, vaultId],
   );
 
-  async function createNoteAt(path: string, body = '', focusTitle = false) {
-    if (!vaultId) return;
+  /** Creates `path`, or `name 2.md`, `name 3.md`, … when it is taken. */
+  async function createUnique(inVault: string, path: string, body: string): Promise<Note> {
     let p = path;
     for (let i = 2; ; i++) {
       try {
-        const note = await api.createNote(vaultId, { path: p, body });
-        onMeta(note);
-        if (focusTitle) setFocusTitleFor(note.id);
-        openNote(note.id);
-        return;
+        return await api.createNote(inVault, { path: p, body });
       } catch (e) {
         if (!(e instanceof PathTakenError) || i > 50) throw e;
         p = path.replace(/\.md$/, ` ${i}.md`);
@@ -153,18 +198,198 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     }
   }
 
+  async function createNoteAt(path: string, body = '', focusTitle = false) {
+    if (!vaultId) return;
+    const note = await createUnique(vaultId, path, body);
+    onMeta(note);
+    if (focusTitle) setFocusTitleFor(note.id);
+    openNote(note.id);
+  }
+
+  // M9 share target: remember the vault last used, the default for /share.
+  useEffect(() => {
+    if (!vaultId) return;
+    try {
+      localStorage.setItem(LAST_VAULT_KEY, vaultId);
+    } catch {
+      // only a default
+    }
+  }, [vaultId]);
+  const [shared] = useState(() => parseShareParams(location.search));
+
+  /** Share out: the public link if published, else the Markdown; clipboard as a fallback. */
+  const shareCurrent = async () => {
+    if (!vaultId || !noteId) return;
+    const body = ctl.current?.current()?.text ?? (await api.getNote(vaultId, noteId)).body;
+    const token = currentMeta?.publicToken;
+    const outcome = await shareNote(
+      { title, body, url: token ? publicUrl(location.origin, token) : undefined },
+      browserShareDeps(),
+    );
+    if (outcome === 'copied-link') setToast('Link copied.');
+    else if (outcome === 'copied-text') setToast('Copied the note as Markdown.');
+    else if (outcome === 'failed') setToast('Sharing isn’t available in this browser.');
+  };
+
   const newNote = (folder: string) =>
     void createNoteAt(folder ? `${folder}/Untitled.md` : 'Untitled.md', '', true).catch((e) =>
       alertError(e),
     );
 
-  const [toast, setToast] = useState<string>();
+  const [toast, setToast] = useState<Toast>();
   const alertError = (e: unknown) => setToast(`Something went wrong. ${errText(e)}`);
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(undefined), 6000);
+    // Undo stays a little longer than a plain message.
+    const t = setTimeout(() => setToast(undefined), typeof toast === 'string' ? 6000 : 10_000);
     return () => clearTimeout(t);
   }, [toast]);
+
+  /** M9: DELETE moves to the trash; Undo restores (and reopens) the note. */
+  const undoTrashNote = (id: string, title: string) =>
+    setToast({
+      text: `Moved “${title}” to the trash.`,
+      action: {
+        label: 'Undo',
+        run: () => {
+          if (!vaultId) return;
+          setToast(undefined);
+          void api
+            .restoreTrashedNote(vaultId, id)
+            .then((meta) => {
+              onMeta(meta);
+              void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
+              openNote(meta.id);
+              if (meta.title !== title) setToast(`Restored as “${meta.title}”.`);
+            })
+            .catch(alertError);
+        },
+      },
+    });
+  const onRestoredFile = (meta: FileMeta) => {
+    qc.setQueryData<FilesRes>(['files', vaultId], (r) =>
+      r ? { files: [...r.files.filter((f) => f.id !== meta.id), meta] } : r,
+    );
+    void qc.invalidateQueries({ queryKey: ['files', vaultId] });
+  };
+  const trashFile = async (file: FileMeta) => {
+    if (!vaultId) return;
+    try {
+      await files.remove(file);
+    } catch (e) {
+      alertError(e);
+      return;
+    }
+    void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
+    setToast({
+      text: `Moved “${file.name}” to the trash.`,
+      action: {
+        label: 'Undo',
+        run: () => {
+          setToast(undefined);
+          void api
+            .restoreTrashedFile(vaultId, file.id)
+            .then((meta) => {
+              onRestoredFile(meta);
+              void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
+              if (meta.name !== file.name) setToast(`Restored as “${meta.name}”.`);
+            })
+            .catch(alertError);
+        },
+      },
+    });
+  };
+  /** Move the open note to the trash; If-Match guards against trashing unseen changes. */
+  const trashNote = async (force = false) => {
+    if (!vaultId || !noteId) return;
+    let version: number | undefined;
+    if (!force) {
+      // Save pending edits first so our own autosave can't look like someone else's.
+      await ctl.current?.flush();
+      version = ctl.current?.current()?.version;
+    }
+    const r = await api.deleteNote(vaultId, noteId, version);
+    if (r.kind === 'conflict') {
+      setDialog({ kind: 'delete', changed: r.conflict.current });
+      return;
+    }
+    ctl.current?.discard();
+    qc.setQueryData<Tree>(['tree', vaultId], (t) =>
+      t ? { ...t, notes: t.notes.filter((n) => n.id !== noteId) } : t,
+    );
+    void qc.invalidateQueries({ queryKey: ['tags', vaultId] });
+    void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
+    setDialog(null);
+    navigate({ vaultId });
+    undoTrashNote(noteId, currentMeta?.title ?? 'the note');
+  };
+
+  // Names for "Deleted by …" in the trash.
+  const membersQ = useQuery({
+    queryKey: membersKey(vaultId ?? ''),
+    queryFn: () => api.members(vaultId ?? ''),
+    enabled: !!vaultId && view === 'trash',
+  });
+  const nameOf = (userId: string) =>
+    userId === me.user.id
+      ? 'you'
+      : (membersQ.data?.members.find((m) => m.userId === userId)?.name ??
+        membersQ.data?.members.find((m) => m.userId === userId)?.email ??
+        'someone else');
+
+  const setPinsCache = (id: string, next: string[]) =>
+    qc.setQueryData<Me>(['me'], (m) =>
+      m ? { ...m, vaults: m.vaults.map((x) => (x.id === id ? { ...x, pins: next } : x)) } : m,
+    );
+  /** Optimistic: the sidebar updates at once and rolls back if the server refuses. */
+  const togglePinned = async (id: string) => {
+    if (!vaultId) return;
+    const before = pins;
+    const next = togglePin(before, id);
+    setPinsCache(vaultId, next);
+    try {
+      const res = await api.setPins(vaultId, next);
+      setPinsCache(vaultId, res.noteIds);
+    } catch (e) {
+      setPinsCache(vaultId, before);
+      setToast(
+        e instanceof ApiError && e.code === 'too_many_pins'
+          ? 'You can pin up to 50 notes. Unpin one first.'
+          : `Couldn’t update your pins. ${errText(e)}`,
+      );
+    }
+  };
+
+  /** Today's daily note: open it, or create it from the vault's template. */
+  const openDaily = async () => {
+    if (!vault || !vaultId) return;
+    try {
+      const fresh = await qc.fetchQuery({
+        queryKey: ['tree', vaultId],
+        queryFn: () => api.tree(vaultId),
+        staleTime: 0,
+      });
+      const now = new Date();
+      const plan = planDaily(vault.settings, fresh.notes, now);
+      if (plan.kind === 'open') {
+        openNote(plan.noteId);
+        return;
+      }
+      if (!canEdit) {
+        setToast('There’s no daily note for today, and this vault is read-only for you.');
+        return;
+      }
+      const tpl = plan.templatePath
+        ? fresh.notes.find((n) => n.path.toLowerCase() === plan.templatePath?.toLowerCase())
+        : undefined;
+      const template = tpl ? (await api.getNote(vaultId, tpl.id)).body : undefined;
+      await createNoteAt(plan.path, bodyFromTemplate(template, plan.path, now));
+    } catch (e) {
+      alertError(e);
+    }
+  };
+  const dailyRef = useRef(openDaily);
+  dailyRef.current = openDaily;
 
   // M5 attachments: file list, editor embeds + paste/drop upload, Attach file.
   const files = useAttachments({ vaultId, canEdit, notify: setToast });
@@ -206,6 +431,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         // M6: Ctrl/⌘-Shift-F opens the palette in full-text mode.
         e.preventDefault();
         setDialog({ kind: 'switcher', mode: 'fulltext' });
+      } else if (mod && e.altKey && e.code === 'KeyD') {
+        // M9: Ctrl/⌘-Alt-D opens today's daily note (code, not key: Alt changes the key on Mac).
+        e.preventDefault();
+        void dailyRef.current();
       } else if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setDialog((d) => (d?.kind === 'switcher' ? null : { kind: 'switcher' }));
@@ -232,20 +461,49 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const title = currentMeta?.title ?? '';
   const close = () => setDialog(null);
 
+  /** M9: keep the tree's publicToken in step after publish / unpublish. */
+  const setPublicToken = (id: string, token: string | undefined) =>
+    qc.setQueryData<Tree>(['tree', vaultId], (t) =>
+      t
+        ? {
+            ...t,
+            notes: t.notes.map((n) => {
+              if (n.id !== id) return n;
+              const { publicToken: _old, ...rest } = n;
+              return token ? { ...rest, publicToken: token } : rest;
+            }),
+          }
+        : t,
+    );
+  const publishedToken = currentMeta?.publicToken;
+
   const noteActions = noteId
     ? [
         ...(canEdit
           ? [{ label: 'Move or rename…', onSelect: () => setDialog({ kind: 'move' }) }]
           : []),
         ...(canEdit ? [{ label: 'Attach file…', onSelect: files.attach }] : []),
+        ...(canEdit || publishedToken
+          ? [
+              {
+                label: publishedToken ? 'Published link…' : 'Publish to web…',
+                onSelect: () => setDialog({ kind: 'publish' }),
+              },
+            ]
+          : []),
+        {
+          label: pins.includes(noteId) ? 'Unpin' : 'Pin to sidebar',
+          onSelect: () => void togglePinned(noteId),
+        },
+        { label: 'Share…', onSelect: () => void shareCurrent().catch(alertError) },
         { label: 'Version history', onSelect: () => setDialog({ kind: 'history' }) },
         ...(canEdit
           ? [
               { separator: true as const },
               {
-                label: 'Delete note…',
+                label: 'Move to trash',
                 danger: true,
-                onSelect: () => setDialog({ kind: 'delete' }),
+                onSelect: () => void trashNote().catch(alertError),
               },
             ]
           : []),
@@ -266,6 +524,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         vaultName={vault?.name}
         path={path}
         status={noteId ? status : undefined}
+        published={!!noteId && !!publishedToken}
+        onPublished={() => setDialog({ kind: 'publish' })}
         leftOpen={panes.left}
         rightOpen={panes.right}
         noteActions={noteActions}
@@ -279,6 +539,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         onRetrySave={() => void ctl.current?.flush()}
         onFolder={() => setPanes({ ...panes, left: true })}
         onSignOut={onSignOut}
+        onSettings={() => setDialog({ kind: 'settings' })}
         onDeleteAccount={() => {
           void meQ.refetch(); // list the vaults the user owns right now, not 15 s ago
           setDialog({ kind: 'deleteAccount' });
@@ -315,27 +576,82 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           onOpenNote={openNote}
           onTag={setTagFilter}
           onClose={() => setPanes({ ...panes, left: false })}
+          pinned={pinnedNotes}
+          recent={recentNotes}
+          view={view}
+          onDaily={() => void openDaily()}
+          onExport={() => setDialog({ kind: 'export' })}
+          onImport={canEdit ? () => setDialog({ kind: 'import' }) : undefined}
+          onView={(v) => {
+            if (!vaultId) return;
+            navigate({ vaultId, view: v });
+            if (isNarrow()) setPanes({ left: false, right: false });
+          }}
         >
           <FilesSection
             files={files.files}
             error={files.filesError}
             canEdit={canEdit}
             onOpen={(f) => void files.open(f, false)}
-            onDelete={files.remove}
+            onDelete={trashFile}
           />
         </Sidebar>
       )}
 
       <main id="main" className="center" tabIndex={-1}>
-        {me.vaults.length === 0 ? (
+        {view === 'share' ? (
+          <ShareTargetForm
+            vaults={me.vaults}
+            lastVaultId={(() => {
+              try {
+                return localStorage.getItem(LAST_VAULT_KEY) ?? undefined;
+              } catch {
+                return undefined;
+              }
+            })()}
+            shared={shared}
+            onCancel={() => navigate({}, { replace: true })}
+            onSave={async (target, noteTitle, body) => {
+              try {
+                const note = await createUnique(target, `${INBOX}/${noteTitle}.md`, body);
+                void qc.invalidateQueries({ queryKey: ['tree', target] });
+                navigate({ vaultId: target, noteId: note.id }, { replace: true });
+                return undefined;
+              } catch (e) {
+                return `Couldn’t save. ${errText(e)}`;
+              }
+            }}
+          />
+        ) : me.vaults.length === 0 ? (
           <EmptyState
             title="Create your first vault"
             text="A vault holds your notes and folders. You can share it with others later."
             action="New vault"
             onAction={() => setDialog({ kind: 'newVault' })}
           />
-        ) : !vaultId ? null : noteId ? (
+        ) : !vaultId ? null : view === 'trash' ? (
+          <TrashView
+            vaultId={vaultId}
+            canEdit={canEdit}
+            nameOf={nameOf}
+            onRestoredNote={onMeta}
+            onRestoredFile={onRestoredFile}
+            notify={setToast}
+          />
+        ) : view === 'tasks' ? (
+          <TasksView
+            vaultId={vaultId}
+            canEdit={canEdit}
+            onMeta={onMeta}
+            notify={setToast}
+            onOpen={(id, line) => {
+              setPendingLine({ noteId: id, line });
+              openNote(id);
+            }}
+          />
+        ) : noteId ? (
           <NotePane
+            initialLine={pendingLine?.noteId === noteId ? pendingLine.line : undefined}
             key={`${vaultId}/${noteId}`}
             vaultId={vaultId}
             noteId={noteId}
@@ -393,7 +709,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
 
       {toast && (
         <div className="toast" role="status">
-          {toast}
+          {typeof toast === 'string' ? toast : toast.text}
+          {typeof toast !== 'string' && (
+            <button type="button" className="toast-action" onClick={toast.action.run}>
+              {toast.action.label}
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"
@@ -412,10 +733,29 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           mode={dialog.mode}
           mayLag={Date.now() - lastWriteAt.current < 30_000}
           notes={notes}
+          recent={recentIds.vaultId === vaultId ? recentIds.ids : []}
           canCreate={canEdit}
           onOpen={openNote}
           onCreate={(q) => void createNoteAt(newNotePathFor(q)).catch(alertError)}
+          templatesFolder={vault?.settings.templatesFolder}
+          onTemplate={(template) => setDialog({ kind: 'fromTemplate', template })}
           onClose={close}
+        />
+      )}
+      {dialog?.kind === 'fromTemplate' && vaultId && (
+        <PromptDialog
+          title={`New note from “${dialog.template.title}”`}
+          label="Note name"
+          hint="Use “/” to put it in a folder, like Meetings/Kickoff."
+          submitLabel="Create note"
+          onClose={close}
+          onSubmit={async (raw) => {
+            const p = newNotePathFor(raw.replace(/^\/+|\/+$/g, ''));
+            const tpl = await api.getNote(vaultId, dialog.template.id);
+            await createNoteAt(p, bodyFromTemplate(tpl.body, p, new Date()));
+            close();
+            return undefined;
+          }}
         />
       )}
       {dialog?.kind === 'newVault' && (
@@ -512,51 +852,79 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           }}
         />
       )}
-      {dialog?.kind === 'delete' && vaultId && noteId && (
+      {dialog?.kind === 'delete' && dialog.changed && vaultId && noteId && (
         <ConfirmDialog
-          key={dialog.changed ? 'changed' : 'first'}
-          title={dialog.changed ? 'This note changed since you opened it' : 'Delete note?'}
+          title="This note changed since you opened it"
           message={
-            dialog.changed ? (
-              <p>
-                A newer version (v{dialog.changed.version}, saved{' '}
-                {new Date(dialog.changed.updatedAt).toLocaleString()}) exists. Delete “{title}”
-                anyway? The newer text will be deleted too, for everyone in this vault.
-              </p>
-            ) : (
-              <p>
-                “{title}” will be deleted for everyone in this vault. Links to it will show as
-                missing.
-              </p>
-            )
+            <p>
+              A newer version (v{dialog.changed.version}, saved{' '}
+              {new Date(dialog.changed.updatedAt).toLocaleString()}) exists. Move “{title}” to the
+              trash anyway? You can restore it from the trash for 30 days.
+            </p>
           }
-          confirmLabel={dialog.changed ? 'Delete anyway' : 'Delete note'}
+          confirmLabel="Move to trash anyway"
           danger
           onClose={close}
-          onConfirm={async () => {
-            let version: number | undefined;
-            if (!dialog.changed) {
-              // Save pending edits first so our own autosave can't look like someone else's.
-              await ctl.current?.flush();
-              version = ctl.current?.current()?.version;
-            }
-            // Only an explicit "Delete anyway" sends no If-Match.
-            const r = await api.deleteNote(vaultId, noteId, version);
-            if (r.kind === 'conflict') {
-              setDialog({ kind: 'delete', changed: r.conflict.current });
-              return;
-            }
-            ctl.current?.discard();
-            qc.setQueryData<Tree>(['tree', vaultId], (t) =>
-              t ? { ...t, notes: t.notes.filter((n) => n.id !== noteId) } : t,
-            );
-            void qc.invalidateQueries({ queryKey: ['tags', vaultId] });
-            close();
-            navigate({ vaultId });
-          }}
+          onConfirm={() => trashNote(true)}
         />
       )}
       {dialog?.kind === 'deleteAccount' && <DeleteAccountDialog me={me} onClose={close} />}
+      {dialog?.kind === 'export' && vault && (
+        <ExportDialog vaultId={vault.id} vaultName={vault.name} onClose={close} />
+      )}
+      {dialog?.kind === 'import' && vault && canEdit && (
+        <ImportDialog
+          vaultId={vault.id}
+          vaultName={vault.name}
+          onImported={() => {
+            lastWriteAt.current = Date.now();
+            for (const key of ['tree', 'files', 'tags', 'tasks', 'backlinks']) {
+              void qc.invalidateQueries({ queryKey: [key, vault.id] });
+            }
+          }}
+          onClose={close}
+        />
+      )}
+      {dialog?.kind === 'publish' && vaultId && noteId && (
+        <PublishDialog
+          title={title}
+          url={publishedToken ? publicUrl(location.origin, publishedToken) : undefined}
+          canEdit={canEdit}
+          onPublish={async () => {
+            const res = await api.publish(vaultId, noteId);
+            setPublicToken(noteId, res.token);
+          }}
+          onUnpublish={async () => {
+            await api.unpublish(vaultId, noteId);
+            setPublicToken(noteId, undefined);
+          }}
+          onClose={close}
+        />
+      )}
+      {dialog?.kind === 'settings' && (
+        <SettingsDialog
+          prefs={theme}
+          onTheme={(next) => {
+            setThemeState(next);
+            setTheme(next);
+          }}
+          vault={vault?.role === 'owner' ? vault : undefined}
+          notes={notes}
+          onSaveVault={async (settings) => {
+            if (!vault) return 'No vault is open.';
+            try {
+              const v = await api.renameVault(vault.id, { settings });
+              qc.setQueryData<Me>(['me'], (m) =>
+                m ? { ...m, vaults: m.vaults.map((x) => (x.id === v.id ? v : x)) } : m,
+              );
+              return undefined;
+            } catch (e) {
+              return `Couldn’t save. ${errText(e)}`;
+            }
+          }}
+          onClose={close}
+        />
+      )}
 
       {dialog?.kind === 'share' && vault && (
         <ShareDialog

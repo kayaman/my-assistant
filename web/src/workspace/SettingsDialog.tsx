@@ -1,0 +1,224 @@
+import { dailyNotePath, type NoteMeta, type VaultSettings, type VaultSummary } from '@notes/core';
+import { useId, useState } from 'react';
+import { templatesIn } from '../daily';
+import { ACCENTS, FONT_SIZES, type FontSize, type ThemeMode, type ThemePrefs } from '../theme';
+import { Modal } from '../ui/Modal';
+
+const MODES: { id: ThemeMode; label: string }[] = [
+  { id: 'system', label: 'System' },
+  { id: 'light', label: 'Light' },
+  { id: 'dark', label: 'Dark' },
+];
+
+export function AppearanceSection({
+  prefs,
+  onChange,
+}: {
+  prefs: ThemePrefs;
+  onChange: (next: ThemePrefs) => void;
+}) {
+  return (
+    <section className="settings-section" aria-labelledby="set-appearance">
+      <h3 id="set-appearance">Appearance</h3>
+      <fieldset className="seg">
+        <legend>Theme</legend>
+        {MODES.map((m) => (
+          <label key={m.id} className="seg-opt">
+            <input
+              type="radio"
+              name="theme-mode"
+              value={m.id}
+              checked={prefs.mode === m.id}
+              onChange={() => onChange({ ...prefs, mode: m.id })}
+            />
+            <span>{m.label}</span>
+          </label>
+        ))}
+      </fieldset>
+      <fieldset className="swatches">
+        <legend>Accent colour</legend>
+        {ACCENTS.map((a) => (
+          <label
+            key={a.id}
+            className="swatch"
+            title={a.label}
+            style={{ '--sw-l': a.light, '--sw-d': a.dark } as React.CSSProperties}
+          >
+            <input
+              type="radio"
+              name="accent"
+              value={a.id}
+              checked={prefs.accent === a.id}
+              onChange={() => onChange({ ...prefs, accent: a.id })}
+            />
+            <span className="sr-only">{a.label}</span>
+          </label>
+        ))}
+      </fieldset>
+      <fieldset className="seg">
+        <legend>Note text size</legend>
+        {(Object.keys(FONT_SIZES) as FontSize[]).map((s) => (
+          <label key={s} className="seg-opt">
+            <input
+              type="radio"
+              name="font-size"
+              value={s}
+              checked={prefs.fontSize === s}
+              onChange={() => onChange({ ...prefs, fontSize: s })}
+            />
+            <span>{FONT_SIZES[s].label}</span>
+          </label>
+        ))}
+      </fieldset>
+    </section>
+  );
+}
+
+/** Owner-only: daily notes and templates, saved with PATCH /api/vaults/{id}. */
+export function VaultSettingsForm({
+  vault,
+  notes,
+  now = new Date(),
+  onSave,
+}: {
+  vault: VaultSummary;
+  notes: readonly Pick<NoteMeta, 'id' | 'path'>[];
+  now?: Date;
+  /** Resolves with an error message to show, or undefined when saved. */
+  onSave: (settings: VaultSettings) => Promise<string | undefined>;
+}) {
+  const [s, setS] = useState<VaultSettings>(vault.settings);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ error?: string; ok?: string }>({});
+  const ids = { folder: useId(), format: useId(), tpl: useId(), tplFolder: useId() };
+  const set = (patch: Partial<VaultSettings>) => {
+    setS((cur) => ({ ...cur, ...patch }));
+    setMsg({});
+  };
+  const templates = templatesIn(notes, s.templatesFolder);
+  const format = s.dailyFormat.trim();
+  const preview = format ? dailyNotePath({ ...s, dailyFormat: format }, now) : '';
+
+  return (
+    <form
+      className="settings-section"
+      aria-labelledby="set-vault"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (!format) {
+          setMsg({ error: 'Enter a date format, like YYYY-MM-DD.' });
+          return;
+        }
+        setBusy(true);
+        const err = await onSave({ ...s, dailyFormat: format });
+        setBusy(false);
+        setMsg(err ? { error: err } : { ok: 'Saved.' });
+      }}
+    >
+      <h3 id="set-vault">“{vault.name}” vault</h3>
+      <p className="field-hint">These apply to everyone in this vault.</p>
+      <label className="field" htmlFor={ids.folder}>
+        <span>Daily notes folder</span>
+        <input
+          id={ids.folder}
+          value={s.dailyFolder}
+          placeholder="Vault root"
+          autoComplete="off"
+          onChange={(e) => set({ dailyFolder: e.target.value })}
+        />
+      </label>
+      <label className="field" htmlFor={ids.format}>
+        <span>Daily note name</span>
+        <input
+          id={ids.format}
+          value={s.dailyFormat}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(e) => set({ dailyFormat: e.target.value })}
+        />
+      </label>
+      <p className="field-hint">
+        YYYY year, MM month, DD day, dddd weekday; text in [brackets] is kept as is. Today’s note:{' '}
+        <code>{preview || '—'}</code>
+      </p>
+      <label className="field" htmlFor={ids.tplFolder}>
+        <span>Templates folder</span>
+        <input
+          id={ids.tplFolder}
+          value={s.templatesFolder}
+          placeholder="Vault root"
+          autoComplete="off"
+          onChange={(e) => set({ templatesFolder: e.target.value })}
+        />
+      </label>
+      <label className="field" htmlFor={ids.tpl}>
+        <span>Daily note template</span>
+        <select
+          id={ids.tpl}
+          value={s.dailyTemplate ?? ''}
+          // '' clears the template on the server (undefined would be dropped from the JSON).
+          onChange={(e) => set({ dailyTemplate: e.target.value })}
+        >
+          <option value="">No template</option>
+          {templates.map((t) => (
+            <option key={t.id} value={t.path}>
+              {t.path.slice(t.path.lastIndexOf('/') + 1).replace(/\.md$/i, '')}
+            </option>
+          ))}
+          {s.dailyTemplate && !templates.some((t) => t.path === s.dailyTemplate) && (
+            <option value={s.dailyTemplate}>{s.dailyTemplate} (missing)</option>
+          )}
+        </select>
+      </label>
+      <p className="field-hint">
+        Templates can use {'{{date}}'}, {'{{date:dddd D MMMM}}'}, {'{{time}}'} and {'{{title}}'}.
+      </p>
+      {msg.error && (
+        <p className="field-error" role="alert">
+          {msg.error}
+        </p>
+      )}
+      <div className="modal-actions">
+        {msg.ok && (
+          <span className="settings-ok" role="status">
+            {msg.ok}
+          </span>
+        )}
+        <button type="submit" className="btn btn-primary" disabled={busy}>
+          Save vault settings
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function SettingsDialog({
+  prefs,
+  onTheme,
+  vault,
+  notes,
+  onSaveVault,
+  onClose,
+}: {
+  prefs: ThemePrefs;
+  onTheme: (next: ThemePrefs) => void;
+  /** Set only for owners: the vault section is theirs alone. */
+  vault: VaultSummary | undefined;
+  notes: readonly NoteMeta[];
+  onSaveVault: (settings: VaultSettings) => Promise<string | undefined>;
+  onClose: () => void;
+}) {
+  return (
+    <Modal title="Settings" onClose={onClose} className="settings-dialog">
+      <AppearanceSection prefs={prefs} onChange={onTheme} />
+      {vault && <VaultSettingsForm vault={vault} notes={notes} onSave={onSaveVault} />}
+      {!vault && (
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={onClose}>
+            Done
+          </button>
+        </div>
+      )}
+    </Modal>
+  );
+}

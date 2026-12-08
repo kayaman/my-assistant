@@ -2,13 +2,14 @@ import type { Me } from '@notes/core';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { DeleteAccountForm } from '../src/workspace/DeleteAccountDialog';
+import { vs } from './fixtures';
 
 const me: Me = {
   user: { id: 'u1', email: 'Dev@Example.test', name: 'Dev' },
   vaults: [
-    { id: 'a', name: 'Personal', role: 'owner' },
-    { id: 'b', name: 'Team wiki', role: 'editor' },
-    { id: 'c', name: 'Recipes', role: 'owner' },
+    vs('a', 'Personal', 'owner'),
+    vs('b', 'Team wiki', 'editor'),
+    vs('c', 'Recipes', 'owner'),
   ],
 };
 
@@ -51,7 +52,7 @@ describe('DeleteAccountForm', () => {
   it('says so when the user owns no vaults', () => {
     const html = renderToStaticMarkup(
       <DeleteAccountForm
-        me={{ ...me, vaults: [{ id: 'b', name: 'Team wiki', role: 'viewer' }] }}
+        me={{ ...me, vaults: [vs('b', 'Team wiki', 'viewer')] }}
         typed=""
         onTyped={noop}
         busy={false}
