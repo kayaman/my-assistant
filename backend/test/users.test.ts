@@ -39,13 +39,41 @@ describe('bootstrapUser', () => {
     const tx = ddb.commandCalls(TransactWriteCommand);
     expect(tx).toHaveLength(1);
     const items = tx[0]!.args[0].input.TransactItems!;
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(4);
+    // A tombstone (deleted account) blocks re-creation atomically.
+    expect(items[3]!.ConditionCheck).toMatchObject({
+      Key: { PK: 'USER#u1', SK: 'DELETED' },
+      ConditionExpression: 'attribute_not_exists(PK)',
+    });
     const userPut = items.find((i) => i.Put?.Item?.SK === 'PROFILE')!.Put!;
     expect(userPut.ConditionExpression).toBe('attribute_not_exists(PK)');
     expect(userPut.Item).toMatchObject({ PK: 'USER#u1', email: 'marco@gmail.com', name: 'Marco' });
     expect(res.user).toEqual({ id: 'u1', email: 'marco@gmail.com', name: 'Marco' });
     expect(res.vaults).toHaveLength(1);
     expect(res.vaults[0]).toMatchObject({ name: 'My Notes', role: 'owner' });
+  });
+
+  it('a tombstoned (deleted) account is not re-created: 401 account_deleted', async () => {
+    ddb.on(GetCommand).resolves({});
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    ddb.on(TransactWriteCommand).rejects(
+      new TransactionCanceledException({
+        message: 'cancelled',
+        $metadata: {},
+        CancellationReasons: [
+          { Code: 'None' },
+          { Code: 'None' },
+          { Code: 'None' },
+          { Code: 'ConditionalCheckFailed' },
+        ],
+      }),
+    );
+
+    await expect(bootstrapUser(me)).rejects.toMatchObject({
+      status: 401,
+      error: 'account_deleted',
+    });
+    expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(1);
   });
 
   it('is idempotent when profile exists', async () => {
@@ -389,6 +417,32 @@ describe('acceptInvites: races with the owner and with existing memberships', ()
     expect(res.vaults).toEqual([
       { id: 'v1', name: 'My Notes', role: 'owner' },
       { id: 'v3', name: 'Vault v3', role: 'viewer' },
+    ]);
+  });
+
+  it('an invite to a vault being deleted is not accepted and is dropped', async () => {
+    invitesAre(invite('v2', 'editor'));
+    membershipsAre();
+    const isVaultCheck = (i: Items[number]) =>
+      (i as { ConditionCheck?: { Key?: { SK?: string } } }).ConditionCheck?.Key?.SK === 'META';
+    ddb.on(TransactWriteCommand).callsFake((input: { TransactItems: Items }) => {
+      if (input.TransactItems.some(isMemberPut)) throw cancelAt(input.TransactItems, isVaultCheck);
+      return {};
+    });
+
+    const res = await refreshMe(profile);
+
+    const first = txCalls()[0]!.args[0].input.TransactItems!;
+    expect(first.find((i) => i.ConditionCheck)!.ConditionCheck).toEqual({
+      TableName: 'T',
+      Key: { PK: 'VAULT#v2', SK: 'META' },
+      ConditionExpression: 'attribute_exists(PK) AND attribute_not_exists(deleting)',
+    });
+    expect(res.vaults).toEqual([]);
+    const cleanup = txCalls()[1]!.args[0].input.TransactItems!;
+    expect(cleanup.map((i) => i.Delete!.Key)).toEqual([
+      { PK: 'INVITE#marco@gmail.com', SK: 'VAULT#v2' },
+      { PK: 'VAULT#v2', SK: 'INVITE#marco@gmail.com' },
     ]);
   });
 

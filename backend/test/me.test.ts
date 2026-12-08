@@ -15,7 +15,9 @@ vi.mock('../src/repo/users', () => ({
   refreshMe: vi.fn(),
   bootstrapUser: vi.fn(),
 }));
+vi.mock('../src/db/guards', () => ({ isDeleted: vi.fn() }));
 const users = await import('../src/repo/users');
+const guards = await import('../src/db/guards');
 const { handler } = await import('../src/handlers/me');
 
 const cognito = mockClient(CognitoIdentityProviderClient);
@@ -37,6 +39,7 @@ beforeEach(() => {
   vi.mocked(users.listVaults).mockReset();
   vi.mocked(users.bootstrapUser).mockReset();
   vi.mocked(users.refreshMe).mockReset();
+  vi.mocked(guards.isDeleted).mockReset().mockResolvedValue(false);
 });
 
 describe('GET /api/me', () => {
@@ -93,5 +96,25 @@ describe('GET /api/me', () => {
     expect(users.bootstrapUser).not.toHaveBeenCalled();
     expect(users.refreshMe).toHaveBeenCalledWith(profile);
     expect(JSON.parse((res as { body: string }).body)).toEqual(me);
+  });
+
+  it('401 account_deleted, without touching Cognito or bootstrapping, for a tombstoned sub', async () => {
+    vi.mocked(users.getProfile).mockResolvedValue(null);
+    vi.mocked(guards.isDeleted).mockResolvedValue(true);
+
+    const res = await handler(event);
+
+    expect(res).toMatchObject({ statusCode: 401 });
+    expect(JSON.parse((res as { body: string }).body)).toEqual({ error: 'account_deleted' });
+    expect(guards.isDeleted).toHaveBeenCalledWith('u1');
+    expect(cognito.calls()).toHaveLength(0);
+    expect(users.bootstrapUser).not.toHaveBeenCalled();
+  });
+
+  it('a returning user costs no tombstone read', async () => {
+    vi.mocked(users.getProfile).mockResolvedValue({ ...me.user, emailVerified: true });
+    vi.mocked(users.refreshMe).mockResolvedValue(me);
+    await handler(event);
+    expect(guards.isDeleted).not.toHaveBeenCalled();
   });
 });
