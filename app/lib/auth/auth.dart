@@ -29,7 +29,11 @@ sealed class AuthState {
 }
 
 class SignedOut extends AuthState {
-  const SignedOut();
+  const SignedOut({this.accountDeleted = false});
+
+  /// Signed out because the account was deleted (in-app or elsewhere); the sign-in screen
+  /// says so. Cleared by the next sign-in.
+  final bool accountDeleted;
 }
 
 class SignedIn extends AuthState {
@@ -48,7 +52,11 @@ abstract interface class AuthService {
 
   /// Opens the system browser; completes when signed in. Throws on cancel/failure.
   Future<void> signIn();
-  Future<void> signOut();
+
+  /// Local sign-out: clears the tokens and emits [SignedOut]. With [accountDeleted] the
+  /// state carries [SignedOut.accountDeleted] (also when already signed out without it), so
+  /// the sign-in screen can explain why.
+  Future<void> signOut({bool accountDeleted = false});
 
   /// A valid access token, refreshed when within 60 s of expiry; null when signed out
   /// (including when the refresh token was just rejected). Throws, keeping the session,

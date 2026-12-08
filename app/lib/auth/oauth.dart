@@ -100,11 +100,13 @@ abstract class OAuthAuthService implements AuthService {
   Future<void> signIn() async => _adopt(await authorize());
 
   @override
-  Future<void> signOut() async {
+  Future<void> signOut({bool accountDeleted = false}) async {
     // Local only: the Cognito session cookie survives, so the next sign-in is one click.
     _tokens = null;
     await store.clear();
-    if (_current is! SignedOut) _set(const SignedOut());
+    final c = _current;
+    // Emit on leaving SignedIn, or to add the notice; never drop a notice already shown.
+    if (c is! SignedOut || (accountDeleted && !c.accountDeleted)) _set(SignedOut(accountDeleted: accountDeleted));
   }
 
   @override

@@ -237,6 +237,80 @@ void main() {
     });
   });
 
+  group('account deletion', () {
+    test('deleteAccount sends DELETE /api/me with {confirm} and returns deletedVaults', () async {
+      final a = api((r) async => json({
+            'deletedVaults': ['v1', 'v2'],
+          }, 200));
+      final deleted = await a.deleteAccount('Ana@X.y');
+      expect(deleted, ['v1', 'v2']);
+      final r = requests.single as http.Request;
+      expect(r.method, 'DELETE');
+      expect(r.url.toString(), 'https://api.test/api/me');
+      expect(r.headers['Content-Type'], startsWith('application/json'));
+      expect(jsonDecode(r.body), {'confirm': 'Ana@X.y'});
+    });
+
+    test('400 confirm_mismatch -> ApiException(400, confirm_mismatch)', () async {
+      final a = api((r) async => json({'error': 'confirm_mismatch'}, 400));
+      await expectLater(
+        a.deleteAccount('nope'),
+        throwsA(isA<ApiException>().having((e) => e.status, 'status', 400).having((e) => e.code, 'code', 'confirm_mismatch')),
+      );
+    });
+
+    test('401 account_deleted skips refresh, signs out with the notice, throws AccountDeletedException', () async {
+      when(() => auth.refresh()).thenAnswer((_) async => true);
+      when(() => auth.signOut(accountDeleted: true)).thenAnswer((_) async {});
+      final a = api((r) async => json({'error': 'account_deleted'}, 401));
+      await expectLater(a.tree('v1'), throwsA(isA<AccountDeletedException>()));
+      expect(requests, hasLength(1));
+      verifyNever(() => auth.refresh());
+      verify(() => auth.signOut(accountDeleted: true)).called(1);
+    });
+
+    test('AccountDeletedException is still an UnauthorizedException (existing catch sites)', () {
+      final e = AccountDeletedException();
+      expect(e, isA<UnauthorizedException>());
+      expect(e.status, 401);
+      expect(e.code, 'account_deleted');
+    });
+
+    test('account_deleted on the retried request also throws AccountDeletedException', () async {
+      var n = 0;
+      when(() => auth.refresh()).thenAnswer((_) async => true);
+      when(() => auth.signOut(accountDeleted: true)).thenAnswer((_) async {});
+      final a = api((r) async => n++ == 0 ? http.Response('', 401) : json({'error': 'account_deleted'}, 401));
+      await expectLater(a.tree('v1'), throwsA(isA<AccountDeletedException>()));
+      verify(() => auth.signOut(accountDeleted: true)).called(1);
+    });
+
+    test('other 401 bodies still refresh and retry', () async {
+      when(() => auth.refresh()).thenAnswer((_) async => true);
+      when(() => auth.signOut()).thenAnswer((_) async {});
+      final a = api((r) async => json({'error': 'unauthorized'}, 401));
+      final e = await a.tree('v1').then<Object?>((_) => null, onError: (Object e) => e);
+      expect(e, isA<UnauthorizedException>());
+      expect(e, isNot(isA<AccountDeletedException>()));
+      expect(requests, hasLength(2));
+      verify(() => auth.refresh()).called(1);
+      verify(() => auth.signOut()).called(1);
+    });
+
+    test('with the real OAuth service: account_deleted clears tokens and emits SignedOut(accountDeleted)', () async {
+      final idToken = fakeJwt({'email': 'ana@x.y', 'name': 'Ana'});
+      final now = DateTime.utc(2026, 1, 1, 12);
+      final store = MemoryTokenStore()
+        ..tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+      final real = _NoBrowserAuth(MockClient((_) async => throw StateError('no refresh expected')), store, () => now);
+      await real.restore();
+      final a = HttpNotesApi(config, MockClient((r) async => json({'error': 'account_deleted'}, 401)), real);
+      await expectLater(a.me(), throwsA(isA<AccountDeletedException>()));
+      expect(store.tokens, isNull);
+      expect(real.current, isA<SignedOut>().having((s) => s.accountDeleted, 'accountDeleted', isTrue));
+    });
+  });
+
   group('notes', () {
     test('getNote: ETag version overrides body', () async {
       final a = api((r) async => json(noteJson(version: 3), 200, headers: {'etag': '"7"'}));

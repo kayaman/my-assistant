@@ -212,6 +212,18 @@ void main() {
       expect(store.tokens, isNull);
       expect(await auth.accessToken(), isNull);
     });
+
+    test('signOut(accountDeleted) carries the notice, adds it when already signed out, never drops it', () async {
+      final auth = FakeAuth(client: tokenEndpoint((_) => http.Response('', 500)), store: store, now: () => now);
+      store.tokens = Tokens(accessToken: 'a1', refreshToken: 'r1', idToken: idToken, expiresAt: now.add(const Duration(hours: 1)));
+      await auth.restore();
+      await auth.signOut();
+      expect(auth.current, isA<SignedOut>().having((s) => s.accountDeleted, 'accountDeleted', isFalse));
+      await auth.signOut(accountDeleted: true);
+      expect(auth.current, isA<SignedOut>().having((s) => s.accountDeleted, 'accountDeleted', isTrue));
+      await auth.signOut();
+      expect(auth.current, isA<SignedOut>().having((s) => s.accountDeleted, 'accountDeleted', isTrue));
+    });
   });
 
   group('desktop loopback flow', () {

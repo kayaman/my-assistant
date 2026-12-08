@@ -30,7 +30,15 @@ class PathTakenException extends ApiException {
 
 /// 401 after a refresh attempt: the user must sign in again.
 class UnauthorizedException extends ApiException {
-  UnauthorizedException() : super(401, 'unauthorized');
+  UnauthorizedException([String code = 'unauthorized']) : super(401, code);
+}
+
+/// 401 { error: 'account_deleted' }: the account was deleted (here or on another device) and
+/// the token predates it. Never refreshed or retried; the client has already signed out
+/// locally with `AuthService.signOut(accountDeleted: true)`. A subclass of
+/// [UnauthorizedException], so every existing "back to sign-in" catch site still applies.
+class AccountDeletedException extends UnauthorizedException {
+  AccountDeletedException() : super('account_deleted');
 }
 
 /// Outcome of a versioned write (save, restore, guarded delete): a stale If-Match is a
@@ -57,6 +65,11 @@ class Conflict extends WriteResult {
 
 abstract interface class NotesApi {
   Future<Me> me();
+
+  /// DELETE /api/me. [confirm] must equal the user's email (case-insensitive), else
+  /// ApiException(400, 'confirm_mismatch'). Returns the ids of the vaults that were deleted
+  /// (those the user owned). Afterwards every call throws [AccountDeletedException].
+  Future<List<String>> deleteAccount(String confirm);
   Future<VaultSummary> createVault(String name);
   Future<VaultSummary> renameVault(String vaultId, String name);
 

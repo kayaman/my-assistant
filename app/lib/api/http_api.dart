@@ -38,7 +38,9 @@ class HttpNotesApi implements NotesApi {
   /* ── transport ── */
 
   /// Sends an authenticated request. On 401 refreshes once and retries; a second 401 (or a
-  /// rejected refresh token, or no session at all) throws [UnauthorizedException]. A refresh
+  /// rejected refresh token, or no session at all) throws [UnauthorizedException]. A 401
+  /// { error: 'account_deleted' } is never refreshed: it signs out (with the notice) and
+  /// throws [AccountDeletedException]. A refresh
   /// that cannot reach the token endpoint propagates its ordinary (retryable) error and
   /// leaves the session alone.
   Future<http.Response> _raw(String method, String path, {Object? body, Map<String, String> headers = const {}}) async {
@@ -57,9 +59,12 @@ class HttpNotesApi implements NotesApi {
 
     var res = await attempt();
     if (res.statusCode == 401) {
+      // A deleted account is final: refreshing cannot help (and the Cognito user is gone).
+      if (_accountDeleted(res)) return _onAccountDeleted();
       if (!await auth.refresh()) throw UnauthorizedException();
       res = await attempt();
       if (res.statusCode == 401) {
+        if (_accountDeleted(res)) return _onAccountDeleted();
         // A freshly refreshed token is still refused: the session is unusable. Signing out
         // sends the AuthGate back to the sign-in screen.
         await auth.signOut();
@@ -67,6 +72,21 @@ class HttpNotesApi implements NotesApi {
       }
     }
     return res;
+  }
+
+  static bool _accountDeleted(http.Response res) {
+    try {
+      final body = jsonDecode(utf8.decode(res.bodyBytes));
+      return body is Map && body['error'] == 'account_deleted';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Signs out locally with the "account deleted" notice, then throws.
+  Future<Never> _onAccountDeleted() async {
+    await auth.signOut(accountDeleted: true);
+    throw AccountDeletedException();
   }
 
   /// Sends [req] and reads the whole body within [limit]. A half-open connection would
@@ -136,6 +156,12 @@ class HttpNotesApi implements NotesApi {
 
   @override
   Future<Me> me() async => Me.fromJson(await _get('/api/me'));
+
+  @override
+  Future<List<String>> deleteAccount(String confirm) async => [
+        for (final id in (await _write('DELETE', '/api/me', {'confirm': confirm}))['deletedVaults'] as List)
+          id as String,
+      ];
 
   @override
   Future<VaultSummary> createVault(String name) async =>
