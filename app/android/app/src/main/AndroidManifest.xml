@@ -4,7 +4,7 @@
          (lib/auth/token_store.dart). allowBackup/fullBackupContent cover Android <= 11;
          dataExtractionRules covers cloud backup and device-to-device transfer on 12+. -->
     <application
-        android:label="notes_app"
+        android:label="Notes"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
