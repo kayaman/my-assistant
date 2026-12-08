@@ -27,8 +27,11 @@ const _sideWidth = 280.0;
 
 /// Three-pane (wide) / drawer (narrow) workspace for one vault: tree, editor, side panel.
 class WorkspaceScreen extends ConsumerStatefulWidget {
-  const WorkspaceScreen({super.key, required this.vault});
+  const WorkspaceScreen({super.key, required this.vault, this.trailingActions = const []});
   final VaultSummary vault;
+
+  /// Appended to the app bar (the shell's account menu). The workspace owns the only app bar.
+  final List<Widget> trailingActions;
 
   @override
   ConsumerState<WorkspaceScreen> createState() => _WorkspaceScreenState();
@@ -453,6 +456,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             icon: const Icon(Icons.link),
             onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
           ),
+        ...widget.trailingActions,
       ],
     );
     if (wide) {

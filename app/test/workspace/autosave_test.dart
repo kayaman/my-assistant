@@ -2,7 +2,6 @@
 import 'dart:async';
 
 // fake_async ships with flutter_test (transitive); pubspec is not ours to edit.
-// ignore: depend_on_referenced_packages
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notes_app/api/api.dart';
