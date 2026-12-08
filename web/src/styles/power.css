@@ -243,3 +243,64 @@
     align-items: stretch;
   }
 }
+
+/* ---------- Tasks ---------- */
+.view-warning {
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--busy) 14%, transparent);
+  color: var(--ink);
+  font-size: 0.9rem;
+}
+.view-intro code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+}
+.task-group {
+  margin-bottom: 1.5rem;
+}
+.task-group h2 {
+  margin: 0 0 0.35rem;
+  font-family: var(--font-text);
+  font-weight: 550;
+  font-size: 1.15rem;
+}
+.task-group h2 small {
+  margin-left: 0.4rem;
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+.task {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.25rem 0;
+}
+.task input {
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0.2rem 0 0;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+.task-text {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: 1.05rem;
+  text-align: left;
+  cursor: pointer;
+}
+.task-text:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.task.done .task-text {
+  color: var(--muted);
+  text-decoration: line-through;
+}

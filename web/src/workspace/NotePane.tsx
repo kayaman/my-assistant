@@ -37,6 +37,8 @@ type Props = {
   onMissing: () => void;
   /** Extra editor extensions (attachments). */
   editorExtensions?: Extension[];
+  /** M9: put the cursor on this 1-based line once the note is open (tasks view). */
+  initialLine?: number;
 };
 
 /** `recovered`: unsaved text from an earlier visit, offered against `note` as a conflict. */
@@ -62,6 +64,7 @@ export function NotePane(props: Props) {
   const [conflictOpen, setConflictOpen] = useState(false);
   const saverRef = useRef<Autosaver | null>(null);
   const editorRef = useRef<EditorHandle | null>(null);
+  const lineDone = useRef(false);
 
   useEffect(() => {
     if (q.data && !session) {
@@ -285,6 +288,11 @@ export function NotePane(props: Props) {
         onChange={onChange}
         onReady={(h) => {
           editorRef.current = h;
+          const line = latest.current.initialLine;
+          if (h && line && !lineDone.current) {
+            lineDone.current = true;
+            h.goToLine(line);
+          }
         }}
         label={`Note text: ${session.note.title}`}
         extensions={props.editorExtensions}

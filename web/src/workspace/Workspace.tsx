@@ -24,6 +24,7 @@ import { QuickSwitcher } from './QuickSwitcher';
 import { RightPanel } from './RightPanel';
 import { SettingsDialog } from './SettingsDialog';
 import { Sidebar } from './Sidebar';
+import { TasksView } from './TasksView';
 import { TrashView } from './TrashView';
 import { useRoute } from './useRoute';
 
@@ -137,6 +138,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const tagFilter = tagState.vaultId === vaultId ? tagState.tag : undefined;
   const setTagFilter = (tag: string | undefined) => setTagState({ vaultId, tag });
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  /** M9: open a note at a line (a task picked in the tasks view). */
+  const [pendingLine, setPendingLine] = useState<{ noteId: string; line: number }>();
   const [theme, setThemeState] = useState<ThemePrefs>(() => loadTheme(localStorage));
   const [status, setStatus] = useState<AutosaveStatus | 'loading'>();
   const [text, setText] = useState('');
@@ -547,8 +550,20 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             onRestoredFile={onRestoredFile}
             notify={setToast}
           />
+        ) : view === 'tasks' ? (
+          <TasksView
+            vaultId={vaultId}
+            canEdit={canEdit}
+            onMeta={onMeta}
+            notify={setToast}
+            onOpen={(id, line) => {
+              setPendingLine({ noteId: id, line });
+              openNote(id);
+            }}
+          />
         ) : noteId ? (
           <NotePane
+            initialLine={pendingLine?.noteId === noteId ? pendingLine.line : undefined}
             key={`${vaultId}/${noteId}`}
             vaultId={vaultId}
             noteId={noteId}
