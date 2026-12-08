@@ -26,6 +26,7 @@ import {
 import type { Fetcher } from '../api';
 import { setUploadTransport } from '../files/upload';
 import { parseWikilink, resolveWikilink } from '../links';
+import { setPublicFileResolver } from '../public/publicFiles';
 import { mockSearch } from '../search/mockSearch';
 import { createMockSharing } from '../sharing/mock';
 import {
@@ -628,6 +629,14 @@ export function installMockPanel(): void {
     signIn: sharing.signIn,
   };
   setUploadTransport(mockUploadTransport);
+  // Public pages: an <img> can't reach the in-memory route, so follow its 302 here.
+  setPublicFileResolver(async (token, name) => {
+    const res = await handle(
+      `/api/public/${encodeURIComponent(token)}/files/${encodeURIComponent(name)}`,
+      {},
+    );
+    return res.headers.get('Location') ?? 'about:blank';
+  });
   const panel = document.createElement('div');
   panel.className = 'mock-panel';
   panel.innerHTML =

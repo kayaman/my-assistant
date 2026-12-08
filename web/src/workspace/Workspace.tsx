@@ -20,6 +20,7 @@ import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { Header } from './Header';
 import { HistoryDrawer } from './HistoryDrawer';
 import { type NoteController, NotePane } from './NotePane';
+import { PublishDialog, publicUrl } from './PublishDialog';
 import { QuickSwitcher } from './QuickSwitcher';
 import { RightPanel } from './RightPanel';
 import { SettingsDialog } from './SettingsDialog';
@@ -41,7 +42,8 @@ type Dialog =
   | { kind: 'share' }
   | { kind: 'deleteAccount' }
   | { kind: 'settings' }
-  | { kind: 'fromTemplate'; template: NoteMeta };
+  | { kind: 'fromTemplate'; template: NoteMeta }
+  | { kind: 'publish' };
 
 const NARROW = '(max-width: 860px)';
 const isNarrow = () => matchMedia(NARROW).matches;
@@ -425,12 +427,36 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const title = currentMeta?.title ?? '';
   const close = () => setDialog(null);
 
+  /** M9: keep the tree's publicToken in step after publish / unpublish. */
+  const setPublicToken = (id: string, token: string | undefined) =>
+    qc.setQueryData<Tree>(['tree', vaultId], (t) =>
+      t
+        ? {
+            ...t,
+            notes: t.notes.map((n) => {
+              if (n.id !== id) return n;
+              const { publicToken: _old, ...rest } = n;
+              return token ? { ...rest, publicToken: token } : rest;
+            }),
+          }
+        : t,
+    );
+  const publishedToken = currentMeta?.publicToken;
+
   const noteActions = noteId
     ? [
         ...(canEdit
           ? [{ label: 'Move or rename…', onSelect: () => setDialog({ kind: 'move' }) }]
           : []),
         ...(canEdit ? [{ label: 'Attach file…', onSelect: files.attach }] : []),
+        ...(canEdit || publishedToken
+          ? [
+              {
+                label: publishedToken ? 'Published link…' : 'Publish to web…',
+                onSelect: () => setDialog({ kind: 'publish' }),
+              },
+            ]
+          : []),
         {
           label: pins.includes(noteId) ? 'Unpin' : 'Pin to sidebar',
           onSelect: () => void togglePinned(noteId),
@@ -463,6 +489,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         vaultName={vault?.name}
         path={path}
         status={noteId ? status : undefined}
+        published={!!noteId && !!publishedToken}
+        onPublished={() => setDialog({ kind: 'publish' })}
         leftOpen={panes.left}
         rightOpen={panes.right}
         noteActions={noteActions}
@@ -781,6 +809,22 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         />
       )}
       {dialog?.kind === 'deleteAccount' && <DeleteAccountDialog me={me} onClose={close} />}
+      {dialog?.kind === 'publish' && vaultId && noteId && (
+        <PublishDialog
+          title={title}
+          url={publishedToken ? publicUrl(location.origin, publishedToken) : undefined}
+          canEdit={canEdit}
+          onPublish={async () => {
+            const res = await api.publish(vaultId, noteId);
+            setPublicToken(noteId, res.token);
+          }}
+          onUnpublish={async () => {
+            await api.unpublish(vaultId, noteId);
+            setPublicToken(noteId, undefined);
+          }}
+          onClose={close}
+        />
+      )}
       {dialog?.kind === 'settings' && (
         <SettingsDialog
           prefs={theme}

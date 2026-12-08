@@ -304,3 +304,57 @@
   color: var(--muted);
   text-decoration: line-through;
 }
+
+/* ---------- Publishing ---------- */
+.published-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+  padding: 0.15rem 0.55rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 999px;
+  background: var(--accent-softer);
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.published-badge:hover {
+  background: var(--accent-soft);
+}
+@media (max-width: 560px) {
+  .published-badge span {
+    display: none;
+  }
+}
+
+/* ---------- Public page (/p/<token>) ---------- */
+.public-page {
+  height: 100%;
+  overflow-y: auto;
+  background: var(--paper);
+}
+.public-note {
+  padding-bottom: 4rem;
+}
+.public-updated {
+  margin: -0.25rem 0 1.5rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.public-page .cm-embed-size {
+  display: none;
+}
+.public-footer {
+  padding: 1.5rem 1rem 2.5rem;
+  border-top: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: center;
+}
+.editor-host .cm-wikilink-plain {
+  color: var(--ink);
+  text-decoration: underline dotted var(--muted);
+  text-underline-offset: 0.2em;
+}

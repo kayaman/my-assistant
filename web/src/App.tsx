@@ -6,6 +6,8 @@ import { clearDeletedNotice, endDeletedSession, onAccountDeleted, wasDeleted } f
 import { AccountDeletedError, ApiError, api } from './api';
 import { signIn, signOut, signOutLocally, userManager } from './auth';
 import { Gate } from './Gate';
+import { PublicPage } from './public/PublicPage';
+import { publicTokenOf } from './route';
 import { Workspace } from './workspace/Workspace';
 
 type State =
@@ -55,7 +57,17 @@ const loadOnce = (mock: boolean) => {
   return pending;
 };
 
-export function App({ mock = false }: { mock?: boolean }) {
+/**
+ * M9: /p/<token> is a public note page. It is decided here, before SignedInApp mounts, so no
+ * auth or userManager code runs for it (no OIDC callback handling, no token, no redirect).
+ */
+export function App({ mock = false, pathname }: { mock?: boolean; pathname?: string }) {
+  const token = publicTokenOf(pathname ?? globalThis.location?.pathname ?? '/');
+  if (token) return <PublicPage token={token} />;
+  return <SignedInApp mock={mock} />;
+}
+
+function SignedInApp({ mock }: { mock: boolean }) {
   const [state, setState] = useState<State>({ kind: 'loading' });
   const qc = useQueryClient();
 
