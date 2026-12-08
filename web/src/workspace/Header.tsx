@@ -180,9 +180,11 @@ function SyncChip({ status }: { status: SyncStatus }) {
   const title =
     tone === 'offline'
       ? 'You’re offline. Edits and new notes are kept on this device and sync when you’re back.'
-      : status.lastSyncedAt
-        ? `Last synced ${new Date(status.lastSyncedAt).toLocaleTimeString()}`
-        : undefined;
+      : tone === 'error'
+        ? 'The server refused some changes made offline. Open the note to copy or discard them.'
+        : status.lastSyncedAt
+          ? `Last synced ${new Date(status.lastSyncedAt).toLocaleTimeString()}`
+          : undefined;
   return (
     <span className={`sync-chip ${tone}`} role="status" title={title}>
       <i aria-hidden="true" />

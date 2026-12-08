@@ -2,8 +2,17 @@ import type { Note, NoteMeta } from '@notes/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { OFFLINE_HINT, onlineOnly, remoteUpdate, syncLabel, treeQueryFn } from '../src/offline/ui';
+import {
+  needsServerFor,
+  OFFLINE_HINT,
+  onlineOnly,
+  remoteUpdate,
+  shareAction,
+  syncLabel,
+  treeQueryFn,
+} from '../src/offline/ui';
 import { Header } from '../src/workspace/Header';
+import { failureText } from '../src/workspace/NotePane';
 import { QuickSwitcher } from '../src/workspace/QuickSwitcher';
 import { VaultSettingsForm } from '../src/workspace/SettingsDialog';
 import { Sidebar } from '../src/workspace/Sidebar';
@@ -41,6 +50,29 @@ describe('sync status chip', () => {
     );
   });
 
+  it('counts writes the server refused instead of saying Syncing… forever', () => {
+    expect(
+      syncLabel({ online: true, syncing: false, pending: 0, failed: 2, lastSyncedAt: 1 }),
+    ).toEqual({ text: '2 couldn’t sync', tone: 'error' });
+    expect(syncLabel({ online: true, syncing: true, pending: 0, failed: 1 }).text).toBe(
+      '1 couldn’t sync',
+    );
+    expect(syncLabel({ online: true, syncing: false, pending: 1, failed: 1 }).text).toBe(
+      'Syncing…',
+    );
+    expect(syncLabel({ online: false, syncing: false, pending: 0, failed: 1 }).text).toBe(
+      'Offline · 1 couldn’t sync',
+    );
+  });
+
+  it('explains a refused note in its bar', () => {
+    expect(failureText({ status: 403, code: 'forbidden', message: '' })).toMatch(
+      /no longer edit this vault/,
+    );
+    expect(failureText({ status: 413, code: 'too_large', message: '' })).toMatch(/too large/);
+    expect(failureText({ status: 400, code: 'invalid_path', message: '' })).toMatch(/invalid_path/);
+  });
+
   it('is shown in the header, and a queued save reads as saved on this device', () => {
     const html = renderToStaticMarkup(
       <Header
@@ -68,6 +100,26 @@ describe('sync status chip', () => {
 });
 
 describe('online-only actions', () => {
+  it('Share… is disabled offline and for a note that only exists on this device', () => {
+    expect(needsServerFor(false, 'n1')).toBe(false);
+    expect(needsServerFor(true, 'n1')).toBe(true);
+    expect(needsServerFor(false, 'tmp-1')).toBe(true);
+    expect(shareAction(noop, needsServerFor(false, 'n1'))).toEqual({
+      label: 'Share…',
+      onSelect: noop,
+    });
+    for (const [offline, id] of [
+      [true, 'n1'],
+      [false, 'tmp-1'],
+    ] as const) {
+      expect(shareAction(noop, needsServerFor(offline, id))).toMatchObject({
+        label: 'Share…',
+        disabled: true,
+        hint: OFFLINE_HINT,
+      });
+    }
+  });
+
   it('are disabled offline with a tooltip, and untouched online', () => {
     const item = { label: 'Move to trash', onSelect: noop };
     expect(onlineOnly(item, false)).toBe(item);

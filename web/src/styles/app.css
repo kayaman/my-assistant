@@ -420,6 +420,13 @@ kbd {
 .sync-chip.offline i {
   background: var(--busy);
 }
+.sync-chip.error {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.sync-chip.error i {
+  background: var(--danger);
+}
 .menu-item:disabled,
 .nav-row:disabled,
 .icon-btn:disabled {
@@ -849,6 +856,11 @@ kbd {
 }
 .title-error {
   margin-top: 0.5rem;
+}
+.conflict-banner .banner-actions {
+  display: flex;
+  flex: none;
+  gap: 0.5rem;
 }
 .conflict-banner {
   display: flex;

@@ -1,20 +1,81 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ForbiddenError } from '../src/api';
 import type { Draft } from '../src/drafts';
 import { type LocalStore, openLocalStore } from '../src/offline/store';
-import { type NoteEvent, SyncEngine, type SyncStatus } from '../src/offline/sync';
+import {
+  type ChannelLike,
+  type LockManagerLike,
+  type NoteEvent,
+  SyncEngine,
+  type SyncStatus,
+} from '../src/offline/sync';
 import { FakeServer } from './syncFake';
 
 type Timer = { fn: () => void; ms: number };
 
-function setup(opts: { online?: boolean } = {}) {
-  const server = new FakeServer('v');
+/** In-memory Web Locks: exclusive, granted in request order. */
+function fakeLocks(): LockManagerLike {
+  const tails = new Map<string, Promise<unknown>>();
+  return {
+    request<T>(name: string, cb: () => Promise<T>): Promise<T> {
+      const run = (tails.get(name) ?? Promise.resolve()).then(() => cb());
+      tails.set(
+        name,
+        run.catch(() => {}),
+      );
+      return run;
+    },
+  };
+}
+
+/** In-memory BroadcastChannel: a message reaches every other member, never the sender. */
+function channelHub() {
+  const members = new Set<ChannelLike>();
+  return (): ChannelLike => {
+    const c: ChannelLike = {
+      onmessage: null,
+      postMessage(data) {
+        for (const o of members) {
+          if (o !== c) queueMicrotask(() => o.onmessage?.({ data: structuredClone(data) }));
+        }
+      },
+      close() {
+        members.delete(c);
+      },
+    };
+    members.add(c);
+    return c;
+  };
+}
+
+/** Lets queued messages and the IndexedDB work they start finish. */
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+type Tabs = {
+  server: FakeServer;
+  drafts: Map<string, Draft>;
+  locks: LockManagerLike;
+  channel: () => ChannelLike;
+};
+function tabs(): Tabs {
+  return {
+    server: new FakeServer('v'),
+    drafts: new Map(),
+    locks: fakeLocks(),
+    channel: channelHub(),
+  };
+}
+
+function setup(opts: { online?: boolean; shared?: Tabs } = {}) {
+  const server = opts.shared?.server ?? new FakeServer('v');
   const store = openLocalStore('u1');
   stores.push(store);
-  const drafts = new Map<string, Draft>();
+  const drafts = opts.shared?.drafts ?? new Map<string, Draft>();
   const timers: Timer[] = [];
   const net = { online: opts.online ?? true };
+  const clock = { now: 1_000_000 };
   let temp = 0;
   const engine = new SyncEngine({
     api: server,
@@ -37,13 +98,17 @@ function setup(opts: { online?: boolean } = {}) {
       },
     },
     newTempId: () => `tmp-${++temp}`,
+    now: () => clock.now,
+    userId: 'u1',
+    locks: opts.shared?.locks ?? null,
+    channel: opts.shared?.channel() ?? null,
   });
   engine.setVaults(['v'], 'v');
   const events: NoteEvent[] = [];
   engine.onNote((e) => events.push(e));
   const statuses: SyncStatus[] = [];
   engine.subscribe((s) => statuses.push(s));
-  return { server, store, drafts, timers, net, engine, events, statuses };
+  return { server, store, drafts, timers, net, clock, engine, events, statuses };
 }
 
 let stores: LocalStore[] = [];
@@ -91,6 +156,43 @@ describe('sync engine: pulling a vault', () => {
     expect((await t.store.getNote('v', a.id))?.version).toBe(1);
   });
 
+  it('a pull never rolls back a newer version saved while the batch was in flight', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.server.edit(a.id, 'alpha 2'); // the pull will fetch v2
+    const newer = { ...(await t.store.getNote('v', a.id))!, version: 3, body: 'alpha 3' };
+    const versions = t.store.noteVersions.bind(t.store);
+    let calls = 0;
+    // Our own save of v3 lands between reading the versions and writing the batch.
+    t.store.noteVersions = async (v) => {
+      const m = await versions(v);
+      if (++calls === 2) await t.store.putNotes('v', [newer]);
+      return m;
+    };
+    await t.engine.pullVault('v');
+    expect(await t.store.getNote('v', a.id)).toMatchObject({ version: 3, body: 'alpha 3' });
+    expect(t.events.filter((e) => e.kind === 'remote')).toEqual([]);
+  });
+
+  it('refreshing a note never rolls back a newer local version', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.server.edit(a.id, 'alpha 2');
+    const newer = { ...(await t.store.getNote('v', a.id))!, version: 3, body: 'alpha 3' };
+    const get = t.store.getNote.bind(t.store);
+    t.store.getNote = async (v, id) => {
+      const n = await get(v, id);
+      await t.store.putNotes('v', [newer]);
+      return n;
+    };
+    await t.engine.refreshNote('v', a.id);
+    t.store.getNote = get;
+    expect(await t.store.getNote('v', a.id)).toMatchObject({ version: 3, body: 'alpha 3' });
+    expect(t.events.filter((e) => e.kind === 'remote')).toEqual([]);
+  });
+
   it('asks again for deferred ids', async () => {
     const t = setup();
     for (const p of ['A.md', 'B.md', 'C.md']) t.server.add(p, p);
@@ -114,6 +216,65 @@ describe('sync engine: pulling a vault', () => {
     expect(await t.store.getNote('v', a.id)).toBeUndefined();
     expect(await t.store.getNote('v', b.id)).toBeDefined();
     expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+  });
+
+  it('keeps a note just created here although the (eventually consistent) tree lacks it', async () => {
+    const t = setup();
+    await t.engine.sync();
+    const n = await t.engine.create('v', 'Fresh.md', 'new');
+    t.server.treeLag.add(n.id);
+    await t.engine.sync();
+    expect(await t.store.getNote('v', n.id)).toMatchObject({ body: 'new' });
+    expect(t.events.filter((e) => e.kind === 'gone')).toEqual([]);
+    expect((await t.engine.readTree('v'))?.notes.map((x) => x.id)).toContain(n.id);
+  });
+
+  it('a tree requested before a create and answered after it doesn’t drop the note', async () => {
+    const t = setup();
+    await t.engine.sync();
+    const real = t.server.treeIfChanged.bind(t.server);
+    let created: string | undefined;
+    t.server.treeIfChanged = async (v, etag) => {
+      const res = await real(v, etag); // the server read the tree before the create
+      created = (await t.engine.create('v', 'Raced.md', 'x')).id;
+      return res;
+    };
+    await t.engine.sync();
+    t.server.treeIfChanged = real;
+    expect(created && (await t.store.getNote('v', created))).toMatchObject({ body: 'x' });
+    expect(t.events.filter((e) => e.kind === 'gone')).toEqual([]);
+  });
+
+  it('keeps a note a replayed create just made while the tree lags', async () => {
+    const t = setup();
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.create('v', 'Offline.md', 'o');
+    t.net.online = true;
+    const create = t.server.createNote.bind(t.server);
+    t.server.createNote = async (v, req) => {
+      const n = await create(v, req);
+      t.server.treeLag.add(n.id);
+      return n;
+    };
+    await t.engine.sync();
+    const id = [...t.server.notes.keys()][0] as string;
+    expect(await t.store.getNote('v', id)).toMatchObject({ body: 'o' });
+    expect(t.events.filter((e) => e.kind === 'gone')).toEqual([]);
+  });
+
+  it('drops such a note once it has stayed out of the tree for a few minutes', async () => {
+    const t = setup();
+    await t.engine.sync();
+    const n = await t.engine.create('v', 'Fresh.md', 'new');
+    t.server.treeLag.add(n.id);
+    t.server.notes.delete(n.id); // deleted elsewhere right away
+    await t.engine.sync();
+    expect(await t.store.getNote('v', n.id)).toBeDefined();
+    t.clock.now += 5 * 60_000;
+    await t.engine.sync();
+    expect(await t.store.getNote('v', n.id)).toBeUndefined();
+    expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: n.id });
   });
 
   it('treats ids the batch reports missing as gone', async () => {
@@ -318,6 +479,33 @@ describe('sync engine: creating', () => {
     expect(mine && t.server.notes.get(mine.id)?.body).toBe('typed offline, then more');
   });
 
+  it.each(['before', 'after'] as const)(
+    'a save racing the create’s ack (%s it is stored) goes to the real id',
+    async (when) => {
+      const t = setup();
+      await t.engine.sync();
+      t.net.online = false;
+      await t.engine.create('v', 'Race.md', 'one');
+      t.net.online = true;
+      const ack = t.store.ackCreate.bind(t.store);
+      const results: unknown[] = [];
+      t.store.ackCreate = async (seq, sent, note) => {
+        if (when === 'before') results.push(await t.engine.save('v', 'tmp-1', 0, 'one two'));
+        await ack(seq, sent, note);
+        if (when === 'after') results.push(await t.engine.save('v', 'tmp-1', 0, 'one two'));
+      };
+      await t.engine.sync();
+      await t.engine.sync();
+      const notes = [...t.server.notes.values()];
+      expect(
+        notes.map((n) => [n.path, n.body]),
+        when,
+      ).toEqual([['Race.md', 'one two']]);
+      expect(t.events.filter((e) => e.kind === 'conflict' || e.kind === 'failed')).toEqual([]);
+      expect(await t.store.outbox()).toEqual([]);
+    },
+  );
+
   it('picks a free name locally when creating offline', async () => {
     const t = setup();
     t.server.add('Idea.md', '');
@@ -373,6 +561,7 @@ describe('sync engine: when it polls', () => {
     expect(t.server.ops()).toEqual(['tree']);
     expect(t.timers.map((x) => x.ms)).toEqual([30_000]);
 
+    t.clock.now += 30_000;
     t.timers[0]?.fn();
     await t.engine.idle();
     expect(t.server.ops()).toEqual(['tree', 'tree']);
@@ -381,9 +570,11 @@ describe('sync engine: when it polls', () => {
     doc.dispatchEvent(new Event('visibilitychange'));
     expect(t.timers).toEqual([]);
 
+    t.clock.now += 10_000;
     doc.visibilityState = 'visible';
     doc.dispatchEvent(new Event('visibilitychange'));
     await t.engine.idle();
+    t.clock.now += 10_000;
     win.dispatchEvent(new Event('focus'));
     await t.engine.idle();
     win.dispatchEvent(new Event('online'));
@@ -397,6 +588,54 @@ describe('sync engine: when it polls', () => {
     expect(t.server.ops()).toHaveLength(5);
   });
 
+  it('polls the open vault every 30 s, the others at start and every 5 minutes', async () => {
+    const t = setup();
+    t.engine.setVaults(['v', 'w', 'x'], 'v');
+    t.engine.start({ win: new EventTarget(), doc: visibleDoc() });
+    await t.engine.idle();
+    const pulled = () => t.server.calls.filter((c) => c.op === 'tree').map((c) => c.args[0]);
+    expect(pulled()).toEqual(['v', 'w', 'x']);
+    t.server.calls = [];
+    for (let i = 0; i < 9; i++) {
+      t.clock.now += 30_000;
+      t.timers.at(-1)?.fn();
+      await t.engine.idle();
+    }
+    expect(pulled()).toEqual(['v', 'v', 'v', 'v', 'v', 'v', 'v', 'v', 'v']);
+    t.server.calls = [];
+    t.clock.now += 30_000; // 5 minutes since the others were pulled
+    t.timers.at(-1)?.fn();
+    await t.engine.idle();
+    expect(pulled()).toEqual(['v', 'w', 'x']);
+    // Opening another vault pulls it at once.
+    t.server.calls = [];
+    t.clock.now += 1_000;
+    t.engine.setVaults(['v', 'w', 'x'], 'w');
+    await t.engine.idle();
+    expect(pulled()).toEqual(['w']);
+    t.engine.dispose();
+  });
+
+  it('syncs on focus at most every 10 s; coming back online always syncs', async () => {
+    const t = setup();
+    const win = new EventTarget();
+    t.engine.start({ win, doc: visibleDoc() });
+    await t.engine.idle();
+    t.server.calls = [];
+    t.clock.now += 3_000;
+    win.dispatchEvent(new Event('focus'));
+    await t.engine.idle();
+    expect(t.server.ops()).toEqual([]);
+    win.dispatchEvent(new Event('online'));
+    await t.engine.idle();
+    expect(t.server.ops()).toEqual(['tree']);
+    t.clock.now += 10_000;
+    win.dispatchEvent(new Event('focus'));
+    await t.engine.idle();
+    expect(t.server.ops()).toEqual(['tree', 'tree']);
+    t.engine.dispose();
+  });
+
   it('marks itself offline on the offline event without a request', async () => {
     const t = setup();
     const win = new EventTarget();
@@ -406,5 +645,156 @@ describe('sync engine: when it polls', () => {
     win.dispatchEvent(new Event('offline'));
     expect(t.engine.status.online).toBe(false);
     t.engine.dispose();
+  });
+});
+
+describe('sync engine: writes the server refuses for good', () => {
+  async function refusedSave() {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.save('v', a.id, 1, 'mine');
+    t.net.online = true;
+    const realSave = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async () => {
+      throw new ForbiddenError(403, 'forbidden');
+    };
+    await t.engine.sync();
+    return { ...t, a, realSave };
+  }
+
+  it('marks the entry failed, in the store, and stops sending it', async () => {
+    const t = await refusedSave();
+    const [item] = await t.store.outbox();
+    expect(item?.failed).toEqual({ status: 403, code: 'forbidden', message: '403 forbidden' });
+    expect(t.engine.status).toMatchObject({ pending: 0, failed: 1 });
+    expect(t.events).toContainEqual(
+      expect.objectContaining({ kind: 'failed', noteId: t.a.id, status: 403 }),
+    );
+    t.server.calls = [];
+    await t.engine.sync();
+    expect(t.server.ops()).not.toContain('save');
+    // A fresh engine (a reload) still knows it failed.
+    const again = new SyncEngine({ api: t.server, store: t.store, isOnline: () => true });
+    await again.sync();
+    expect(t.server.ops()).not.toContain('save');
+    expect(again.status).toMatchObject({ pending: 0, failed: 1 });
+    again.dispose();
+  });
+
+  it('keeps later edits out of the failed entry, in an entry of their own', async () => {
+    const t = await refusedSave();
+    t.server.saveNote = t.realSave;
+    expect(await t.engine.save('v', t.a.id, 1, 'mine, edited')).toEqual({ kind: 'queued' });
+    await t.engine.sync();
+    expect(t.server.notes.get(t.a.id)?.body).toBe('mine, edited');
+    const left = await t.store.outbox();
+    expect(left.map((i) => [i.entry.kind === 'save' && i.entry.body, !!i.failed])).toEqual([
+      ['mine', true],
+    ]);
+  });
+
+  it('lists a note’s failed entries; discarding one restores the server copy', async () => {
+    const t = await refusedSave();
+    const failed = await t.engine.failedFor('v', t.a.id);
+    expect(failed).toEqual([
+      expect.objectContaining({ body: 'mine', failed: expect.objectContaining({ status: 403 }) }),
+    ]);
+    expect((await t.engine.readNote('v', t.a.id))?.note.body).toBe('mine');
+    const note = await t.engine.discardFailed('v', failed[0]?.seq ?? -1);
+    expect(note).toMatchObject({ body: 'alpha', version: 1 });
+    expect(await t.store.outbox()).toEqual([]);
+    expect(await t.engine.readNote('v', t.a.id)).toMatchObject({
+      pending: false,
+      note: { body: 'alpha' },
+    });
+    expect(t.engine.status).toMatchObject({ pending: 0, failed: 0 });
+  });
+
+  it('discarding a refused create removes the note made offline', async () => {
+    const t = setup();
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.create('v', 'New.md', 'x');
+    t.net.online = true;
+    t.server.createNote = async () => {
+      throw new ForbiddenError(403, 'forbidden');
+    };
+    await t.engine.sync();
+    const [f] = await t.engine.failedFor('v', 'tmp-1');
+    expect(await t.engine.discardFailed('v', f?.seq ?? -1)).toBeUndefined();
+    expect(await t.store.getNote('v', 'tmp-1')).toBeUndefined();
+    expect((await t.engine.readTree('v'))?.notes ?? []).toEqual([]);
+  });
+});
+
+describe('sync engine: several tabs share one outbox', () => {
+  it('replays it in one tab at a time: no duplicate creates', async () => {
+    const shared = tabs();
+    const a = setup({ shared });
+    const b = setup({ shared });
+    await a.engine.sync();
+    a.net.online = false;
+    b.net.online = false;
+    await a.engine.create('v', 'Idea.md', 'offline idea');
+    a.net.online = true;
+    b.net.online = true;
+    await Promise.all([a.engine.sync(), b.engine.sync()]);
+    expect([...shared.server.notes.values()].map((n) => n.path)).toEqual(['Idea.md']);
+    expect(shared.server.ops().filter((o) => o === 'create')).toHaveLength(1);
+    expect(await a.store.outbox()).toEqual([]);
+    a.engine.dispose();
+    b.engine.dispose();
+  });
+
+  it('tells the other tabs what a run did (acks, new ids, trees)', async () => {
+    const shared = tabs();
+    const a = setup({ shared });
+    const b = setup({ shared });
+    const n = shared.server.add('A.md', 'alpha');
+    await a.engine.sync();
+    b.net.online = false;
+    await b.engine.save('v', n.id, 1, 'from b');
+    await b.engine.create('v', 'B.md', 'new in b');
+    b.net.online = true;
+    const trees: string[] = [];
+    b.engine.onTree((v) => trees.push(v));
+    await a.engine.sync(); // tab A replays what tab B queued
+    await settle();
+    expect(b.events).toContainEqual(
+      expect.objectContaining({ kind: 'saved', noteId: n.id, body: 'from b' }),
+    );
+    const created = b.events.find((e) => e.kind === 'created');
+    expect(created).toMatchObject({ tempId: 'tmp-1' });
+    expect(b.engine.resolve('v', 'tmp-1')).not.toBe('tmp-1');
+    expect(trees).toContain('v');
+    expect(b.engine.status).toMatchObject({ pending: 0 });
+    a.engine.dispose();
+    b.engine.dispose();
+  });
+
+  it('only the leader tab polls; another takes over when it is hidden', async () => {
+    const shared = tabs();
+    const a = setup({ shared });
+    const b = setup({ shared });
+    const docA = visibleDoc();
+    const docB = visibleDoc();
+    a.engine.start({ win: new EventTarget(), doc: docA });
+    await settle();
+    b.engine.start({ win: new EventTarget(), doc: docB });
+    await settle();
+    await a.engine.idle();
+    await b.engine.idle();
+    expect(a.timers.length).toBe(1);
+    expect(b.timers).toEqual([]);
+    docA.visibilityState = 'hidden';
+    docA.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    await b.engine.idle();
+    expect(a.timers).toEqual([]);
+    expect(b.timers.length).toBe(1);
+    a.engine.dispose();
+    b.engine.dispose();
   });
 });

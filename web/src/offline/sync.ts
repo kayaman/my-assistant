@@ -3,21 +3,28 @@
  *
  * - Pull: GET tree with If-None-Match; every note whose version differs from the local copy
  *   (or that isn't held yet) is fetched through notes-batch (deferred ids are asked again);
- *   local notes gone from the tree are dropped unless the outbox still has entries for them.
+ *   local notes gone from the tree are dropped unless the outbox still has entries for them
+ *   or this device wrote them in the last RECENT_WRITE_MS (the tree is eventually
+ *   consistent: right after a create it can still lack the note).
  * - Push: the outbox is replayed in order. A save is a PUT with If-Match baseVersion; a 409
  *   becomes a draft plus a `conflict` event (nothing is overwritten); a 404 (trashed
  *   elsewhere) becomes a create at the same path, so offline text is never dropped. A
  *   create is a POST that retries "<name> 2.md", "<name> 3.md"… on path_taken; then the temp
  *   id is swapped for the real one everywhere (`created` event).
- * - Online means navigator.onLine AND the last request reached the server. It polls every
- *   30 s while the document is visible, at once on focus/online/visible, with backoff after
- *   failures.
+ * - Online means navigator.onLine AND the last request reached the server. It polls the
+ *   open vault every 30 s while the document is visible and the other vaults every 5 minutes
+ *   (and on the first run); at once when back online, and on focus/visible unless a run
+ *   started in the last 10 s; with backoff after failures.
+ * - Tabs: every run (replay + pulls) holds the Web Lock `notes-sync:<userId>`, so two tabs
+ *   never replay the shared outbox at once. Only the leader tab (holder of
+ *   `notes-leader:<userId>`, requested while visible) polls on a timer. What a run does
+ *   (note events, tree changes, the sync time) goes to the other tabs on a BroadcastChannel.
  */
 import { MAX_BATCH_NOTES, type Note, type NoteMeta, type Tree } from '@notes/core';
 import { type Api, ApiError, NotFoundError, PathTakenError, type WriteResult } from '../api';
 import { clearDraft, type Draft, stashDraft, takeDraft } from '../drafts';
 import { isNetworkError } from './net';
-import type { LocalStore, OutboxEntry, OutboxItem } from './store';
+import type { Failure, LocalStore, OutboxEntry, OutboxItem } from './store';
 
 export { isNetworkError } from './net';
 
@@ -32,6 +39,8 @@ export type SyncStatus = {
   syncing: boolean;
   /** Outbox entries waiting to be sent. */
   pending: number;
+  /** Outbox entries the server refused for good (kept until copied/discarded). */
+  failed?: number;
   lastSyncedAt?: number;
   /** The last error that wasn't a dropped connection. */
   error?: string;
@@ -48,8 +57,15 @@ export type NoteEvent =
   | { kind: 'created'; vaultId: string; tempId: string; note: Note }
   /** The note is gone from the server (and had nothing queued). */
   | { kind: 'gone'; vaultId: string; noteId: string }
-  /** The server refused a queued write for good; it stays queued until the next start. */
-  | { kind: 'failed'; vaultId: string; noteId: string; message: string };
+  /** The server refused a queued write for good; it is kept, marked failed, never resent. */
+  | {
+      kind: 'failed';
+      vaultId: string;
+      noteId: string;
+      seq: number;
+      status: number;
+      message: string;
+    };
 
 export type SaveResult = WriteResult | { kind: 'queued' };
 
@@ -61,6 +77,25 @@ export type DraftPort = {
 
 export type Timers = { set: (fn: () => void, ms: number) => unknown; clear: (h: unknown) => void };
 
+/** The part of navigator.locks the engine uses. */
+export type LockManagerLike = {
+  request<T>(name: string, cb: () => Promise<T>): Promise<T>;
+};
+
+/** The part of BroadcastChannel the engine uses. */
+export type ChannelLike = {
+  postMessage(data: unknown): void;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  close(): void;
+};
+
+/** What one tab tells the others. */
+type TabMessage =
+  | { t: 'note'; e: NoteEvent }
+  | { t: 'tree'; vaultId: string }
+  | { t: 'synced'; at: number; vaults: string[] }
+  | { t: 'outbox' };
+
 export type SyncDeps = {
   api: SyncApi;
   store: LocalStore;
@@ -71,6 +106,12 @@ export type SyncDeps = {
   timers?: Timers;
   intervalMs?: number;
   newTempId?: () => string;
+  /** Defaults to Date.now. */
+  now?: () => number;
+  /** Defaults to navigator.locks; null runs without locks (one tab assumed). */
+  locks?: LockManagerLike | null;
+  /** Defaults to a BroadcastChannel per user (when userId is set); null: no other tabs. */
+  channel?: ChannelLike | null;
 };
 
 export type SyncEnv = {
@@ -88,6 +129,14 @@ export class NotAvailableOffline extends Error {
 /** Worth retrying later (connection, server trouble, auth); anything else is final. */
 const transient = (e: unknown) =>
   !(e instanceof ApiError) || e.status >= 500 || e.status === 429 || e.status === 401;
+
+/** Vaults other than the open one are pulled this often. */
+export const OTHER_VAULTS_MS = 300_000;
+/** Focus/visible start a sync only if none started this recently. */
+export const FOCUS_THROTTLE_MS = 10_000;
+
+/** A note written here this recently is never dropped for missing from the tree. */
+export const RECENT_WRITE_MS = 120_000;
 
 const BACKOFF_START = 5000;
 const BACKOFF_MAX = 300_000;
@@ -125,28 +174,50 @@ export class SyncEngine {
   private disposed = false;
   /** `${vaultId}/${tempId}` -> real id, for editors still holding a temp id. */
   private remapped = new Map<string, string>();
-  /** Outbox entries the server refused for good (this session). */
-  private stuck = new Set<number>();
   private readonly statusListeners = new Set<Listener<SyncStatus>>();
   private readonly noteListeners = new Set<Listener<NoteEvent>>();
   private readonly treeListeners = new Set<(vaultId: string, tree: Tree) => void>();
   private readonly drafts: DraftPort;
   private readonly timers: Timers;
   private readonly intervalMs: number;
+  private readonly locks: LockManagerLike | null;
+  private readonly channel: ChannelLike | null;
+  /** This tab polls for every tab (holds the leader lock, or there are no locks). */
+  private leader = false;
+  private leaderWanted = false;
+  private leaderRequested = false;
+  private releaseLeader: (() => void) | undefined;
+  /** When each vault was last pulled (by any tab), and when the last run started. */
+  private readonly lastPulled = new Map<string, number>();
+  private lastRunAt = Number.NEGATIVE_INFINITY;
   status: SyncStatus;
 
   constructor(private readonly deps: SyncDeps) {
     this.drafts = deps.drafts ?? defaultDrafts;
     this.timers = deps.timers ?? defaultTimers;
     this.intervalMs = deps.intervalMs ?? 30_000;
+    this.locks =
+      deps.locks !== undefined
+        ? deps.locks
+        : ((globalThis.navigator as { locks?: LockManagerLike } | undefined)?.locks ?? null);
+    this.channel =
+      deps.channel !== undefined
+        ? deps.channel
+        : deps.userId && typeof BroadcastChannel === 'function'
+          ? (new BroadcastChannel(`notes-sync:${deps.userId}`) as unknown as ChannelLike)
+          : null;
+    if (this.channel) this.channel.onmessage = (ev) => void this.onTabMessage(ev.data);
     this.status = { online: this.navOnline(), syncing: false, pending: 0 };
     void this.countPending();
   }
 
   /** The vaults to keep in sync; `active` (the open one) goes first. */
   setVaults(ids: string[], active?: string): void {
+    const switched = active !== this.active;
     this.vaults = [...ids];
     this.active = active;
+    // A newly opened vault may not be due yet: pull it now (joins a running sync).
+    if (switched && active && this.env) void this.sync();
   }
 
   subscribe(fn: Listener<SyncStatus>): () => void {
@@ -174,21 +245,31 @@ export class SyncEngine {
     this.unlisten?.();
     this.env = env;
     const now = () => void this.sync();
+    // Focus and tab switches come in bursts: one sync per FOCUS_THROTTLE_MS is plenty.
+    const soon = () => {
+      if (this.now() - this.lastRunAt >= FOCUS_THROTTLE_MS) now();
+    };
     const offline = () => this.setStatus({ online: false });
     const visibility = () => {
-      if (env.doc.visibilityState === 'visible') now();
-      else this.clearTimer();
+      if (env.doc.visibilityState === 'visible') {
+        this.lead();
+        soon();
+      } else {
+        this.resign();
+        this.clearTimer();
+      }
     };
-    env.win.addEventListener('focus', now);
+    env.win.addEventListener('focus', soon);
     env.win.addEventListener('online', now);
     env.win.addEventListener('offline', offline);
     env.doc.addEventListener('visibilitychange', visibility);
     this.unlisten = () => {
-      env.win.removeEventListener('focus', now);
+      env.win.removeEventListener('focus', soon);
       env.win.removeEventListener('online', now);
       env.win.removeEventListener('offline', offline);
       env.doc.removeEventListener('visibilitychange', visibility);
     };
+    if (env.doc.visibilityState === 'visible') this.lead();
     now();
     return () => this.stop();
   }
@@ -197,12 +278,17 @@ export class SyncEngine {
     this.unlisten?.();
     this.unlisten = undefined;
     this.env = undefined;
+    this.resign();
     this.clearTimer();
   }
 
   dispose(): void {
     this.stop();
     this.disposed = true;
+    if (this.channel) {
+      this.channel.onmessage = null;
+      this.channel.close();
+    }
     this.statusListeners.clear();
     this.noteListeners.clear();
     this.treeListeners.clear();
@@ -232,6 +318,12 @@ export class SyncEngine {
     return this.running;
   }
 
+  /** Runs `fn` holding this user's sync lock: one tab at a time replays and pulls. */
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    if (!this.locks) return fn();
+    return this.locks.request(`notes-sync:${this.deps.userId ?? ''}`, fn);
+  }
+
   private async runOnce(): Promise<void> {
     if (!this.navOnline()) {
       this.setStatus({ online: false });
@@ -239,22 +331,35 @@ export class SyncEngine {
       return; // the `online` event starts the next one
     }
     this.setStatus({ syncing: true });
+    this.lastRunAt = this.now();
+    const pulled: string[] = [];
     try {
-      await this.replay();
-      const order = this.active
-        ? [this.active, ...this.vaults.filter((v) => v !== this.active)]
-        : this.vaults;
-      for (const v of order) {
-        if (this.disposed) return;
-        try {
-          await this.pullVault(v);
-        } catch (e) {
-          if (transient(e)) throw e; // a vault we lost access to doesn't stop the others
+      await this.exclusive(async () => {
+        await this.replay();
+        // The open vault every run; the others once they are OTHER_VAULTS_MS old.
+        const due = (v: string) =>
+          v === this.active ||
+          this.now() - (this.lastPulled.get(v) ?? Number.NEGATIVE_INFINITY) >= OTHER_VAULTS_MS;
+        const order = this.active
+          ? [this.active, ...this.vaults.filter((v) => v !== this.active)]
+          : this.vaults;
+        for (const v of order.filter(due)) {
+          if (this.disposed) return;
+          try {
+            await this.pullVault(v);
+            this.lastPulled.set(v, this.now());
+            pulled.push(v);
+          } catch (e) {
+            if (transient(e)) throw e; // a vault we lost access to doesn't stop the others
+          }
         }
-      }
+      });
+      if (this.disposed) return;
       this.failures = 0;
       this.reachable = true;
-      this.setStatus({ online: this.navOnline(), lastSyncedAt: Date.now(), error: undefined });
+      const at = Date.now();
+      this.setStatus({ online: this.navOnline(), lastSyncedAt: at, error: undefined });
+      this.post({ t: 'synced', at, vaults: pulled });
       this.schedule(this.intervalMs);
     } catch (e) {
       this.failures++;
@@ -268,15 +373,55 @@ export class SyncEngine {
     }
   }
 
+  /** Ask to be the polling tab while this one is visible (granted when no other tab is). */
+  private lead(): void {
+    if (this.disposed) return;
+    this.leaderWanted = true;
+    if (!this.locks) {
+      this.leader = true;
+      return;
+    }
+    if (this.leaderRequested) return;
+    this.leaderRequested = true;
+    void this.locks
+      .request(`notes-leader:${this.deps.userId ?? ''}`, () => {
+        if (!this.leaderWanted || this.disposed) return Promise.resolve();
+        this.leader = true;
+        // Took over from another tab: poll from here on.
+        if (!this.running) this.schedule(this.intervalMs);
+        return new Promise<void>((resolve) => {
+          this.releaseLeader = resolve;
+        });
+      })
+      .finally(() => {
+        this.leaderRequested = false;
+        this.leader = false;
+        // Hidden and shown again while the request was waiting: ask again.
+        if (this.leaderWanted && !this.disposed) this.lead();
+      });
+  }
+
+  private resign(): void {
+    this.leaderWanted = false;
+    this.leader = false;
+    this.releaseLeader?.();
+    this.releaseLeader = undefined;
+  }
+
   private schedule(ms: number): void {
     this.clearTimer();
     if (!this.env || this.disposed || this.env.doc.visibilityState !== 'visible') return;
+    if (!this.leader) return; // the leader tab polls for everyone
     this.timer = this.timers.set(() => void this.sync(), ms);
   }
 
   private clearTimer(): void {
     if (this.timer !== undefined) this.timers.clear(this.timer);
     this.timer = undefined;
+  }
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now();
   }
 
   private navOnline(): boolean {
@@ -318,8 +463,8 @@ export class SyncEngine {
     while (queue.length && !this.disposed) {
       const batch = await api.notesBatch(vaultId, queue.slice(0, MAX_BATCH_NOTES));
       local = await store.noteVersions(vaultId); // own saves may have landed meanwhile
-      const fresh = batch.notes.filter(isNewer);
-      await store.putNotes(vaultId, fresh);
+      // Only what is still newer inside the write transaction is stored (and announced).
+      const fresh = await store.putNotes(vaultId, batch.notes.filter(isNewer));
       for (const note of fresh) {
         if (local.has(note.id)) this.emitNote({ kind: 'remote', vaultId, note });
       }
@@ -331,7 +476,9 @@ export class SyncEngine {
 
     const inTree = new Set(tree.notes.map((n) => n.id));
     for (const id of local.keys()) if (!inTree.has(id)) gone.add(id);
-    const drop = [...gone].filter((id) => local.has(id) && !pending.has(id));
+    // Read after `local`: a note held there was marked before it was stored.
+    const recent = await store.recentWrites(vaultId, this.now() - RECENT_WRITE_MS);
+    const drop = [...gone].filter((id) => local.has(id) && !pending.has(id) && !recent.has(id));
     if (drop.length) {
       await store.deleteNotes(vaultId, drop);
       for (const noteId of drop) this.emitNote({ kind: 'gone', vaultId, noteId });
@@ -346,7 +493,7 @@ export class SyncEngine {
   /** Send queued writes in order; stops (throws) at a dropped connection or server trouble. */
   async replay(): Promise<void> {
     while (!this.disposed) {
-      const item = (await this.deps.store.outbox()).find((i) => !this.stuck.has(i.seq));
+      const item = (await this.deps.store.outbox()).find((i) => !i.failed);
       if (!item) break;
       if (item.entry.kind === 'save') await this.replaySave(item, item.entry);
       else await this.replayCreate(item, item.entry);
@@ -371,10 +518,11 @@ export class SyncEngine {
         await store.updateEntry(seq, { kind: 'create', tempId: e.noteId, path, body: e.body });
         return;
       }
-      return this.refuse(item, e.noteId, err);
+      return await this.refuse(item, e.noteId, err);
     }
     this.reachable = true;
     if (r.kind === 'saved') {
+      await store.markWritten(vaultId, [e.noteId], this.now());
       await store.ackSave(seq, e.body, r.meta.version);
       await store.putNotes(vaultId, [{ ...r.meta, body: e.body }]);
       if (this.drafts.take(vaultId, e.noteId)?.body === e.body) {
@@ -413,11 +561,13 @@ export class SyncEngine {
     try {
       note = await this.createUnique(vaultId, e.path, e.body);
     } catch (err) {
-      return this.refuse(item, e.tempId, err);
+      return await this.refuse(item, e.tempId, err);
     }
     this.reachable = true;
-    await store.ackCreate(seq, e.body, note);
+    await store.markWritten(vaultId, [note.id], this.now());
+    // Before the ack: a save racing it must already name the real note (see `save`).
     this.remapped.set(`${vaultId}/${e.tempId}`, note.id);
+    await store.ackCreate(seq, e.body, note);
     const draft = this.drafts.take(vaultId, e.tempId);
     if (draft) {
       this.drafts.clear(vaultId, e.tempId);
@@ -429,13 +579,66 @@ export class SyncEngine {
     await this.emitTree(vaultId);
   }
 
-  /** Transient errors stop the replay; a final refusal parks the entry (text kept). */
-  private refuse(item: OutboxItem, noteId: string, err: unknown): void {
+  /** Transient errors stop the replay; a final refusal marks the entry failed (text kept). */
+  private async refuse(item: OutboxItem, noteId: string, err: unknown): Promise<void> {
     if (transient(err)) throw err;
-    this.stuck.add(item.seq);
-    const message = err instanceof Error ? err.message : String(err);
-    this.setStatus({ error: message });
-    this.emitNote({ kind: 'failed', vaultId: item.vaultId, noteId, message });
+    const failed: Failure =
+      err instanceof ApiError
+        ? { status: err.status, code: err.code, message: err.message }
+        : { status: 0, code: 'error', message: err instanceof Error ? err.message : String(err) };
+    await this.deps.store.markFailed(item.seq, failed);
+    this.emitNote({
+      kind: 'failed',
+      vaultId: item.vaultId,
+      noteId,
+      seq: item.seq,
+      status: failed.status,
+      message: failed.message,
+    });
+  }
+
+  /** A note's entries the server refused, oldest first, with the text each holds. */
+  async failedFor(
+    vaultId: string,
+    noteId: string,
+  ): Promise<{ seq: number; failed: Failure; body: string }[]> {
+    const id = this.resolve(vaultId, noteId);
+    const ids = new Set([id, noteId]);
+    return (await this.deps.store.outbox(vaultId)).flatMap((i) =>
+      i.failed && [...ids].some((x) => refersTo(i.entry, x))
+        ? [{ seq: i.seq, failed: i.failed, body: i.entry.body }]
+        : [],
+    );
+  }
+
+  /**
+   * Drops a failed entry and returns the note as it now reads (the server's copy, fetched if
+   * online, plus anything else still queued), or undefined when it only existed offline.
+   */
+  async discardFailed(vaultId: string, seq: number): Promise<Note | undefined> {
+    const { store, api } = this.deps;
+    const item = (await store.outbox(vaultId)).find((i) => i.seq === seq && i.failed);
+    if (!item) return undefined;
+    await store.removeEntry(seq);
+    const id = item.entry.kind === 'save' ? item.entry.noteId : item.entry.tempId;
+    const others = (await store.outbox(vaultId)).some((i) => refersTo(i.entry, id));
+    if (item.entry.kind === 'create' && !others) {
+      await store.deleteNotes(vaultId, [id]);
+      await this.countPending();
+      await this.emitTree(vaultId);
+      return undefined;
+    }
+    if (this.online && !id.startsWith('tmp-')) {
+      try {
+        await store.putNotes(vaultId, [await api.getNote(vaultId, id)]);
+        this.markReachable();
+      } catch (e) {
+        if (isNetworkError(e)) this.markUnreachable();
+        else if (!(e instanceof NotFoundError)) throw e;
+      }
+    }
+    await this.countPending();
+    return (await this.readNote(vaultId, id))?.note;
   }
 
   private async createUnique(vaultId: string, path: string, body: string): Promise<Note> {
@@ -464,11 +667,16 @@ export class SyncEngine {
   ): Promise<SaveResult> {
     const { store, api } = this.deps;
     const id = this.resolve(vaultId, noteId);
+    // A temp id whose create was sent: the text goes to the real note. Until the create's
+    // ack is stored, its entry (under the temp id) still takes the text; queueSave matches
+    // both names in one transaction, so the ack can't slip in between.
+    const aliases = id === noteId ? [] : [noteId];
     let base = baseVersion;
     if (id !== noteId) base = Math.max(base, (await store.getNote(vaultId, id))?.version ?? 0);
-    const queued = (await this.pendingIds(vaultId)).has(id);
+    const pending = await this.pendingIds(vaultId);
+    const queued = pending.has(id) || aliases.some((a) => pending.has(a));
     if (queued || !this.online) {
-      await store.queueSave(vaultId, id, base, body);
+      await store.queueSave(vaultId, id, base, body, aliases);
       this.setStatus({ online: this.online });
       await this.countPending();
       if (queued && this.online) void this.sync();
@@ -477,6 +685,7 @@ export class SyncEngine {
     try {
       const r = await api.saveNote(vaultId, id, base, { body });
       this.markReachable();
+      if (r.kind === 'saved') await store.markWritten(vaultId, [id], this.now());
       await store.putNotes(vaultId, [
         r.kind === 'saved' ? { ...r.meta, body } : r.conflict.current,
       ]);
@@ -497,6 +706,7 @@ export class SyncEngine {
       try {
         const note = await this.createUnique(vaultId, path, body);
         this.markReachable();
+        await store.markWritten(vaultId, [note.id], this.now());
         await store.putNotes(vaultId, [note]);
         return note;
       } catch (e) {
@@ -539,6 +749,13 @@ export class SyncEngine {
     if (!stored && creates.length === 0) return undefined;
     const base = stored?.tree ?? { folders: [], notes: [] };
     const extra: NoteMeta[] = [];
+    // Written here moments ago but not in the (eventually consistent) tree yet.
+    const listed = new Set(base.notes.map((n) => n.id));
+    for (const id of await store.recentWrites(vaultId, this.now() - RECENT_WRITE_MS)) {
+      if (listed.has(id)) continue;
+      const held = await store.getNote(vaultId, id);
+      if (held) extra.push(metaOf(held));
+    }
     for (const c of creates) {
       const held = await store.getNote(vaultId, c.tempId);
       const meta = held ? metaOf(held) : undefined;
@@ -572,7 +789,9 @@ export class SyncEngine {
     const { store } = this.deps;
     const id = this.resolve(vaultId, noteId);
     const note = await store.getNote(vaultId, id);
-    const entry = (await store.outbox(vaultId)).find((i) => refersTo(i.entry, id))?.entry;
+    // The latest text: an unsent entry (newer than any failed one), else a failed one.
+    const items = (await store.outbox(vaultId)).filter((i) => refersTo(i.entry, id));
+    const entry = (items.filter((i) => !i.failed).at(-1) ?? items.at(-1))?.entry;
     if (!note) return undefined;
     if (!entry) return { note, pending: false };
     if (entry.kind === 'save') {
@@ -615,8 +834,8 @@ export class SyncEngine {
       this.markReachable();
       const local = await store.getNote(vaultId, id);
       if (!local || local.version < note.version) {
-        await store.putNotes(vaultId, [note]);
-        if (local) this.emitNote({ kind: 'remote', vaultId, note });
+        const [stored] = await store.putNotes(vaultId, [note]);
+        if (local && stored) this.emitNote({ kind: 'remote', vaultId, note });
       }
     } catch (e) {
       if (e instanceof NotFoundError) {
@@ -639,19 +858,56 @@ export class SyncEngine {
     return new Set(items.map((i) => (i.entry.kind === 'save' ? i.entry.noteId : i.entry.tempId)));
   }
 
-  private async countPending(): Promise<void> {
+  /** Re-counts the outbox; a change is announced to the other tabs unless they caused it. */
+  private async countPending(announce = true): Promise<void> {
     if (this.disposed) return;
-    const pending = (await this.deps.store.outbox()).length;
-    if (pending !== this.status.pending) this.setStatus({ pending });
+    const all = await this.deps.store.outbox();
+    const failed = all.filter((i) => i.failed).length;
+    const pending = all.length - failed;
+    if (pending !== this.status.pending || failed !== (this.status.failed ?? 0)) {
+      this.setStatus({ pending, failed });
+      if (announce) this.post({ t: 'outbox' });
+    }
   }
 
-  private async emitTree(vaultId: string): Promise<void> {
+  // ---------------------------------------------------------------- other tabs
+
+  private post(m: TabMessage): void {
+    try {
+      this.channel?.postMessage(m);
+    } catch {
+      // a closed channel: nobody to tell
+    }
+  }
+
+  /** Another tab changed the shared local copy: re-read it here and tell this tab's UI. */
+  private async onTabMessage(data: unknown): Promise<void> {
+    if (this.disposed || !data || typeof data !== 'object') return;
+    const m = data as TabMessage;
+    if (m.t === 'note') {
+      if (m.e.kind === 'created') this.remapped.set(`${m.e.vaultId}/${m.e.tempId}`, m.e.note.id);
+      this.emitNote(m.e, false);
+    } else if (m.t === 'tree') {
+      await this.emitTree(m.vaultId, false);
+    } else if (m.t === 'synced') {
+      // Another tab just synced: no need to repeat its pulls here.
+      this.lastRunAt = this.now();
+      for (const v of m.vaults) this.lastPulled.set(v, this.now());
+      this.reachable = true;
+      this.setStatus({ online: this.online, lastSyncedAt: m.at });
+    }
+    await this.countPending(false);
+  }
+
+  private async emitTree(vaultId: string, broadcast = true): Promise<void> {
+    if (broadcast) this.post({ t: 'tree', vaultId });
     if (this.treeListeners.size === 0) return;
     const tree = await this.readTree(vaultId);
     if (tree) for (const fn of [...this.treeListeners]) fn(vaultId, tree);
   }
 
-  private emitNote(e: NoteEvent): void {
+  private emitNote(e: NoteEvent, broadcast = true): void {
+    if (broadcast) this.post({ t: 'note', e });
     for (const fn of [...this.noteListeners]) fn(e);
   }
 

@@ -1,23 +1,32 @@
 /**
  * M10 local copy of the user's vaults in IndexedDB: trees (with their ETag), note bodies and
  * the outbox of offline writes. Every record is keyed by the signed-in user's id, so one
- * user's notes never show up for another on a shared device. Sign-out and account deletion
- * delete the whole database (`wipeLocalData`), like the localStorage drafts.
+ * user's notes never show up for another on a shared device. Sign-out deletes that user's
+ * records (`wipeUser`); account deletion deletes the whole database (`wipeLocalData`).
  */
 import type { Me, Note, Tree } from '@notes/core';
 import { type DBSchema, deleteDB, type IDBPDatabase, openDB } from 'idb';
 
 export const DB_NAME = 'notes-offline';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 /** One offline write. Saves are coalesced per note; creates carry a temporary id. */
 export type OutboxEntry =
   | { kind: 'save'; noteId: string; baseVersion: number; body: string }
   | { kind: 'create'; tempId: string; path: string; body: string };
 
-export type OutboxItem = { seq: number; vaultId: string; entry: OutboxEntry };
+/** The server refused an entry for good (403, 400, 413…): it is kept, but never resent. */
+export type Failure = { status: number; code: string; message: string };
 
-type OutboxRecord = { seq?: number; userId: string; vaultId: string; entry: OutboxEntry };
+export type OutboxItem = { seq: number; vaultId: string; entry: OutboxEntry; failed?: Failure };
+
+type OutboxRecord = {
+  seq?: number;
+  userId: string;
+  vaultId: string;
+  entry: OutboxEntry;
+  failed?: Failure;
+};
 
 interface OfflineDB extends DBSchema {
   /** /api/me per account (OIDC subject, or 'mock'), for starting the app offline. */
@@ -36,6 +45,11 @@ interface OfflineDB extends DBSchema {
     value: OutboxRecord;
     indexes: { byUser: string };
   };
+  /** When this device last wrote a note (created or saved it); see `recentWrites`. */
+  writes: {
+    key: [string, string, string];
+    value: { userId: string; vaultId: string; id: string; at: number };
+  };
 }
 
 type DB = IDBPDatabase<OfflineDB>;
@@ -43,17 +57,20 @@ const open = new Set<DB>();
 
 async function connect(): Promise<DB> {
   const db = await openDB<OfflineDB>(DB_NAME, DB_VERSION, {
-    upgrade(d) {
-      d.createObjectStore('me', { keyPath: 'account' });
-      d.createObjectStore('trees', { keyPath: ['userId', 'vaultId'] });
-      d.createObjectStore('notes', { keyPath: ['userId', 'vaultId', 'id'] }).createIndex(
-        'byVault',
-        ['userId', 'vaultId'],
-      );
-      d.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true }).createIndex(
-        'byUser',
-        'userId',
-      );
+    upgrade(d, oldVersion) {
+      if (oldVersion < 1) {
+        d.createObjectStore('me', { keyPath: 'account' });
+        d.createObjectStore('trees', { keyPath: ['userId', 'vaultId'] });
+        d.createObjectStore('notes', { keyPath: ['userId', 'vaultId', 'id'] }).createIndex(
+          'byVault',
+          ['userId', 'vaultId'],
+        );
+        d.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true }).createIndex(
+          'byUser',
+          'userId',
+        );
+      }
+      if (oldVersion < 2) d.createObjectStore('writes', { keyPath: ['userId', 'vaultId', 'id'] });
     },
     // Another tab (or the wipe) wants to delete or upgrade the database: let it.
     blocking() {
@@ -69,6 +86,7 @@ const toItem = (r: OutboxRecord): OutboxItem => ({
   seq: r.seq ?? 0,
   vaultId: r.vaultId,
   entry: r.entry,
+  ...(r.failed ? { failed: r.failed } : {}),
 });
 
 export type LocalStore = ReturnType<typeof openLocalStore>;
@@ -92,16 +110,50 @@ export function openLocalStore(userId: string) {
     async getNote(vaultId: string, id: string): Promise<Note | undefined> {
       return (await (await db()).get('notes', [userId, vaultId, id]))?.note;
     },
-    async putNotes(vaultId: string, notes: Note[]): Promise<void> {
+    /**
+     * Stores the notes that are newer than the copy held (or not held yet) and returns them.
+     * The version check runs inside the write transaction, so a slower pull or refresh can
+     * never roll back a version saved meanwhile.
+     */
+    async putNotes(vaultId: string, notes: Note[]): Promise<Note[]> {
       const tx = (await db()).transaction('notes', 'readwrite');
+      const written: Note[] = [];
+      const put = async (note: Note) => {
+        const held = await tx.store.get([userId, vaultId, note.id]);
+        if (held && held.note.version >= note.version) return;
+        written.push(note);
+        await tx.store.put({ userId, vaultId, id: note.id, note });
+      };
+      await Promise.all([...notes.map(put), tx.done]);
+      return notes.filter((n) => written.includes(n));
+    },
+    async deleteNotes(vaultId: string, ids: string[]): Promise<void> {
+      const tx = (await db()).transaction(['notes', 'writes'], 'readwrite');
       await Promise.all([
-        ...notes.map((note) => tx.store.put({ userId, vaultId, id: note.id, note })),
+        ...ids.map((id) => tx.objectStore('notes').delete([userId, vaultId, id])),
+        ...ids.map((id) => tx.objectStore('writes').delete([userId, vaultId, id])),
         tx.done,
       ]);
     },
-    async deleteNotes(vaultId: string, ids: string[]): Promise<void> {
-      const tx = (await db()).transaction('notes', 'readwrite');
-      await Promise.all([...ids.map((id) => tx.store.delete([userId, vaultId, id])), tx.done]);
+    /**
+     * This device (any tab) wrote these notes at `at`. The tree is eventually consistent, so
+     * a pull shortly after can miss them; `recentWrites` keeps them from being dropped.
+     */
+    async markWritten(vaultId: string, ids: string[], at: number): Promise<void> {
+      const tx = (await db()).transaction('writes', 'readwrite');
+      await Promise.all([...ids.map((id) => tx.store.put({ userId, vaultId, id, at })), tx.done]);
+    },
+    /** Ids of the vault written here at or after `since`; older marks are cleared. */
+    async recentWrites(vaultId: string, since: number): Promise<Set<string>> {
+      const tx = (await db()).transaction('writes', 'readwrite');
+      const range = IDBKeyRange.bound([userId, vaultId, ''], [userId, vaultId, '\uffff']);
+      const recent = new Set<string>();
+      for (const r of await tx.store.getAll(range)) {
+        if (r.at >= since) recent.add(r.id);
+        else await tx.store.delete([userId, vaultId, r.id]);
+      }
+      await tx.done;
+      return recent;
     },
     /** id -> version of every note held for the vault. */
     async noteVersions(vaultId: string): Promise<Map<string, number>> {
@@ -114,16 +166,28 @@ export function openLocalStore(userId: string) {
       const all = await (await db()).getAllFromIndex('outbox', 'byUser', userId);
       return all.filter((r) => vaultId === undefined || r.vaultId === vaultId).map(toItem);
     },
-    /** Queue the note's text; folds into a pending save or create for the same note. */
-    async queueSave(vaultId: string, noteId: string, baseVersion: number, body: string) {
+    /**
+     * Queue the note's text; folds into a pending save or create for the same note, never
+     * into a failed one (new text gets an entry of its own). `aliases` are other ids of the
+     * same note (the temp id of a create being acknowledged).
+     */
+    async queueSave(
+      vaultId: string,
+      noteId: string,
+      baseVersion: number,
+      body: string,
+      aliases: string[] = [],
+    ) {
       const d = await db();
       const tx = d.transaction('outbox', 'readwrite');
       const all = await tx.store.index('byUser').getAll(userId);
+      const ids = [noteId, ...aliases];
       const same = all.find(
         (r) =>
           r.vaultId === vaultId &&
-          ((r.entry.kind === 'save' && r.entry.noteId === noteId) ||
-            (r.entry.kind === 'create' && r.entry.tempId === noteId)),
+          !r.failed &&
+          ((r.entry.kind === 'save' && ids.includes(r.entry.noteId)) ||
+            (r.entry.kind === 'create' && ids.includes(r.entry.tempId))),
       );
       if (same) await tx.store.put({ ...same, entry: { ...same.entry, body } });
       else
@@ -142,6 +206,14 @@ export function openLocalStore(userId: string) {
       const tx = d.transaction('outbox', 'readwrite');
       const r = await tx.store.get(seq);
       if (r && r.userId === userId) await tx.store.put({ ...r, entry });
+      await tx.done;
+    },
+    /** The server refused the entry for good: keep it (its text), marked, unsent. */
+    async markFailed(seq: number, failed: Failure): Promise<void> {
+      const d = await db();
+      const tx = d.transaction('outbox', 'readwrite');
+      const r = await tx.store.get(seq);
+      if (r && r.userId === userId) await tx.store.put({ ...r, failed });
       await tx.done;
     },
     async removeEntry(seq: number): Promise<void> {
@@ -225,7 +297,36 @@ export async function saveCachedMe(account: string, me: Me): Promise<void> {
   }
 }
 
-/** Deletes every user's local copy and outbox on this device (sign-out, account deletion). */
+/**
+ * Deletes one user's local copy, outbox and write marks, and the account's cached /api/me
+ * (sign-out). Other accounts signed in on this device keep theirs. Without `userId` it is
+ * read from the account's cached /api/me.
+ */
+export async function wipeUser(userId: string | undefined, account?: string): Promise<void> {
+  if (typeof indexedDB === 'undefined') return; // nothing was ever stored
+  const d = await connect();
+  try {
+    const tx = d.transaction(['me', 'trees', 'notes', 'outbox', 'writes'], 'readwrite');
+    const me = tx.objectStore('me');
+    const uid = userId ?? (account ? (await me.get(account))?.me.user.id : undefined);
+    if (account) await me.delete(account);
+    if (uid) {
+      // Keys start with the user id; [uid, []] sorts after every [uid, '<string>'…].
+      const mine = IDBKeyRange.bound([uid], [uid, []]);
+      await tx.objectStore('trees').delete(mine);
+      await tx.objectStore('notes').delete(mine);
+      await tx.objectStore('writes').delete(mine);
+      const outbox = tx.objectStore('outbox');
+      for (const seq of await outbox.index('byUser').getAllKeys(uid)) await outbox.delete(seq);
+    }
+    await tx.done;
+  } finally {
+    d.close();
+    open.delete(d);
+  }
+}
+
+/** Deletes every user's local copy and outbox on this device (account deletion). */
 export async function wipeLocalData(): Promise<void> {
   if (typeof indexedDB === 'undefined') return; // nothing was ever stored
   for (const d of open) d.close();

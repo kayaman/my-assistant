@@ -5,19 +5,26 @@ import type { SyncStatus } from './sync';
 
 export const OFFLINE_HINT = 'Not available offline';
 
-export type SyncTone = 'offline' | 'busy' | 'ok';
+export type SyncTone = 'offline' | 'busy' | 'ok' | 'error';
 
-/** "Offline · 3 changes waiting" / "Syncing…" / "Synced". */
+/** "Offline · 3 changes waiting" / "Syncing…" / "2 couldn't sync" / "Synced". */
 export function syncLabel(s: SyncStatus): { text: string; tone: SyncTone } {
+  const failed = s.failed ?? 0;
+  const refused = `${failed} couldn’t sync`;
   if (!s.online) {
     const waiting =
-      s.pending === 0 ? '' : ` · ${s.pending} ${s.pending === 1 ? 'change' : 'changes'} waiting`;
+      s.pending > 0
+        ? ` · ${s.pending} ${s.pending === 1 ? 'change' : 'changes'} waiting`
+        : failed > 0
+          ? ` · ${refused}`
+          : '';
     return { text: `Offline${waiting}`, tone: 'offline' };
   }
+  if (s.pending > 0) return { text: 'Syncing…', tone: 'busy' };
+  // Refused writes are never resent: they wait for the user, not for a sync.
+  if (failed > 0) return { text: refused, tone: 'error' };
   // A routine poll (nothing to send, synced before) doesn't flash "Syncing…".
-  if (s.pending > 0 || (s.syncing && s.lastSyncedAt === undefined)) {
-    return { text: 'Syncing…', tone: 'busy' };
-  }
+  if (s.syncing && s.lastSyncedAt === undefined) return { text: 'Syncing…', tone: 'busy' };
   return { text: 'Synced', tone: 'ok' };
 }
 
@@ -27,6 +34,15 @@ export function onlineOnly<T extends object>(
   offline: boolean,
 ): T | (T & { disabled: true; hint: string }) {
   return offline ? { ...item, disabled: true, hint: OFFLINE_HINT } : item;
+}
+
+/** Actions on a note need the server offline, and for a note not created there yet (temp id). */
+export const needsServerFor = (offline: boolean, noteId: string | undefined): boolean =>
+  offline || !!noteId?.startsWith('tmp-');
+
+/** "Share…" (public link or Markdown): disabled where the note can't be read from the server. */
+export function shareAction(onSelect: () => void, localOnly: boolean) {
+  return onlineOnly({ label: 'Share…', onSelect }, localOnly);
 }
 
 /**

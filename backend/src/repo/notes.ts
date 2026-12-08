@@ -266,6 +266,15 @@ export function parseBatchIds(raw: unknown): string[] {
 }
 
 /**
+ * Bytes `value` takes in the Lambda response payload: the API body is a JSON string inside
+ * the JSON result object, so it is escaped a second time (every quote and backslash doubles
+ * again). Includes the body string's own quotes.
+ */
+const payloadBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(JSON.stringify(value)));
+/** The result object around the body: statusCode, headers and their keys (generous). */
+const LAMBDA_RESULT_OVERHEAD_BYTES = 1024;
+
+/**
  * M10 notes-batch: current notes of vault `v` in request order (meta + body at the pinned
  * s3VersionId, like GET note). Ids without a Note item here (unknown, trashed, another vault's)
  * go to `missing`. Bodies are read BATCH_READ_PARALLEL at a time; once the next note would push
@@ -291,12 +300,13 @@ export async function notesBatch(v: string, ids: string[]): Promise<NotesBatchRe
     deferred: [],
   };
   // Upper bound of the envelope: every id ends up in `missing` or `deferred`, never both.
-  let size = Buffer.byteLength(JSON.stringify({ notes: [], missing: ids, deferred: [] }));
+  let size = payloadBytes({ notes: [], missing: ids, deferred: [] }) + LAMBDA_RESULT_OVERHEAD_BYTES;
   for (let at = 0; at < found.length; at += BATCH_READ_PARALLEL) {
     const window = found.slice(at, at + BATCH_READ_PARALLEL);
     const notes = await Promise.all(window.map((id) => readNote(v, byId.get(id) as NoteItem)));
     for (const [k, n] of notes.entries()) {
-      const bytes = Buffer.byteLength(JSON.stringify(n)) + (res.notes.length ? 1 : 0);
+      // Inside the envelope's string: no quotes of its own (-2), a comma after the first.
+      const bytes = payloadBytes(n) - 2 + (res.notes.length ? 1 : 0);
       if (res.notes.length && size + bytes > BATCH_RESPONSE_BYTES) {
         res.deferred = found.slice(at + k);
         return res;

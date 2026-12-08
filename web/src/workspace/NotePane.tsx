@@ -8,6 +8,7 @@ import { resolveConflict } from '../conflict';
 import { clearDraft, type Draft, draftOnOpen, stashDraft, takeDraft } from '../drafts';
 import { Editor, type EditorHandle } from '../editor/Editor';
 import type { LinkContext } from '../editor/livePreview';
+import type { Failure } from '../offline/store';
 import { NotAvailableOffline, type SyncEngine } from '../offline/sync';
 import { OFFLINE_HINT, remoteUpdate } from '../offline/ui';
 import { dirname } from '../tree';
@@ -82,6 +83,20 @@ export function NotePane(props: Props) {
   const saverRef = useRef<Autosaver | null>(null);
   const editorRef = useRef<EditorHandle | null>(null);
   const lineDone = useRef(false);
+  /** M10: this note's offline writes the server refused for good (kept, never resent). */
+  const [failures, setFailures] = useState<{ seq: number; failed: Failure; body: string }[]>([]);
+  const [copied, setCopied] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: noteId/vaultId select the note
+  useEffect(() => {
+    let live = true;
+    void sync
+      .failedFor(vaultId, noteId)
+      .then((f) => live && setFailures(f))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [sync, vaultId, noteId, session]);
 
   useEffect(() => {
     if (q.data && !session) {
@@ -147,6 +162,10 @@ export function NotePane(props: Props) {
         if (e.vaultId !== vaultId) return;
         const saver = saverRef.current;
         const id = sync.resolve(vaultId, noteId);
+        if (e.kind === 'failed' && (e.noteId === id || e.noteId === noteId)) {
+          void sync.failedFor(vaultId, noteId).then(setFailures);
+          return;
+        }
         if (!saver) return;
         if (e.kind === 'saved' && e.noteId === id) saver.acked(e.version, e.body);
         else if (e.kind === 'conflict' && e.noteId === id) saver.recover(saver.text, e.current);
@@ -273,6 +292,27 @@ export function NotePane(props: Props) {
         : undefined,
   };
 
+  async function copyFailedText() {
+    const text = failures.at(-1)?.body;
+    if (text === undefined) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  /** Drop the refused writes; the note goes back to the server's copy. */
+  async function discardFailed() {
+    let note: Note | undefined;
+    for (const f of failures) note = await sync.discardFailed(vaultId, f.seq);
+    setFailures([]);
+    setCopied(false);
+    if (note) replaceWith(note);
+    else latest.current.onMissing();
+  }
+
   async function copyMineToNewNote() {
     const saver = saverRef.current;
     if (!saver || !conflict) return;
@@ -334,6 +374,19 @@ export function NotePane(props: Props) {
           </button>
         </div>
       )}
+      {failures.length > 0 && (
+        <div className="conflict-banner sync-failed" role="alert">
+          <span>{failureText(failures.at(-1)?.failed)}</span>
+          <span className="banner-actions">
+            <button type="button" className="btn btn-small" onClick={copyFailedText}>
+              {copied ? 'Copied' : 'Copy text'}
+            </button>
+            <button type="button" className="btn btn-small" onClick={discardFailed}>
+              Discard
+            </button>
+          </span>
+        </div>
+      )}
       <Editor
         key={session.key}
         initialDoc={session.recovered?.body ?? session.note.body}
@@ -369,6 +422,17 @@ export function NotePane(props: Props) {
       )}
     </article>
   );
+}
+
+/** Why the server refused this note's offline changes, and what the user can do. */
+export function failureText(f: Failure | undefined): string {
+  const why =
+    f?.status === 403
+      ? 'you can no longer edit this vault'
+      : f?.status === 413
+        ? 'the note got too large'
+        : `the server refused them (${f?.code ?? 'error'})`;
+  return `Changes made offline couldn’t sync: ${why}. Copy the text to keep it, or discard it.`;
 }
 
 function TitleField({

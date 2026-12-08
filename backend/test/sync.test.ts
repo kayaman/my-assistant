@@ -182,6 +182,37 @@ describe('M10: POST notes-batch', () => {
     expect(Buffer.byteLength(JSON.stringify(res.json))).toBeLessThanOrEqual(BATCH_RESPONSE_BYTES);
   });
 
+  it('budgets the Lambda payload, where the JSON body is escaped once more', async () => {
+    // Quotes and backslashes double when the body string is serialized into the Lambda
+    // response: 900k of them are ~1.8 MB of JSON but ~3.6 MB of payload each.
+    const nasty = '"\\'.repeat(450_000);
+    for (const id of ['a', 'b', 'c']) rawNote(id, nasty);
+    const res = await batch(['a', 'b', 'c']);
+    expect(res.status).toBe(200);
+    expect(res.json.notes.map((n: { id: string }) => n.id)).toEqual(['a']);
+    expect(res.json.deferred).toEqual(['b', 'c']);
+    const payload = JSON.stringify({
+      statusCode: res.status,
+      headers: res.headers,
+      body: JSON.stringify(res.json),
+    });
+    expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(BATCH_RESPONSE_BYTES);
+  });
+
+  it('fits several escape-heavy notes while the payload stays in budget', async () => {
+    const nasty = '"'.repeat(300_000);
+    for (const id of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']) rawNote(id, nasty);
+    const res = await batch(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+    const payload = JSON.stringify({
+      statusCode: res.status,
+      headers: res.headers,
+      body: JSON.stringify(res.json),
+    });
+    expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(BATCH_RESPONSE_BYTES);
+    expect(res.json.notes.length).toBeGreaterThan(1);
+    expect(res.json.notes.length + res.json.deferred.length).toBe(8);
+  });
+
   it('always returns the first existing note, even when it alone exceeds the budget', async () => {
     rawNote('huge', 'y'.repeat(BATCH_RESPONSE_BYTES + 10));
     rawNote('small', 'z');

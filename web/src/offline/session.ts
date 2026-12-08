@@ -1,15 +1,39 @@
 /** M10: the local copy's place in the session lifecycle (start offline, wipe on sign-out). */
 import type { Me } from '@notes/core';
 import { isNetworkError } from './net';
-import { loadCachedMe, saveCachedMe, wipeLocalData } from './store';
+import { loadCachedMe, saveCachedMe, wipeLocalData, wipeUser } from './store';
 
-/** Deletes the local copy and outbox; best effort, so it never blocks ending a session. */
-export async function wipeOffline(wipe: () => Promise<void> = wipeLocalData): Promise<void> {
+/** How long ending a session waits for the wipe (a blocked IndexedDB can hang it). */
+export const WIPE_TIMEOUT_MS = 3000;
+
+/**
+ * Deletes the local copy and outbox (by default every user's: account deletion); best
+ * effort and bounded by `timeoutMs`, so it never blocks ending a session.
+ */
+export async function wipeOffline(
+  wipe: () => Promise<void> = wipeLocalData,
+  timeoutMs = WIPE_TIMEOUT_MS,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), timeoutMs);
+  });
   try {
-    await wipe();
+    const done = wipe().then(() => 'done' as const);
+    if ((await Promise.race([done, timeout])) === 'timeout') {
+      console.error('wiping the offline copy timed out');
+      done.catch((e: unknown) => console.error('wiping the offline copy failed', e));
+    }
   } catch (e) {
     console.error('wiping the offline copy failed', e);
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+/** Sign-out: deletes only this user's local copy and the account's cached /api/me. */
+export function wipeUserOffline(who: { userId?: string; account?: string }): Promise<void> {
+  return wipeOffline(() => wipeUser(who.userId, who.account));
 }
 
 /**

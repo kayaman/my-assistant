@@ -44,6 +44,28 @@ describe('offline store: trees and notes', () => {
     s.close();
   });
 
+  it('never replaces a note with an older version (checked in the transaction)', async () => {
+    const s = openLocalStore('u1');
+    await s.putNotes('v', [note('a', 3, 'three')]);
+    const written = await s.putNotes('v', [note('a', 2, 'two'), note('b', 1)]);
+    expect(written.map((n) => n.id)).toEqual(['b']);
+    expect(await s.getNote('v', 'a')).toMatchObject({ version: 3, body: 'three' });
+    await s.putNotes('v', [note('a', 4, 'four')]);
+    expect(await s.getNote('v', 'a')).toMatchObject({ version: 4, body: 'four' });
+    s.close();
+  });
+
+  it('remembers recent local writes per vault, forgetting old ones and deleted notes', async () => {
+    const s = openLocalStore('u1');
+    await s.markWritten('v', ['a', 'b'], 1000);
+    await s.markWritten('w', ['c'], 1000);
+    await s.markWritten('v', ['d'], 10);
+    expect([...(await s.recentWrites('v', 500))].sort()).toEqual(['a', 'b']);
+    await s.deleteNotes('v', ['a']);
+    expect([...(await s.recentWrites('v', 0))]).toEqual(['b']); // 'd' was cleared above
+    s.close();
+  });
+
   it('never shows one user’s data to another', async () => {
     const a = openLocalStore('alice');
     await a.putTree('v', tree);
