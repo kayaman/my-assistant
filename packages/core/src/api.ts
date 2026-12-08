@@ -189,6 +189,9 @@ export type ChangeRoleReq = { role: Exclude<Role, 'owner'> };
  *          account. A repeated DELETE while pending re-triggers the worker; after completion
  *          it is a no-op 200 { deletedVaults: [] }.
  *          Signing in again later with the same Google account starts a fresh, empty account.
+ *
+ * NOTE: Sign in with Apple must not be enabled for an App Store build until Apple token
+ * revocation (/auth/revoke) is implemented; Cognito does not expose Apple tokens.
  */
 export type DeleteAccountReq = { confirm: string };
 export type DeleteAccountRes = { deletedVaults: string[] };
