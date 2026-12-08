@@ -66,5 +66,16 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dev.magj.notes</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>notes</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

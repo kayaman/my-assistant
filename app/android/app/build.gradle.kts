@@ -27,6 +27,8 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // flutter_appauth catches the notes://callback redirect.
+        manifestPlaceholders["appAuthRedirectScheme"] = "notes"
     }
 
     buildTypes {
