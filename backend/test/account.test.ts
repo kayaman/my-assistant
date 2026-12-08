@@ -440,6 +440,28 @@ describe('account deletion worker', () => {
     expect(table.get('USER#u1', 'DELETED')?.expiresAt).toBeUndefined();
   });
 
+  it('each pass removes the user’s Claude (MCP) connections, and only theirs', async () => {
+    const conn = (sub: string, id: string, status: string) => ({
+      PK: `USER#${sub}`,
+      SK: `MCPCONN#${id}`,
+      type: 'McpConn',
+      id,
+      userId: sub,
+      status,
+      createdAt: '2026-12-01T00:00:00.000Z',
+    });
+    table.put(conn('u1', 'a', 'approved'));
+    table.put(conn('u1', 'b', 'pending'));
+    table.put(conn('u2', 'c', 'approved'));
+    await worker();
+    expect(keysOf('USER#u1')).toEqual(['DELETED']);
+    expect(table.get('USER#u2', 'MCPCONN#c')).toBeDefined();
+    // One stored between the passes (a tool call racing the deletion) goes on pass 2.
+    table.put(conn('u1', 'late', 'pending'));
+    await worker(2);
+    expect(keysOf('USER#u1')).toEqual(['DELETED']);
+  });
+
   it('the second pass picks up a vault and a membership missing from GSI1 on the first', async () => {
     await worker();
     // Created just before the deletion; their GSI1 entries only now became visible.
