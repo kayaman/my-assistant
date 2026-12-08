@@ -9,7 +9,7 @@ import type { LinkContext } from '../editor/livePreview';
 import { FilesSection } from '../files/FilesSection';
 import { useAttachments } from '../files/useAttachments';
 import { newNotePathFor, resolveWikilink } from '../links';
-import { onlineOnly, treeQueryFn } from '../offline/ui';
+import { needsServerFor, onlineOnly, shareAction, treeQueryFn } from '../offline/ui';
 import { useSyncEngine, useSyncStatus } from '../offline/useSync';
 import { outline } from '../outline';
 import { liveNotes, loadRecent, pushRecent, togglePin } from '../recent';
@@ -529,7 +529,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const publishedToken = currentMeta?.publicToken;
 
   // M10: a note created offline exists only here until the outbox sends it.
-  const localOnly = offline || !!noteId?.startsWith('tmp-');
+  const localOnly = needsServerFor(offline, noteId);
   const noteActions = noteId
     ? [
         ...(canEdit
@@ -561,7 +561,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           },
           localOnly,
         ),
-        { label: 'Share…', onSelect: () => void shareCurrent().catch(alertError) },
+        shareAction(() => void shareCurrent().catch(alertError), localOnly),
         onlineOnly(
           { label: 'Version history', onSelect: () => setDialog({ kind: 'history' }) },
           localOnly,

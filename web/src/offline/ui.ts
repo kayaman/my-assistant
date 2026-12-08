@@ -36,6 +36,15 @@ export function onlineOnly<T extends object>(
   return offline ? { ...item, disabled: true, hint: OFFLINE_HINT } : item;
 }
 
+/** Actions on a note need the server offline, and for a note not created there yet (temp id). */
+export const needsServerFor = (offline: boolean, noteId: string | undefined): boolean =>
+  offline || !!noteId?.startsWith('tmp-');
+
+/** "Share…" (public link or Markdown): disabled where the note can't be read from the server. */
+export function shareAction(onSelect: () => void, localOnly: boolean) {
+  return onlineOnly({ label: 'Share…', onSelect }, localOnly);
+}
+
 /**
  * A newer version of the open note arrived from elsewhere. Without local changes the editor
  * takes it in place ('replace', or just its version when the text is the same: 'adopt');
