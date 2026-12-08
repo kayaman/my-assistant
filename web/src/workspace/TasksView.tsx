@@ -142,6 +142,17 @@ export function TasksView({
       if (r.kind === 'stale') {
         setStale(true);
         await qc.invalidateQueries({ queryKey: ['tasks', vaultId] });
+      } else if (r.kind === 'unchanged') {
+        // Someone else already did it: show the note's state and catch the list up.
+        qc.setQueryData<TasksRes>(key, (res) =>
+          res
+            ? {
+                tasks: res.tasks.map((x) => (taskKey(x) === k ? { ...x, done: r.done } : x)),
+              }
+            : res,
+        );
+        void qc.invalidateQueries({ queryKey: ['note', vaultId, t.noteId] });
+        await qc.invalidateQueries({ queryKey: ['tasks', vaultId] });
       } else {
         onMeta(r.meta);
         void qc.invalidateQueries({ queryKey: ['note', vaultId, t.noteId] });

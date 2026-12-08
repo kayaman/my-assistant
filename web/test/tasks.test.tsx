@@ -50,6 +50,28 @@ describe('toggling a task from the tasks view', () => {
     expect(f.saves).toEqual([{ body: 'x\n- [x] buy milk\n', version: 3 }]);
   });
 
+  it('does not untick a task someone else already ticked', async () => {
+    // The list still shows it open, but the note already has it done.
+    const f = fakeApi('x\n- [x] buy milk\n', () => saved(4));
+    const r = await toggleVaultTask(f.client, 'v', t('a', 2, 'buy milk', false));
+    expect(r).toEqual({ kind: 'unchanged', done: true });
+    expect(f.saves).toEqual([]);
+  });
+
+  it('does not re-open a task someone else already unticked', async () => {
+    const f = fakeApi('x\n- [ ] buy milk\n', () => saved(4));
+    const r = await toggleVaultTask(f.client, 'v', t('a', 2, 'buy milk', true));
+    expect(r).toEqual({ kind: 'unchanged', done: false });
+    expect(f.saves).toEqual([]);
+  });
+
+  it('unticks a done task', async () => {
+    const f = fakeApi('x\n- [x] buy milk\n', () => saved(4));
+    const r = await toggleVaultTask(f.client, 'v', t('a', 2, 'buy milk', true));
+    expect(r).toMatchObject({ kind: 'saved', done: false });
+    expect(f.saves).toEqual([{ body: 'x\n- [ ] buy milk\n', version: 3 }]);
+  });
+
   it('is stale when the line no longer holds that task', async () => {
     const f = fakeApi('x\n- [ ] something else\n', () => saved(4));
     expect(await toggleVaultTask(f.client, 'v', t('a', 2, 'buy milk'))).toEqual({
