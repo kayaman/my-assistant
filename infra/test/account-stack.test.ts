@@ -3,7 +3,7 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { NotesStack } from '../lib/notes-stack';
 
-function synth() {
+function synth(apple?: boolean) {
   const app = new App({ context: { 'aws:cdk:bundling-stacks': [] } });
   const stack = new NotesStack(app, 'Notes-test', {
     env: { account: '111111111111', region: 'us-east-1' },
@@ -11,6 +11,7 @@ function synth() {
     domain: 'dev.notes.magj.dev',
     authDomain: 'auth.dev.notes.magj.dev',
     zoneName: 'magj.dev',
+    ...(apple === undefined ? {} : { apple }),
   });
   return Template.fromStack(stack);
 }
@@ -136,4 +137,86 @@ describe('account deletion infra', () => {
       Principal: { 'Fn::GetAtt': [role, 'Arn'] },
     });
   });
+});
+
+describe('Sign in with Apple', () => {
+  const appleProviders = (tpl: Template) =>
+    Object.values(tpl.findResources('AWS::Cognito::UserPoolIdentityProvider')).filter(
+      (r) => r.Properties.ProviderType === 'SignInWithApple',
+    );
+
+  it('off by default: no Apple provider, no Apple secret, Google only', () => {
+    for (const tpl of [t, synth(false)]) {
+      expect(appleProviders(tpl)).toEqual([]);
+      expect(JSON.stringify(tpl.toJSON())).not.toContain('apple-oauth');
+      tpl.hasResourceProperties('AWS::Cognito::UserPoolClient', {
+        SupportedIdentityProviders: ['Google'],
+      });
+    }
+    // Same template either way: the flag adds nothing when false.
+    expect(synth(false).toJSON()).toEqual(t.toJSON());
+  });
+
+  describe('on', () => {
+    let a: Template;
+    beforeAll(() => {
+      a = synth(true);
+    });
+
+    it('reads the Apple credentials from Secrets Manager notes/{stage}/apple-oauth', () => {
+      const [p] = appleProviders(a);
+      expect(p).toBeDefined();
+      const ref = (field: string) =>
+        `{{resolve:secretsmanager:notes/dev/apple-oauth:SecretString:${field}::}}`;
+      const d = p!.Properties.ProviderDetails;
+      expect(JSON.stringify(d.client_id)).toContain(ref('servicesId'));
+      expect(JSON.stringify(d.team_id)).toContain(ref('teamId'));
+      expect(JSON.stringify(d.key_id)).toContain(ref('keyId'));
+      expect(JSON.stringify(d.private_key)).toContain(ref('privateKey'));
+      expect(d.authorize_scopes).toBe('email name');
+      expect(p!.Properties.ProviderName).toBe('SignInWithApple');
+      expect(p!.Properties.AttributeMapping).toEqual({
+        email: 'email',
+        email_verified: 'email_verified',
+        name: 'name',
+      });
+    });
+
+    it('the web client offers Google and Apple, after the provider exists, same callbacks', () => {
+      const [appleId] = Object.entries(
+        a.findResources('AWS::Cognito::UserPoolIdentityProvider'),
+      ).find(([, r]) => r.Properties.ProviderType === 'SignInWithApple')!;
+      const [, client] = byLogicalId(a, 'AWS::Cognito::UserPoolClient', 'UsersWeb');
+      expect(client.Properties.SupportedIdentityProviders).toEqual(['Google', 'SignInWithApple']);
+      expect(client.DependsOn).toContain(appleId);
+      const [, offClient] = byLogicalId(t, 'AWS::Cognito::UserPoolClient', 'UsersWeb');
+      expect(client.Properties.CallbackURLs).toEqual(offClient.Properties.CallbackURLs);
+      expect(client.Properties.LogoutURLs).toEqual(offClient.Properties.LogoutURLs);
+    });
+
+    it('changes nothing else', () => {
+      const strip = (tpl: Template) => {
+        const json = tpl.toJSON() as { Resources: Record<string, Res & { Type: string }> };
+        const out: Record<string, unknown> = {};
+        for (const [id, r] of Object.entries(json.Resources)) {
+          if (r.Properties?.ProviderType === 'SignInWithApple') continue;
+          if (r.Type === 'AWS::Cognito::UserPoolClient') continue;
+          out[id] = r;
+        }
+        return out;
+      };
+      expect(strip(a)).toEqual(strip(t));
+    });
+  });
+});
+
+it('the bin reads -c apple=true (default false for every stage)', async () => {
+  const { appleEnabled } = await import('../bin/stage');
+  expect(appleEnabled('dev', undefined)).toBe(false);
+  expect(appleEnabled('prod', undefined)).toBe(false);
+  expect(appleEnabled('dev', 'true')).toBe(true);
+  expect(appleEnabled('prod', true)).toBe(true);
+  expect(appleEnabled('prod', 'false')).toBe(false);
+  expect(() => appleEnabled('dev', 'yes')).toThrow(/apple/);
+  expect(Match).toBeDefined();
 });

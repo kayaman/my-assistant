@@ -33,6 +33,8 @@ export interface NotesStackProps extends StackProps {
   domain: string;
   authDomain: string;
   zoneName: 'magj.dev';
+  /** Offer Sign in with Apple (secret notes/{stage}/apple-oauth must exist). Default false. */
+  apple?: boolean;
 }
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
@@ -112,9 +114,32 @@ export class NotesStack extends Stack {
       },
     });
 
+    // Sign in with Apple (opt-in, see bin/stage.ts). Values stay Secrets Manager references.
+    let apple: cognito.UserPoolIdentityProviderApple | undefined;
+    if (props.apple) {
+      const appleSecret = `notes/${stage}/apple-oauth`;
+      const field = (jsonField: string) => SecretValue.secretsManager(appleSecret, { jsonField });
+      apple = new cognito.UserPoolIdentityProviderApple(this, 'Apple', {
+        userPool: pool,
+        clientId: field('servicesId').unsafeUnwrap(),
+        teamId: field('teamId').unsafeUnwrap(),
+        keyId: field('keyId').unsafeUnwrap(),
+        privateKeyValue: field('privateKey'),
+        scopes: ['email', 'name'],
+        attributeMapping: {
+          email: cognito.ProviderAttribute.APPLE_EMAIL,
+          emailVerified: cognito.ProviderAttribute.APPLE_EMAIL_VERIFIED,
+          fullname: cognito.ProviderAttribute.APPLE_NAME,
+        },
+      });
+    }
+
     const client = pool.addClient('Web', {
       generateSecret: false,
-      supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.GOOGLE],
+      supportedIdentityProviders: [
+        cognito.UserPoolClientIdentityProvider.GOOGLE,
+        ...(apple ? [cognito.UserPoolClientIdentityProvider.APPLE] : []),
+      ],
       oAuth: {
         flows: { authorizationCodeGrant: true },
         scopes: [cognito.OAuthScope.OPENID, cognito.OAuthScope.EMAIL, cognito.OAuthScope.PROFILE],
@@ -132,6 +157,7 @@ export class NotesStack extends Stack {
       preventUserExistenceErrors: true,
     });
     client.node.addDependency(google);
+    if (apple) client.node.addDependency(apple);
 
     // ---- api ----
     const meFn = new NodejsFunction(this, 'MeFn', {
