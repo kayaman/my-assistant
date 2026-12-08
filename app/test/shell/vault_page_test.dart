@@ -111,4 +111,28 @@ void main() {
     expect(find.text('Vaults'), findsOneWidget);
     await unmount(tester);
   });
+
+  testWidgets('Settings from the account menu shows the vault section to its owner', (tester) async {
+    when(() => api.me()).thenAnswer((_) async => const Me(userId: 'u', email: 'a@x.y', name: 'Ana', vaults: [vault]));
+    await pump(tester, const HomeScreen());
+    await tester.tap(find.byTooltip('Account'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Vault settings'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('Settings from the vault picker has no vault section', (tester) async {
+    when(() => api.me())
+        .thenAnswer((_) async => const Me(userId: 'u', email: 'a@x.y', name: 'Ana', vaults: [vault, other]));
+    await pump(tester, const HomeScreen());
+    await tester.tap(find.byTooltip('Account'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Vault settings'), findsNothing);
+  });
 }

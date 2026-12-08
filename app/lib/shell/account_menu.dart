@@ -1,18 +1,24 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../api/models.dart';
 import '../auth/auth.dart';
 import '../providers.dart';
+import '../settings/settings_screen.dart';
 import 'delete_account_screen.dart';
 
-enum _Action { allVaults, signOut, deleteAccount }
+enum _Action { allVaults, settings, signOut, deleteAccount }
 
-/// App bar menu: who is signed in, back to the vault list, sign out, delete the account.
+/// App bar menu: who is signed in, back to the vault list, settings, sign out, delete the
+/// account.
 class AccountMenu extends ConsumerWidget {
-  const AccountMenu({super.key, this.onAllVaults});
+  const AccountMenu({super.key, this.onAllVaults, this.vault});
 
   /// Null hides the "All vaults" entry (already on the picker).
   final VoidCallback? onAllVaults;
+
+  /// The open vault: Settings then includes its owner-only section.
+  final VaultSummary? vault;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -23,6 +29,7 @@ class AccountMenu extends ConsumerWidget {
       icon: const Icon(Icons.account_circle_outlined),
       onSelected: (a) => switch (a) {
         _Action.allVaults => onAllVaults?.call(),
+        _Action.settings => openSettings(context, vault: vault),
         _Action.signOut => auth.signOut(),
         _Action.deleteAccount => openDeleteAccount(context),
       },
@@ -41,6 +48,10 @@ class AccountMenu extends ConsumerWidget {
             value: _Action.allVaults,
             child: ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.folder_copy_outlined), title: Text('All vaults')),
           ),
+        const PopupMenuItem(
+          value: _Action.settings,
+          child: ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.settings_outlined), title: Text('Settings')),
+        ),
         const PopupMenuItem(
           value: _Action.signOut,
           child: ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.logout), title: Text('Sign out')),

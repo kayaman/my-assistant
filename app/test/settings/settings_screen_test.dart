@@ -1,0 +1,102 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:notes_app/api/models.dart';
+import 'package:notes_app/core/notetext.dart';
+import 'package:notes_app/providers.dart';
+import 'package:notes_app/settings/app_settings.dart';
+import 'package:notes_app/settings/settings_screen.dart';
+
+import '../features/helpers.dart';
+
+class _FakeSettings extends Fake implements VaultSettings {}
+
+void main() {
+  late MockApi api;
+  late MemorySettingsStore store;
+
+  setUpAll(() {
+    registerFallbacks();
+    registerFallbackValue(_FakeSettings());
+  });
+  setUp(() {
+    api = MockApi();
+    store = MemorySettingsStore();
+  });
+
+  Future<ProviderContainer> pump(WidgetTester tester, VaultSummary? vault) async {
+    tester.view.physicalSize = const Size(900, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpScreen(tester, api, SettingsScreen(vault: vault), overrides: [
+      settingsStoreProvider.overrideWithValue(store),
+    ]);
+    await tester.pumpAndSettle();
+    return ProviderScope.containerOf(tester.element(find.byType(SettingsScreen)));
+  }
+
+  testWidgets('theme, accent and text size update the app settings and persist', (tester) async {
+    final c = await pump(tester, null);
+    await tester.tap(find.text('Dark'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('accent-Purple')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('L'));
+    await tester.pumpAndSettle();
+    final s = c.read(settingsProvider);
+    expect(s.themeMode, ThemeMode.dark);
+    expect(s.accent, 'Purple');
+    expect(s.textSize, TextSize.large);
+    expect(store.value.accent, 'Purple');
+    expect(find.text('Vault settings'), findsNothing);
+  });
+
+  testWidgets('only the owner sees the vault section', (tester) async {
+    await pump(tester, editorVault);
+    expect(find.text('Vault settings'), findsNothing);
+    await pump(tester, viewerVault);
+    expect(find.text('Vault settings'), findsNothing);
+  });
+
+  testWidgets('owner edits daily settings with a live preview and saves via PATCH', (tester) async {
+    VaultSettings? sent;
+    when(() => api.updateVaultSettings('v1', any())).thenAnswer((inv) async {
+      sent = inv.positionalArguments[1] as VaultSettings;
+      return ownerVault.copyWith(settings: sent);
+    });
+    final c = await pump(tester, ownerVault);
+    expect(find.text('Vault settings'), findsOneWidget);
+    final today = dailyNotePath(VaultSettings.defaults, DateTime.now());
+    expect(find.textContaining(today), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('daily-folder')), 'Days');
+    await tester.enterText(find.byKey(const Key('daily-format')), 'YYYY/MM-DD');
+    await tester.pump();
+    final preview = dailyNotePath(
+      const VaultSettings(dailyFolder: 'Days', dailyFormat: 'YYYY/MM-DD', templatesFolder: 'Templates'),
+      DateTime.now(),
+    );
+    expect(find.textContaining(preview), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('daily-template')), 'Templates/Daily');
+    await tester.enterText(find.byKey(const Key('templates-folder')), 'Tpl');
+    await tester.tap(find.text('Save vault settings'));
+    await tester.pumpAndSettle();
+
+    expect(sent!.dailyFolder, 'Days');
+    expect(sent!.dailyFormat, 'YYYY/MM-DD');
+    expect(sent!.dailyTemplate, 'Templates/Daily.md');
+    expect(sent!.templatesFolder, 'Tpl');
+    expect(c.read(vaultSettingsOverrideProvider('v1'))!.dailyFolder, 'Days');
+    expect(find.text('Vault settings saved.'), findsOneWidget);
+  });
+
+  testWidgets('invalid format is refused before any request', (tester) async {
+    await pump(tester, ownerVault);
+    await tester.enterText(find.byKey(const Key('daily-format')), '');
+    await tester.tap(find.text('Save vault settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a date format.'), findsOneWidget);
+    verifyNever(() => api.updateVaultSettings(any(), any()));
+  });
+}

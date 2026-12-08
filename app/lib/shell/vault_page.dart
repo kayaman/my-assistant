@@ -14,7 +14,7 @@ class VaultPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => WorkspaceScreen(vault: vault, trailingActions: [
         Builder(
-          builder: (context) => AccountMenu(onAllVaults: () async {
+          builder: (context) => AccountMenu(vault: vault, onAllVaults: () async {
             if (await WorkspaceScreen.confirmLeave(context) && context.mounted) onAllVaults();
           }),
         ),

@@ -16,12 +16,16 @@ import 'auth/desktop_auth.dart';
 import 'auth/mobile_auth.dart';
 import 'auth/token_store.dart';
 import 'providers.dart';
+import 'settings/app_settings.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   const config = AppConfig.fromEnvironment;
   final client = http.Client();
   final store = FileTokenStore(getApplicationSupportDirectory);
+  final settingsStore = FileSettingsStore(getApplicationSupportDirectory);
+  // Read before the first frame so the theme never flashes from the defaults.
+  final settings = await settingsStore.read();
   final AuthService auth = Platform.isAndroid || Platform.isIOS
       ? MobileAuthService(config: config, client: client, store: store)
       : DesktopAuthService(
@@ -37,6 +41,8 @@ void main() {
       configProvider.overrideWithValue(config),
       authProvider.overrideWithValue(auth),
       apiProvider.overrideWithValue(api),
+      settingsStoreProvider.overrideWithValue(settingsStore),
+      initialSettingsProvider.overrideWithValue(settings),
     ],
     retry: _retry,
     child: const NotesApp(),
