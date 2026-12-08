@@ -16,6 +16,7 @@ import '../core/links.dart';
 import '../core/notetext.dart';
 import '../core/paths.dart';
 import '../providers.dart';
+import '../theme/app_theme.dart';
 import 'autosave.dart';
 import 'conflict_dialog.dart';
 import 'conflict_policy.dart';
@@ -414,7 +415,7 @@ class NotePaneState extends ConsumerState<NotePane> {
                   onToggleTask: readOnly || _saver == null ? null : _onPreviewToggle,
                 )
               : Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
                   child: TextField(
                     key: const Key('note-editor'),
                     controller: _text,
@@ -422,8 +423,16 @@ class NotePaneState extends ConsumerState<NotePane> {
                     expands: true,
                     textAlignVertical: TextAlignVertical.top,
                     keyboardType: TextInputType.multiline,
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 14, height: 1.4),
-                    decoration: const InputDecoration(border: InputBorder.none, hintText: 'Start writing…'),
+                    style: noteBodyStyle(context),
+                    cursorWidth: 2,
+                    decoration: const InputDecoration(
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      filled: false,
+                      contentPadding: EdgeInsets.only(top: 16, bottom: 120),
+                      hintText: 'Start writing…',
+                    ),
                     onChanged: (t) => _saver?.edit(t),
                   ),
                 ),

@@ -14,6 +14,7 @@ import '../core/links.dart';
 import '../core/notetext.dart';
 import '../core/safe_href.dart';
 import '../providers.dart';
+import '../theme/app_theme.dart';
 
 const _wikilinkTag = 'obsidian-wikilink';
 const _embedTag = 'obsidian-embed';
@@ -105,8 +106,25 @@ class NotePreview extends StatelessWidget {
     final tasks = onToggleTask == null ? const <TaskLine>[] : extractTasks(body);
     final dark = Theme.of(context).brightness == Brightness.dark;
     final base = dark ? MarkdownConfig.darkConfig : MarkdownConfig.defaultConfig;
+    final scheme = Theme.of(context).colorScheme;
+    final bodyStyle = noteBodyStyle(context);
     final config = base.copy(configs: [
       if (dark) PreConfig.darkConfig,
+      PConfig(textStyle: bodyStyle),
+      H1Config(style: noteHeadingStyle(context, 28)),
+      H2Config(style: noteHeadingStyle(context, 23)),
+      H3Config(style: noteHeadingStyle(context, 19)),
+      H4Config(style: noteHeadingStyle(context, 17)),
+      HrConfig(height: 1, color: scheme.outlineVariant),
+      BlockquoteConfig(sideColor: scheme.primary.withValues(alpha: 0.6), textColor: scheme.onSurfaceVariant),
+      CodeConfig(
+        style: TextStyle(
+          fontFamily: 'monospace',
+          fontSize: 14.5,
+          color: scheme.onSurface,
+          backgroundColor: scheme.surfaceContainerHigh,
+        ),
+      ),
       LinkConfig(
         style: TextStyle(color: Theme.of(context).colorScheme.primary, decoration: TextDecoration.underline),
         onTap: openExternal,

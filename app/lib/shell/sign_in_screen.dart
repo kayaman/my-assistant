@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../auth/auth.dart';
 import '../auth/oauth.dart';
 import '../providers.dart';
+import '../theme/brand_mark.dart';
 
 class SignInScreen extends ConsumerStatefulWidget {
   const SignInScreen({super.key, this.accountDeleted = false});
@@ -89,14 +90,20 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.sticky_note_2_outlined, size: 56, color: theme.colorScheme.primary),
-                const SizedBox(height: 16),
-                Text('Notes', style: theme.textTheme.headlineMedium),
+                const BrandMark(),
+                const SizedBox(height: 24),
+                Text('Notes', style: theme.textTheme.headlineLarge),
+                const SizedBox(height: 8),
+                Text(
+                  'Your linked notes, on every device.',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                ),
                 if (widget.accountDeleted) ...[
                   const SizedBox(height: 16),
                   Text('Your account was deleted.', textAlign: TextAlign.center, style: theme.textTheme.bodyLarge),
                 ],
-                const SizedBox(height: 32),
+                const SizedBox(height: 40),
                 for (final (i, b) in buttons.indexed) ...[
                   if (i > 0) const SizedBox(height: 12),
                   b,
