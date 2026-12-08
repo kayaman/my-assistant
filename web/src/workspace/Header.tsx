@@ -19,6 +19,7 @@ type Props = {
   onFolder: (path: string) => void;
   onSignOut: () => void;
   onDeleteAccount: () => void;
+  onSettings: () => void;
 };
 
 function useOnline() {
@@ -125,6 +126,7 @@ export function Header(props: Props) {
           align="end"
           items={[
             { heading: props.user.email },
+            { label: 'Settings…', onSelect: props.onSettings },
             { label: 'Sign out', onSelect: props.onSignOut },
             { separator: true },
             { label: 'Delete account…', onSelect: props.onDeleteAccount, danger: true },

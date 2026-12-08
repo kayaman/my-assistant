@@ -12,6 +12,7 @@ import { outline } from '../outline';
 import type { PaletteMode } from '../search/fullText';
 import { nextVaultAfterLeaving } from '../sharing/model';
 import { ShareDialog } from '../sharing/ShareDialog';
+import { loadTheme, setTheme, type ThemePrefs } from '../theme';
 import { ConfirmDialog, PromptDialog } from '../ui/Modal';
 import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { Header } from './Header';
@@ -19,6 +20,7 @@ import { HistoryDrawer } from './HistoryDrawer';
 import { type NoteController, NotePane } from './NotePane';
 import { QuickSwitcher } from './QuickSwitcher';
 import { RightPanel } from './RightPanel';
+import { SettingsDialog } from './SettingsDialog';
 import { Sidebar } from './Sidebar';
 import { useRoute } from './useRoute';
 
@@ -33,7 +35,8 @@ type Dialog =
   | { kind: 'history' }
   | { kind: 'switcher'; mode?: PaletteMode }
   | { kind: 'share' }
-  | { kind: 'deleteAccount' };
+  | { kind: 'deleteAccount' }
+  | { kind: 'settings' };
 
 const NARROW = '(max-width: 860px)';
 const isNarrow = () => matchMedia(NARROW).matches;
@@ -99,6 +102,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const tagFilter = tagState.vaultId === vaultId ? tagState.tag : undefined;
   const setTagFilter = (tag: string | undefined) => setTagState({ vaultId, tag });
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [theme, setThemeState] = useState<ThemePrefs>(() => loadTheme(localStorage));
   const [status, setStatus] = useState<AutosaveStatus | 'loading'>();
   const [text, setText] = useState('');
   const [focusTitleFor, setFocusTitleFor] = useState<string>();
@@ -279,6 +283,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         onRetrySave={() => void ctl.current?.flush()}
         onFolder={() => setPanes({ ...panes, left: true })}
         onSignOut={onSignOut}
+        onSettings={() => setDialog({ kind: 'settings' })}
         onDeleteAccount={() => {
           void meQ.refetch(); // list the vaults the user owns right now, not 15 s ago
           setDialog({ kind: 'deleteAccount' });
@@ -557,6 +562,30 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         />
       )}
       {dialog?.kind === 'deleteAccount' && <DeleteAccountDialog me={me} onClose={close} />}
+      {dialog?.kind === 'settings' && (
+        <SettingsDialog
+          prefs={theme}
+          onTheme={(next) => {
+            setThemeState(next);
+            setTheme(next);
+          }}
+          vault={vault?.role === 'owner' ? vault : undefined}
+          notes={notes}
+          onSaveVault={async (settings) => {
+            if (!vault) return 'No vault is open.';
+            try {
+              const v = await api.renameVault(vault.id, { settings });
+              qc.setQueryData<Me>(['me'], (m) =>
+                m ? { ...m, vaults: m.vaults.map((x) => (x.id === v.id ? v : x)) } : m,
+              );
+              return undefined;
+            } catch (e) {
+              return `Couldn’t save. ${errText(e)}`;
+            }
+          }}
+          onClose={close}
+        />
+      )}
 
       {dialog?.kind === 'share' && vault && (
         <ShareDialog

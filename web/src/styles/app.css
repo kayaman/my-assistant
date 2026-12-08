@@ -3,7 +3,13 @@
  * petrol-blue ink accent; the writing itself is set in Newsreader, everything around it
  * in the system UI face so the note is the only thing with a voice.
  */
-:root {
+/*
+ * M9 themes: light is the default; dark applies with data-theme="dark", or with no data-theme
+ * (the "system" choice) when the OS prefers dark. The accent comes from src/theme.ts as
+ * --accent-l / --accent-d; every tint of it is derived with color-mix().
+ */
+:root,
+:root[data-theme="light"] {
   --paper: #f5f6f2;
   --panel: #eaede8;
   --panel-2: #dfe4de;
@@ -11,21 +17,24 @@
   --ink-2: #44555b;
   --muted: #6d7d82;
   --rule: #d2d9d3;
-  --accent: #1f5d77;
+  --accent: var(--accent-l, #1f5d77);
   --accent-ink: #f5f6f2;
-  --accent-soft: rgb(31 93 119 / 0.1);
-  --accent-softer: rgb(31 93 119 / 0.06);
+  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+  --accent-softer: color-mix(in srgb, var(--accent) 6%, transparent);
   --ok: #3f7a58;
   --busy: #a87b1f;
   --danger: #a3392b;
   --danger-soft: rgb(163 57 43 / 0.08);
-  --selection: rgb(31 93 119 / 0.18);
+  --selection: color-mix(in srgb, var(--accent) 18%, transparent);
   --shadow: 0 1px 2px rgb(20 35 40 / 0.06), 0 12px 32px -8px rgb(20 35 40 / 0.22);
   --code-bg: #e6eae4;
   --code-keyword: #7a3e74;
   --code-string: #3f6e3a;
   --code-number: #9a5b16;
+  color-scheme: light;
+}
 
+:root {
   --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --font-text: "Newsreader Variable", "Iowan Old Style", Charter, Georgia, serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -35,7 +44,6 @@
   --top-h: 3rem;
   --measure: 40rem;
 
-  color-scheme: light;
   font-family: var(--font-ui);
   font-size: 100%;
   color: var(--ink);
@@ -43,8 +51,34 @@
   -webkit-font-smoothing: antialiased;
 }
 
+/* Kept in step with the media-query copy below. */
+:root[data-theme="dark"] {
+  --paper: #1a2023;
+  --panel: #151a1c;
+  --panel-2: #222a2d;
+  --ink: #dbe2df;
+  --ink-2: #b0bcbb;
+  --muted: #82918f;
+  --rule: #2b3437;
+  --accent: var(--accent-d, #86bfd1);
+  --accent-ink: #102026;
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-softer: color-mix(in srgb, var(--accent) 7%, transparent);
+  --ok: #7fbf96;
+  --busy: #d8b25e;
+  --danger: #e58a7c;
+  --danger-soft: rgb(229 138 124 / 0.1);
+  --selection: color-mix(in srgb, var(--accent) 24%, transparent);
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 16px 40px -8px rgb(0 0 0 / 0.55);
+  --code-bg: #232b2e;
+  --code-keyword: #d6a2cf;
+  --code-string: #a8cf96;
+  --code-number: #e2b072;
+  color-scheme: dark;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme]) {
     --paper: #1a2023;
     --panel: #151a1c;
     --panel-2: #222a2d;
@@ -52,15 +86,15 @@
     --ink-2: #b0bcbb;
     --muted: #82918f;
     --rule: #2b3437;
-    --accent: #86bfd1;
+    --accent: var(--accent-d, #86bfd1);
     --accent-ink: #102026;
-    --accent-soft: rgb(134 191 209 / 0.14);
-    --accent-softer: rgb(134 191 209 / 0.07);
+    --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+    --accent-softer: color-mix(in srgb, var(--accent) 7%, transparent);
     --ok: #7fbf96;
     --busy: #d8b25e;
     --danger: #e58a7c;
     --danger-soft: rgb(229 138 124 / 0.1);
-    --selection: rgb(134 191 209 / 0.24);
+    --selection: color-mix(in srgb, var(--accent) 24%, transparent);
     --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 16px 40px -8px rgb(0 0 0 / 0.55);
     --code-bg: #232b2e;
     --code-keyword: #d6a2cf;
