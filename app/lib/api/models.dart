@@ -475,3 +475,39 @@ class Job {
         stats: j['stats'] == null ? null : JobStats.fromJson(j['stats'] as Map<String, dynamic>),
       );
 }
+
+/* ── M10 offline-first and live sync ── */
+
+/// MAX_BATCH_NOTES: ids per notes-batch request.
+const maxBatchNotes = 100;
+
+/// Outcome of GET tree with If-None-Match.
+sealed class TreeFetch {
+  const TreeFetch();
+}
+
+/// 200: the tree, and its ETag (quoted, as sent; null if the server sent none).
+class TreeChanged extends TreeFetch {
+  const TreeChanged(this.tree, this.etag);
+  final Tree tree;
+  final String? etag;
+}
+
+/// 304: the tree still matches the ETag sent.
+class TreeNotModified extends TreeFetch {
+  const TreeNotModified();
+}
+
+/// NotesBatchRes: current notes, ids that are gone, and ids to ask for again.
+class NotesBatchRes {
+  const NotesBatchRes({required this.notes, required this.missing, required this.deferred});
+  final List<Note> notes;
+  final List<String> missing;
+  final List<String> deferred;
+
+  factory NotesBatchRes.fromJson(Map<String, dynamic> j) => NotesBatchRes(
+        notes: [for (final n in j['notes'] as List? ?? const []) Note.fromJson(n as Map<String, dynamic>)],
+        missing: [for (final id in j['missing'] as List? ?? const []) id as String],
+        deferred: [for (final id in j['deferred'] as List? ?? const []) id as String],
+      );
+}

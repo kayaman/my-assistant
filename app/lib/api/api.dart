@@ -154,4 +154,13 @@ abstract interface class NotesApi {
   /// [read] to S3, then starts the import job.
   Future<Job> startImport(String vaultId, int size, Stream<List<int>> Function() read);
   Future<Job> job(String vaultId, String jobId);
+
+  /* M10 */
+
+  /// GET tree with If-None-Match: [TreeNotModified] on 304, else the tree and its ETag.
+  /// Kept apart from [tree] so plain readers (and their mocks) stay as they are.
+  Future<TreeFetch> treeSince(String vaultId, {String? ifNoneMatch});
+
+  /// POST notes-batch: up to [maxBatchNotes] ids.
+  Future<NotesBatchRes> notesBatch(String vaultId, List<String> ids);
 }
