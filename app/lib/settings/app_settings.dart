@@ -114,12 +114,16 @@ abstract interface class SettingsStore {
   /// Defaults when there is no file or it can't be read.
   Future<AppSettings> read();
   Future<void> write(AppSettings settings);
+
+  /// Forget everything (the file is deleted); reads give defaults again.
+  Future<void> clear();
 }
 
 class MemorySettingsStore implements SettingsStore {
   MemorySettingsStore([this.value = AppSettings.defaults]);
   AppSettings value;
   int writes = 0;
+  int cleared = 0;
 
   @override
   Future<AppSettings> read() async => value;
@@ -128,6 +132,12 @@ class MemorySettingsStore implements SettingsStore {
   Future<void> write(AppSettings settings) async {
     writes++;
     value = settings;
+  }
+
+  @override
+  Future<void> clear() async {
+    cleared++;
+    value = AppSettings.defaults;
   }
 }
 
@@ -157,6 +167,18 @@ class FileSettingsStore implements SettingsStore {
   @override
   Future<void> write(AppSettings settings) {
     final next = _queue.then((_) => _write(settings));
+    _queue = next.catchError((Object _) {});
+    return next;
+  }
+
+  @override
+  Future<void> clear() {
+    final next = _queue.then((_) async {
+      final f = await _file();
+      for (final x in [f, File('${f.path}.tmp')]) {
+        if (await x.exists()) await x.delete();
+      }
+    });
     _queue = next.catchError((Object _) {});
     return next;
   }
@@ -205,6 +227,29 @@ class SettingsController extends Notifier<AppSettings> {
   void setTextSize(TextSize size) => _set(state.copyWith(textSize: size));
   void setLastShareVault(String vaultId) {
     if (state.lastShareVault != vaultId) _set(state.copyWith(lastShareVault: vaultId));
+  }
+
+  /// The user signed out. The look (theme, accent, text size) belongs to the device and
+  /// stays; recents and the share vault belong to the account and go. A deleted account
+  /// leaves nothing behind: the settings file is removed and everything is back to defaults.
+  Future<void> signedOut({required bool accountDeleted}) async {
+    final store = ref.read(settingsStoreProvider);
+    if (accountDeleted) {
+      state = AppSettings.defaults;
+      try {
+        await store.clear();
+      } catch (e) {
+        debugPrint('could not delete settings: $e');
+      }
+      return;
+    }
+    if (state.recent.isEmpty && state.lastShareVault == null) return;
+    state = AppSettings(themeMode: state.themeMode, accent: state.accent, textSize: state.textSize);
+    try {
+      await store.write(state);
+    } catch (e) {
+      debugPrint('could not save settings: $e');
+    }
   }
 
   /// [noteId] was opened in [vaultId]: move it to the front of that vault's recent list.

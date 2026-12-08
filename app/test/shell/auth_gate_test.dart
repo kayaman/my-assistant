@@ -9,6 +9,7 @@ import 'package:notes_app/api/models.dart';
 import 'package:notes_app/app.dart';
 import 'package:notes_app/auth/auth.dart';
 import 'package:notes_app/providers.dart';
+import 'package:notes_app/settings/app_settings.dart';
 import 'package:notes_app/workspace/workspace_screen.dart';
 
 class MockAuth extends Mock implements AuthService {}
@@ -150,5 +151,49 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byType(WorkspaceScreen), findsNothing);
     expect(find.text('Sign in with Google'), findsOneWidget);
+  });
+
+  group('device settings on sign-out', () {
+    const used = AppSettings(
+      themeMode: ThemeMode.dark,
+      recent: {
+        'v1': ['a'],
+      },
+      lastShareVault: 'v1',
+    );
+
+    Future<MemorySettingsStore> signedInThen(WidgetTester t, AuthState next) async {
+      final store = MemorySettingsStore(used);
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
+      await t.pumpWidget(ProviderScope(
+        overrides: [
+          authProvider.overrideWithValue(auth),
+          apiProvider.overrideWithValue(api),
+          settingsStoreProvider.overrideWithValue(store),
+          initialSettingsProvider.overrideWithValue(used),
+        ],
+        retry: (_, _) => null,
+        child: const NotesApp(),
+      ));
+      await t.pumpAndSettle();
+      states.add(next);
+      await t.pumpAndSettle();
+      return store;
+    }
+
+    testWidgets('a sign-out forgets recents and the share vault, keeps the theme', (t) async {
+      final store = await signedInThen(t, const SignedOut());
+      expect(store.value.recent, isEmpty);
+      expect(store.value.lastShareVault, isNull);
+      expect(store.value.themeMode, ThemeMode.dark);
+      expect(store.cleared, 0);
+    });
+
+    testWidgets('an account deletion deletes the settings', (t) async {
+      final store = await signedInThen(t, const SignedOut(accountDeleted: true));
+      expect(store.cleared, 1);
+      expect(find.text('Your account was deleted.'), findsOneWidget);
+    });
   });
 }
