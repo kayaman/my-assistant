@@ -8,7 +8,7 @@ import type { Me, Note, Tree } from '@notes/core';
 import { type DBSchema, deleteDB, type IDBPDatabase, openDB } from 'idb';
 
 export const DB_NAME = 'notes-offline';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 /** One offline write. Saves are coalesced per note; creates carry a temporary id. */
 export type OutboxEntry =
@@ -36,6 +36,11 @@ interface OfflineDB extends DBSchema {
     value: OutboxRecord;
     indexes: { byUser: string };
   };
+  /** When this device last wrote a note (created or saved it); see `recentWrites`. */
+  writes: {
+    key: [string, string, string];
+    value: { userId: string; vaultId: string; id: string; at: number };
+  };
 }
 
 type DB = IDBPDatabase<OfflineDB>;
@@ -43,17 +48,20 @@ const open = new Set<DB>();
 
 async function connect(): Promise<DB> {
   const db = await openDB<OfflineDB>(DB_NAME, DB_VERSION, {
-    upgrade(d) {
-      d.createObjectStore('me', { keyPath: 'account' });
-      d.createObjectStore('trees', { keyPath: ['userId', 'vaultId'] });
-      d.createObjectStore('notes', { keyPath: ['userId', 'vaultId', 'id'] }).createIndex(
-        'byVault',
-        ['userId', 'vaultId'],
-      );
-      d.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true }).createIndex(
-        'byUser',
-        'userId',
-      );
+    upgrade(d, oldVersion) {
+      if (oldVersion < 1) {
+        d.createObjectStore('me', { keyPath: 'account' });
+        d.createObjectStore('trees', { keyPath: ['userId', 'vaultId'] });
+        d.createObjectStore('notes', { keyPath: ['userId', 'vaultId', 'id'] }).createIndex(
+          'byVault',
+          ['userId', 'vaultId'],
+        );
+        d.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true }).createIndex(
+          'byUser',
+          'userId',
+        );
+      }
+      if (oldVersion < 2) d.createObjectStore('writes', { keyPath: ['userId', 'vaultId', 'id'] });
     },
     // Another tab (or the wipe) wants to delete or upgrade the database: let it.
     blocking() {
@@ -110,8 +118,32 @@ export function openLocalStore(userId: string) {
       return notes.filter((n) => written.includes(n));
     },
     async deleteNotes(vaultId: string, ids: string[]): Promise<void> {
-      const tx = (await db()).transaction('notes', 'readwrite');
-      await Promise.all([...ids.map((id) => tx.store.delete([userId, vaultId, id])), tx.done]);
+      const tx = (await db()).transaction(['notes', 'writes'], 'readwrite');
+      await Promise.all([
+        ...ids.map((id) => tx.objectStore('notes').delete([userId, vaultId, id])),
+        ...ids.map((id) => tx.objectStore('writes').delete([userId, vaultId, id])),
+        tx.done,
+      ]);
+    },
+    /**
+     * This device (any tab) wrote these notes at `at`. The tree is eventually consistent, so
+     * a pull shortly after can miss them; `recentWrites` keeps them from being dropped.
+     */
+    async markWritten(vaultId: string, ids: string[], at: number): Promise<void> {
+      const tx = (await db()).transaction('writes', 'readwrite');
+      await Promise.all([...ids.map((id) => tx.store.put({ userId, vaultId, id, at })), tx.done]);
+    },
+    /** Ids of the vault written here at or after `since`; older marks are cleared. */
+    async recentWrites(vaultId: string, since: number): Promise<Set<string>> {
+      const tx = (await db()).transaction('writes', 'readwrite');
+      const range = IDBKeyRange.bound([userId, vaultId, ''], [userId, vaultId, '\uffff']);
+      const recent = new Set<string>();
+      for (const r of await tx.store.getAll(range)) {
+        if (r.at >= since) recent.add(r.id);
+        else await tx.store.delete([userId, vaultId, r.id]);
+      }
+      await tx.done;
+      return recent;
     },
     /** id -> version of every note held for the vault. */
     async noteVersions(vaultId: string): Promise<Map<string, number>> {

@@ -12,6 +12,8 @@ export class FakeServer implements SyncApi {
   down = false;
   /** notes-batch returns at most this many notes and defers the rest. */
   batchLimit = 100;
+  /** Ids the tree doesn't list yet (it is eventually consistent; GET and batch are not). */
+  treeLag = new Set<string>();
   private seq = 0;
 
   constructor(readonly vaultId = 'v') {}
@@ -51,15 +53,12 @@ export class FakeServer implements SyncApi {
     const { body: _b, ...m } = n;
     return m;
   }
-  private etag(): string {
-    return `"${[...this.notes.values()].map((n) => `${n.id}:${n.version}:${n.path}`).join(',')}"`;
-  }
-
   async treeIfChanged(vaultId: string, etag?: string): Promise<TreeResult> {
     this.hit('tree', vaultId, etag);
-    const tag = this.etag();
+    const listed = [...this.notes.values()].filter((n) => !this.treeLag.has(n.id));
+    const tag = `"${listed.map((n) => `${n.id}:${n.version}:${n.path}`).join(',')}"`;
     if (etag === tag) return { kind: 'notModified' };
-    const tree: Tree = { folders: [], notes: [...this.notes.values()].map((n) => this.meta(n)) };
+    const tree: Tree = { folders: [], notes: listed.map((n) => this.meta(n)) };
     return { kind: 'tree', tree, etag: tag };
   }
   async notesBatch(vaultId: string, ids: string[]): Promise<NotesBatchRes> {

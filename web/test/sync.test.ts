@@ -15,6 +15,7 @@ function setup(opts: { online?: boolean } = {}) {
   const drafts = new Map<string, Draft>();
   const timers: Timer[] = [];
   const net = { online: opts.online ?? true };
+  const clock = { now: 1_000_000 };
   let temp = 0;
   const engine = new SyncEngine({
     api: server,
@@ -37,13 +38,14 @@ function setup(opts: { online?: boolean } = {}) {
       },
     },
     newTempId: () => `tmp-${++temp}`,
+    now: () => clock.now,
   });
   engine.setVaults(['v'], 'v');
   const events: NoteEvent[] = [];
   engine.onNote((e) => events.push(e));
   const statuses: SyncStatus[] = [];
   engine.subscribe((s) => statuses.push(s));
-  return { server, store, drafts, timers, net, engine, events, statuses };
+  return { server, store, drafts, timers, net, clock, engine, events, statuses };
 }
 
 let stores: LocalStore[] = [];
@@ -151,6 +153,65 @@ describe('sync engine: pulling a vault', () => {
     expect(await t.store.getNote('v', a.id)).toBeUndefined();
     expect(await t.store.getNote('v', b.id)).toBeDefined();
     expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+  });
+
+  it('keeps a note just created here although the (eventually consistent) tree lacks it', async () => {
+    const t = setup();
+    await t.engine.sync();
+    const n = await t.engine.create('v', 'Fresh.md', 'new');
+    t.server.treeLag.add(n.id);
+    await t.engine.sync();
+    expect(await t.store.getNote('v', n.id)).toMatchObject({ body: 'new' });
+    expect(t.events.filter((e) => e.kind === 'gone')).toEqual([]);
+    expect((await t.engine.readTree('v'))?.notes.map((x) => x.id)).toContain(n.id);
+  });
+
+  it('a tree requested before a create and answered after it doesn’t drop the note', async () => {
+    const t = setup();
+    await t.engine.sync();
+    const real = t.server.treeIfChanged.bind(t.server);
+    let created: string | undefined;
+    t.server.treeIfChanged = async (v, etag) => {
+      const res = await real(v, etag); // the server read the tree before the create
+      created = (await t.engine.create('v', 'Raced.md', 'x')).id;
+      return res;
+    };
+    await t.engine.sync();
+    t.server.treeIfChanged = real;
+    expect(created && (await t.store.getNote('v', created))).toMatchObject({ body: 'x' });
+    expect(t.events.filter((e) => e.kind === 'gone')).toEqual([]);
+  });
+
+  it('keeps a note a replayed create just made while the tree lags', async () => {
+    const t = setup();
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.create('v', 'Offline.md', 'o');
+    t.net.online = true;
+    const create = t.server.createNote.bind(t.server);
+    t.server.createNote = async (v, req) => {
+      const n = await create(v, req);
+      t.server.treeLag.add(n.id);
+      return n;
+    };
+    await t.engine.sync();
+    const id = [...t.server.notes.keys()][0] as string;
+    expect(await t.store.getNote('v', id)).toMatchObject({ body: 'o' });
+    expect(t.events.filter((e) => e.kind === 'gone')).toEqual([]);
+  });
+
+  it('drops such a note once it has stayed out of the tree for a few minutes', async () => {
+    const t = setup();
+    await t.engine.sync();
+    const n = await t.engine.create('v', 'Fresh.md', 'new');
+    t.server.treeLag.add(n.id);
+    t.server.notes.delete(n.id); // deleted elsewhere right away
+    await t.engine.sync();
+    expect(await t.store.getNote('v', n.id)).toBeDefined();
+    t.clock.now += 5 * 60_000;
+    await t.engine.sync();
+    expect(await t.store.getNote('v', n.id)).toBeUndefined();
+    expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: n.id });
   });
 
   it('treats ids the batch reports missing as gone', async () => {

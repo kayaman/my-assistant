@@ -3,7 +3,9 @@
  *
  * - Pull: GET tree with If-None-Match; every note whose version differs from the local copy
  *   (or that isn't held yet) is fetched through notes-batch (deferred ids are asked again);
- *   local notes gone from the tree are dropped unless the outbox still has entries for them.
+ *   local notes gone from the tree are dropped unless the outbox still has entries for them
+ *   or this device wrote them in the last RECENT_WRITE_MS (the tree is eventually
+ *   consistent: right after a create it can still lack the note).
  * - Push: the outbox is replayed in order. A save is a PUT with If-Match baseVersion; a 409
  *   becomes a draft plus a `conflict` event (nothing is overwritten); a 404 (trashed
  *   elsewhere) becomes a create at the same path, so offline text is never dropped. A
@@ -71,6 +73,8 @@ export type SyncDeps = {
   timers?: Timers;
   intervalMs?: number;
   newTempId?: () => string;
+  /** Defaults to Date.now. */
+  now?: () => number;
 };
 
 export type SyncEnv = {
@@ -88,6 +92,9 @@ export class NotAvailableOffline extends Error {
 /** Worth retrying later (connection, server trouble, auth); anything else is final. */
 const transient = (e: unknown) =>
   !(e instanceof ApiError) || e.status >= 500 || e.status === 429 || e.status === 401;
+
+/** A note written here this recently is never dropped for missing from the tree. */
+export const RECENT_WRITE_MS = 120_000;
 
 const BACKOFF_START = 5000;
 const BACKOFF_MAX = 300_000;
@@ -279,6 +286,10 @@ export class SyncEngine {
     this.timer = undefined;
   }
 
+  private now(): number {
+    return this.deps.now?.() ?? Date.now();
+  }
+
   private navOnline(): boolean {
     if (this.deps.isOnline) return this.deps.isOnline();
     return globalThis.navigator?.onLine !== false;
@@ -331,7 +342,9 @@ export class SyncEngine {
 
     const inTree = new Set(tree.notes.map((n) => n.id));
     for (const id of local.keys()) if (!inTree.has(id)) gone.add(id);
-    const drop = [...gone].filter((id) => local.has(id) && !pending.has(id));
+    // Read after `local`: a note held there was marked before it was stored.
+    const recent = await store.recentWrites(vaultId, this.now() - RECENT_WRITE_MS);
+    const drop = [...gone].filter((id) => local.has(id) && !pending.has(id) && !recent.has(id));
     if (drop.length) {
       await store.deleteNotes(vaultId, drop);
       for (const noteId of drop) this.emitNote({ kind: 'gone', vaultId, noteId });
@@ -375,6 +388,7 @@ export class SyncEngine {
     }
     this.reachable = true;
     if (r.kind === 'saved') {
+      await store.markWritten(vaultId, [e.noteId], this.now());
       await store.ackSave(seq, e.body, r.meta.version);
       await store.putNotes(vaultId, [{ ...r.meta, body: e.body }]);
       if (this.drafts.take(vaultId, e.noteId)?.body === e.body) {
@@ -416,6 +430,7 @@ export class SyncEngine {
       return this.refuse(item, e.tempId, err);
     }
     this.reachable = true;
+    await store.markWritten(vaultId, [note.id], this.now());
     await store.ackCreate(seq, e.body, note);
     this.remapped.set(`${vaultId}/${e.tempId}`, note.id);
     const draft = this.drafts.take(vaultId, e.tempId);
@@ -477,6 +492,7 @@ export class SyncEngine {
     try {
       const r = await api.saveNote(vaultId, id, base, { body });
       this.markReachable();
+      if (r.kind === 'saved') await store.markWritten(vaultId, [id], this.now());
       await store.putNotes(vaultId, [
         r.kind === 'saved' ? { ...r.meta, body } : r.conflict.current,
       ]);
@@ -497,6 +513,7 @@ export class SyncEngine {
       try {
         const note = await this.createUnique(vaultId, path, body);
         this.markReachable();
+        await store.markWritten(vaultId, [note.id], this.now());
         await store.putNotes(vaultId, [note]);
         return note;
       } catch (e) {
@@ -539,6 +556,13 @@ export class SyncEngine {
     if (!stored && creates.length === 0) return undefined;
     const base = stored?.tree ?? { folders: [], notes: [] };
     const extra: NoteMeta[] = [];
+    // Written here moments ago but not in the (eventually consistent) tree yet.
+    const listed = new Set(base.notes.map((n) => n.id));
+    for (const id of await store.recentWrites(vaultId, this.now() - RECENT_WRITE_MS)) {
+      if (listed.has(id)) continue;
+      const held = await store.getNote(vaultId, id);
+      if (held) extra.push(metaOf(held));
+    }
     for (const c of creates) {
       const held = await store.getNote(vaultId, c.tempId);
       const meta = held ? metaOf(held) : undefined;
