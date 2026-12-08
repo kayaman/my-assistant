@@ -57,8 +57,28 @@ describe('bearer auth', () => {
   const invalid: [string, () => string][] = [
     ['garbage', () => 'not-a-jwt'],
     ['another client (the web app)', () => token({ client_id: 'web-client' })],
+    [
+      'a real web/app access token (scope "openid email profile")',
+      () => token({ client_id: 'web-client', scope: 'openid email profile' }),
+    ],
     ['expired', () => token({ exp: Math.floor(Date.now() / 1000) - 60 })],
     ['an id token', () => token({ token_use: 'id' })],
+    [
+      'a real id token (aud = web client, no scope, no client_id)',
+      () =>
+        token({
+          token_use: 'id',
+          aud: 'web-client',
+          client_id: undefined,
+          scope: undefined,
+          email: 'a@example.com',
+        }),
+    ],
+    [
+      'an id token of the MCP client (aud = MCP client, no scope)',
+      () => token({ token_use: 'id', aud: CLIENT, client_id: undefined, scope: undefined }),
+    ],
+    ['an access token whose aud is another resource', () => token({ aud: 'https://elsewhere' })],
     ['another pool', () => token({ iss: `https://cognito-idp.us-east-1.amazonaws.com/x_Y` })],
     ['no sub', () => token({ sub: undefined })],
   ];
@@ -76,6 +96,17 @@ describe('bearer auth', () => {
     expect(res.status).toBe(403);
     expect(JSON.parse(res.body)).toEqual({ error: 'insufficient_scope' });
     expect(res.headers['www-authenticate']).toBe(`${challenge}, error="insufficient_scope"`);
+  });
+
+  it('MCP client token with no scope claim at all: 403 insufficient_scope', async () => {
+    const res = await post({ authorization: `Bearer ${token({ scope: undefined })}` });
+    expect(res.status).toBe(403);
+    expect(res.headers['www-authenticate']).toBe(`${challenge}, error="insufficient_scope"`);
+  });
+
+  it('an access token whose aud is the MCP resource gets through', async () => {
+    const res = await post({ authorization: `Bearer ${token({ aud: RESOURCE })}` });
+    expect(res.status).toBe(200);
   });
 
   it('a valid token gets through; the header name is case-insensitive', async () => {

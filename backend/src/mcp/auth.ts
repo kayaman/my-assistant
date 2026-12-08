@@ -6,7 +6,7 @@
  * clients are refused here (and MCP tokens are refused by the API's JWT authorizer).
  */
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
-import { FetchError, JwtBaseError, JwtInvalidScopeError } from 'aws-jwt-verify/error';
+import { FetchError, JwtBaseError } from 'aws-jwt-verify/error';
 
 type Config = { poolId: string; region: string; clientId: string; scope: string; resource: string };
 
@@ -50,7 +50,9 @@ const makeVerifier = (c: Config) =>
     userPoolId: c.poolId,
     tokenUse: 'access',
     clientId: c.clientId,
-    scope: c.scope,
+    // The scope is checked after verify(): the library checks it before token_use and
+    // client_id, so tokens of the web/app clients would get 403 instead of 401.
+    scope: null,
   });
 
 let cached: { key: string; verifier: Verifier } | undefined;
@@ -58,7 +60,7 @@ let cached: { key: string; verifier: Verifier } | undefined;
 /** One verifier per warm Lambda (it caches the pool's JWKS). */
 export function jwtVerifier(): Verifier {
   const c = config();
-  const key = `${c.poolId}|${c.clientId}|${c.scope}`;
+  const key = `${c.poolId}|${c.clientId}`;
   if (cached?.key !== key) cached = { key, verifier: makeVerifier(c) };
   return cached.verifier;
 }
@@ -84,19 +86,23 @@ export async function authenticate(authorization: string | undefined): Promise<A
   const m = /^Bearer[ ]+(\S+)\s*$/i.exec(authorization ?? '');
   if (!m?.[1]) return { ok: false, status: 401, error: 'unauthorized', challenge: challenge() };
   const token = m[1];
+  const invalid: AuthResult = {
+    ok: false,
+    status: 401,
+    error: 'unauthorized',
+    challenge: challenge('invalid_token'),
+  };
   try {
     const p = await jwtVerifier().verify(token);
-    if (typeof p.sub !== 'string' || !p.sub) throw new Error('no sub');
-    return {
-      ok: true,
-      sub: p.sub,
-      token,
-      scopes: typeof p.scope === 'string' ? p.scope.split(' ') : [],
-      clientId: String(p.client_id),
-      exp: p.exp,
-    };
-  } catch (err) {
-    if (err instanceof JwtInvalidScopeError) {
+    if (typeof p.sub !== 'string' || !p.sub) return invalid;
+    // Cognito access tokens carry no aud unless bound to a resource: then it must be ours.
+    const aud = (p as { aud?: unknown }).aud;
+    if (aud !== undefined) {
+      const auds = Array.isArray(aud) ? aud : [aud];
+      if (!auds.includes(config().resource)) return invalid;
+    }
+    const scopes = typeof p.scope === 'string' ? p.scope.split(' ').filter(Boolean) : [];
+    if (!scopes.includes(config().scope)) {
       return {
         ok: false,
         status: 403,
@@ -104,14 +110,16 @@ export async function authenticate(authorization: string | undefined): Promise<A
         challenge: challenge('insufficient_scope'),
       };
     }
+    return { ok: true, sub: p.sub, token, scopes, clientId: String(p.client_id), exp: p.exp };
+  } catch (err) {
     if (err instanceof FetchError) {
       // The pool's JWKS could not be fetched: our problem, not the token's.
       console.error('jwks fetch failed', err);
       return { ok: false, status: 503, error: 'unavailable' };
     }
-    if (!(err instanceof JwtBaseError) && !(err instanceof Error && err.message === 'no sub')) {
+    if (!(err instanceof JwtBaseError)) {
       console.error('token verification failed unexpectedly', err);
     }
-    return { ok: false, status: 401, error: 'unauthorized', challenge: challenge('invalid_token') };
+    return invalid;
   }
 }
