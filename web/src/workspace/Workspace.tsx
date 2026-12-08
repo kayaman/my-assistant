@@ -116,6 +116,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     queryKey: ['tree', vaultId],
     queryFn: engine ? treeQueryFn(engine, vaultId ?? '', api.tree) : () => api.tree(vaultId ?? ''),
     enabled: !!vaultId && !!engine,
+    // Offline it reads the local copy: never paused waiting for the network.
+    networkMode: 'always',
   });
   // The local copy shows at once; the query's network refresh replaces it.
   useEffect(() => {
@@ -390,6 +392,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         queryKey: ['tree', vaultId],
         queryFn: engine ? treeQueryFn(engine, vaultId, api.tree) : () => api.tree(vaultId),
         staleTime: 0,
+        networkMode: 'always',
       });
       const now = new Date();
       const plan = planDaily(vault.settings, fresh.notes, now);

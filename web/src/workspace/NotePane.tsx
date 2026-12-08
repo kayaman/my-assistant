@@ -67,6 +67,8 @@ export function NotePane(props: Props) {
   const q = useQuery({
     queryKey: ['note', vaultId, noteId],
     queryFn: () => sync.loadNote(vaultId, noteId),
+    // Local first: offline it opens the local copy instead of pausing for the network.
+    networkMode: 'always',
     gcTime: 0,
     staleTime: Number.POSITIVE_INFINITY,
     retry: (n, e) => !(e instanceof NotFoundError) && !(e instanceof NotAvailableOffline) && n < 2,
