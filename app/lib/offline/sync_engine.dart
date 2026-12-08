@@ -416,7 +416,8 @@ class VaultSync {
       if (pull) {
         final r = await api.treeSince(vaultId, ifNoneMatch: _local?.etag);
         if (r is TreeChanged) {
-          _local = LocalTree(tree: r.tree, etag: r.etag, have: _local?.have ?? const {});
+          // Merged into the local copy as it is now (after the await), not replacing it.
+          _local = _merge(r.tree, r.etag);
           changed = true;
         }
         if (_local != null) {
@@ -635,6 +636,54 @@ class VaultSync {
     }
   }
 
+  /// The server tree is eventually consistent: a note created or saved here a moment ago
+  /// may be missing from it, or listed at an older version, for a while.
+  static const recentWindow = Duration(minutes: 2);
+
+  /// noteId -> when our own create/save of it reached the server.
+  final _recent = <String, DateTime>{};
+
+  bool _isRecent(String id) {
+    final at = _recent[id];
+    return at != null && _now().difference(at) < recentWindow;
+  }
+
+  /// [server] merged into the local copy: a note held at a newer version than the server
+  /// lists keeps ours (versions only grow), and one created or saved here within
+  /// [recentWindow] stays even when the tree doesn't list it yet. While anything of ours
+  /// is kept, the ETag isn't, so the next poll asks for the whole tree again.
+  LocalTree _merge(Tree server, String? etag) {
+    _recent.removeWhere((_, at) => _now().difference(at) >= recentWindow);
+    final local = _local;
+    if (local == null) return LocalTree(tree: server, etag: etag, have: const {});
+    final mine = {for (final n in local.tree.notes) n.id: n};
+    var kept = false;
+    final notes = <NoteMeta>[];
+    final listed = <String>{};
+    for (final n in server.notes) {
+      listed.add(n.id);
+      final m = mine[n.id];
+      if (m != null && m.version > n.version) {
+        notes.add(m);
+        kept = true;
+      } else {
+        notes.add(n);
+      }
+    }
+    for (final m in local.tree.notes) {
+      if (!listed.contains(m.id) && _isRecent(m.id)) {
+        notes.add(m);
+        kept = true;
+      }
+    }
+    // (Folders of kept notes come from their paths.)
+    return LocalTree(
+      tree: kept ? Tree(folders: server.folders, notes: notes) : server,
+      etag: kept ? null : etag,
+      have: local.have,
+    );
+  }
+
   /// Drops held notes that left the tree, unless the outbox still has them.
   Future<bool> _dropGone() async {
     final local = _local!;
@@ -696,6 +745,7 @@ class VaultSync {
   Future<void> _keepCreated(Note note) => _putInTree(note);
 
   Future<void> _putInTree(Note note) async {
+    _recent[note.id] = _now();
     await store.writeNotes([note]);
     final local = _local ?? const LocalTree(tree: Tree(folders: [], notes: []), etag: null, have: {});
     final old = local.tree.notes.where((n) => n.id == note.id).firstOrNull;

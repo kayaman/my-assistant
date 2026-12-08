@@ -264,6 +264,71 @@ void main() {
         e.dispose();
       });
     });
+
+    test('a pull right after a create keeps the new note (the server tree lags behind)', () {
+      fakeAsync((async) {
+        setServer([note('n1')]);
+        final clock = async.getClock(DateTime.utc(2026, 12, 8));
+        final e = VaultSync(api: api, store: store, vaultId: 'v1', now: clock.now);
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        when(() => api.createNote('v1', 'New.md', body: 'fresh'))
+            .thenAnswer((_) async => note('r1', path: 'New.md', body: 'fresh'));
+        unawaited(e.create('New.md', body: 'fresh'));
+        async.flushMicrotasks();
+        // The tree (eventually consistent) changed, but doesn't list r1 yet.
+        setServer([note('n1', version: 2)], etag: '"e2"');
+        clearInteractions(api);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        expect(e.tree!.notes.map((n) => n.id), containsAll(['n1', 'r1']));
+        expect(events.whereType<NoteGone>(), isEmpty);
+        Note? r1;
+        e.readNote('r1').then((n) => r1 = n);
+        async.flushMicrotasks();
+        expect(r1!.body, 'fresh');
+        verifyNever(() => api.getNote(any(), any()));
+
+        // Still missing from the tree two minutes later: gone after all.
+        async.elapse(const Duration(minutes: 3));
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        expect(e.tree!.notes.map((n) => n.id), ['n1']);
+        expect(events.whereType<NoteGone>().map((g) => g.noteId), ['r1']);
+        e.dispose();
+      });
+    });
+
+    test('a tree request answered before our save keeps the saved version', () {
+      fakeAsync((async) {
+        setServer([note('n1', version: 5, body: 'five')]);
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        // The tree request is in flight while a save makes version 6.
+        final tree = Completer<TreeFetch>();
+        when(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).thenAnswer((_) => tree.future);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'n1', 5, 'six')).thenAnswer((_) async => Saved(meta('n1', version: 6)));
+        unawaited(e.save('n1', 5, 'six'));
+        async.flushMicrotasks();
+        clearInteractions(api);
+        tree.complete(TreeChanged(Tree(folders: const [], notes: [meta('n1', version: 5)]), '"e2"'));
+        async.flushMicrotasks();
+        expect(e.tree!.notes.single.version, 6);
+        verifyNever(() => api.notesBatch(any(), any()));
+        Note? n1;
+        e.readNote('n1').then((n) => n1 = n);
+        async.flushMicrotasks();
+        expect((n1!.version, n1!.body), (6, 'six'));
+        e.dispose();
+      });
+    });
   });
 
   group('online / offline', () {
