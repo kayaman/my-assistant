@@ -6,8 +6,10 @@
 //   offline/<userId>/<vaultId>/notes/<id>.json   one note (server copy) each
 //   offline/<userId>/<vaultId>/outbox.json       offline writes waiting for the server
 // Every write is atomic (temp file + rename) and 0600 (the root dir 0700) on Linux/macOS,
-// like the session file; operations on one vault run one at a time. Everything is wiped on
-// sign-out and on account deletion.
+// like the session file; operations on one vault run one at a time. A user's copies are
+// wiped when they sign out themselves and on account deletion; a session that merely
+// expired keeps them (the outbox is the only copy of unsent edits), and only that same
+// user ever reads them again. Starting signed out drops everything without unsent edits.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -48,9 +50,20 @@ abstract interface class VaultStore {
   Future<void> writeTree(LocalTree tree);
   Future<Note?> readNote(String id);
   Future<void> writeNotes(List<Note> notes);
+
+  /// Writes those of [notes] whose version is newer than the copy stored (or not held),
+  /// as one step of the vault's queue, and returns them: a slow fetch never rolls back a
+  /// version written meanwhile.
+  Future<List<Note>> writeNewerNotes(List<Note> notes);
   Future<void> deleteNotes(List<String> ids);
   Future<List<OutboxEntry>> readOutbox();
   Future<void> writeOutbox(List<OutboxEntry> entries);
+
+  /// Read-modify-write of the outbox as one step of the vault's queue: [change] gets the
+  /// stored entries (a copy it may edit) and returns the new list, or null for no change.
+  /// Resolves to the outbox as stored afterwards. The stored outbox is the truth: an
+  /// engine's copy may be stale, so every change goes through here.
+  Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change);
 }
 
 /// All local copies on this device.
@@ -62,19 +75,28 @@ abstract interface class OfflineStorage {
   /// Delete everything. Stores handed out before keep working as no-ops (an engine that
   /// is still shutting down must not write anything back).
   Future<void> wipe();
+
+  /// Delete one user's copies (and the cached /me when it is theirs); their stores handed
+  /// out before become no-ops. Other users' copies stay.
+  Future<void> wipeUser(String userId);
+
+  /// Nobody is signed in: delete every user's copies except those with unsent edits, and
+  /// the cached /me.
+  Future<void> prune();
+
+  /// vaultId -> outbox entries waiting, for the vaults of [userId] that have any.
+  Future<Map<String, int>> pendingByVault(String userId);
 }
 
 /* ── in memory (tests) ── */
 
 class MemoryOfflineStorage implements OfflineStorage {
-  final _vaults = <String, _MemoryVault>{};
+  final _vaults = <(String, String), _MemoryVault>{};
   Me? _me;
-  int _generation = 0;
   int wipes = 0;
 
   @override
-  VaultStore vault(String userId, String vaultId) =>
-      _vaults.putIfAbsent('$userId/$vaultId', () => _MemoryVault(this, _generation));
+  VaultStore vault(String userId, String vaultId) => _vaults.putIfAbsent((userId, vaultId), _MemoryVault.new);
 
   @override
   Future<Me?> readMe() async => _me;
@@ -82,24 +104,48 @@ class MemoryOfflineStorage implements OfflineStorage {
   @override
   Future<void> writeMe(Me me) async => _me = me;
 
+  void _drop(bool Function(String userId) which) {
+    _vaults.removeWhere((k, v) {
+      if (!which(k.$1)) return false;
+      v.closed = true;
+      return true;
+    });
+  }
+
   @override
   Future<void> wipe() async {
     wipes++;
-    _generation++;
-    _vaults.clear();
+    _drop((_) => true);
     _me = null;
   }
+
+  @override
+  Future<void> wipeUser(String userId) async {
+    _drop((u) => u == userId);
+    if (_me?.userId == userId) _me = null;
+  }
+
+  @override
+  Future<void> prune() async {
+    final keep = {for (final e in _vaults.entries) if (e.value._outbox.isNotEmpty) e.key.$1};
+    _drop((u) => !keep.contains(u));
+    _me = null;
+  }
+
+  @override
+  Future<Map<String, int>> pendingByVault(String userId) async => {
+        for (final e in _vaults.entries)
+          if (e.key.$1 == userId && e.value._outbox.isNotEmpty) e.key.$2: e.value._outbox.length,
+      };
 }
 
 class _MemoryVault implements VaultStore {
-  _MemoryVault(this._owner, this._generation);
-  final MemoryOfflineStorage _owner;
-  final int _generation;
+  bool closed = false;
   LocalTree? _tree;
   final _notes = <String, Note>{};
   List<OutboxEntry> _outbox = const [];
 
-  bool get _live => _owner._generation == _generation;
+  bool get _live => !closed;
 
   @override
   Future<LocalTree?> readTree() async => _live ? _tree : null;
@@ -121,6 +167,16 @@ class _MemoryVault implements VaultStore {
   }
 
   @override
+  Future<List<Note>> writeNewerNotes(List<Note> notes) async {
+    if (!_live) return const [];
+    final newer = [for (final n in notes) if ((_notes[n.id]?.version ?? -1) < n.version) n];
+    for (final n in newer) {
+      _notes[n.id] = n;
+    }
+    return newer;
+  }
+
+  @override
   Future<void> deleteNotes(List<String> ids) async {
     if (_live) ids.forEach(_notes.remove);
   }
@@ -131,6 +187,14 @@ class _MemoryVault implements VaultStore {
   @override
   Future<void> writeOutbox(List<OutboxEntry> entries) async {
     if (_live) _outbox = List.unmodifiable(entries);
+  }
+
+  @override
+  Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change) async {
+    if (!_live) return const [];
+    final next = change([..._outbox]);
+    if (next != null) _outbox = List.unmodifiable(next);
+    return _outbox;
   }
 }
 
@@ -218,22 +282,24 @@ class FileOfflineStorage implements OfflineStorage {
   VaultStore vault(String userId, String vaultId) {
     final key = '${_segment(userId)}/${_segment(vaultId)}';
     final open = _open[key];
-    if (open != null && open.generation == _generation) return open;
-    return _open[key] = _FileVault(this, key, _generation);
+    if (open != null && !open.closed) return open;
+    return _open[key] = _FileVault(this, key);
   }
 
   Future<File> _meFile() async => File('${(await _root()).path}${Platform.pathSeparator}me.json');
 
+  Future<Me?> _readMe() async {
+    final j = await _readJson(await _meFile());
+    if (j is! Map<String, dynamic>) return null;
+    try {
+      return Me.fromJson(j);
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
-  Future<Me?> readMe() => _serial(() async {
-        final j = await _readJson(await _meFile());
-        if (j is! Map<String, dynamic>) return null;
-        try {
-          return Me.fromJson(j);
-        } catch (_) {
-          return null;
-        }
-      });
+  Future<Me?> readMe() => _serial(_readMe);
 
   @override
   Future<void> writeMe(Me me) {
@@ -245,30 +311,99 @@ class FileOfflineStorage implements OfflineStorage {
     });
   }
 
+  /// Closes the open stores of the users [which] picks (by path segment); resolves once
+  /// their running writes are done, so nothing lands after a delete.
+  Future<void> _close(bool Function(String userSegment) which) async {
+    final closing = [
+      for (final MapEntry(:key, :value) in _open.entries)
+        if (which(key.substring(0, key.indexOf('/')))) value,
+    ];
+    for (final v in closing) {
+      v.closed = true;
+      _open.remove(v._key);
+    }
+    for (final v in closing) {
+      await v._queue;
+    }
+  }
+
   @override
   Future<void> wipe() {
     _generation++;
-    final closing = _open.values.toList();
-    _open.clear();
+    final closed = _close((_) => true);
     return _serial(() async {
-      // Let writes already running finish, so nothing lands after the delete.
-      for (final v in closing) {
-        await v._queue;
-      }
+      await closed;
       final root = await _root();
       if (await root.exists()) await root.delete(recursive: true);
     });
   }
+
+  @override
+  Future<void> wipeUser(String userId) {
+    _generation++;
+    final seg = _segment(userId);
+    final closed = _close((u) => u == seg);
+    return _serial(() async {
+      await closed;
+      final dir = Directory('${(await _root()).path}${Platform.pathSeparator}$seg');
+      if (await dir.exists()) await dir.delete(recursive: true);
+      if ((await _readMe())?.userId == userId) {
+        final f = await _meFile();
+        if (await f.exists()) await f.delete();
+      }
+    });
+  }
+
+  @override
+  Future<void> prune() {
+    _generation++;
+    return _serial(() async {
+      final root = await _root();
+      if (!await root.exists()) return;
+      final me = await _meFile();
+      if (await me.exists()) await me.delete();
+      await for (final user in root.list()) {
+        if (user is! Directory) continue;
+        if (await _hasOutbox(user)) continue;
+        final seg = user.path.substring(user.path.lastIndexOf(Platform.pathSeparator) + 1);
+        await _close((u) => u == seg);
+        await user.delete(recursive: true);
+      }
+    });
+  }
+
+  static Future<bool> _hasOutbox(Directory user) async {
+    await for (final vault in user.list()) {
+      if (vault is! Directory) continue;
+      final j = await _readJson(File('${vault.path}${Platform.pathSeparator}outbox.json'));
+      if (j is List && j.isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  @override
+  Future<Map<String, int>> pendingByVault(String userId) async {
+    final dir = Directory('${(await _root()).path}${Platform.pathSeparator}${_segment(userId)}');
+    if (!await dir.exists()) return const {};
+    final out = <String, int>{};
+    await for (final v in dir.list()) {
+      if (v is! Directory) continue;
+      final vaultId = Uri.decodeComponent(v.path.substring(v.path.lastIndexOf(Platform.pathSeparator) + 1));
+      final n = (await vault(userId, vaultId).readOutbox()).length;
+      if (n > 0) out[vaultId] = n;
+    }
+    return out;
+  }
 }
 
 class _FileVault implements VaultStore {
-  _FileVault(this._owner, this._key, this.generation);
+  _FileVault(this._owner, this._key);
   final FileOfflineStorage _owner;
   final String _key;
-  final int generation;
+  bool closed = false;
   Future<void> _queue = Future.value();
 
-  bool get _live => _owner._generation == generation;
+  bool get _live => !closed;
 
   /// Runs [op] after everything queued before it; a wiped store does nothing ([orElse]).
   Future<T> _serial<T>(Future<T> Function() op, T orElse) {
@@ -293,22 +428,36 @@ class _FileVault implements VaultStore {
       }, null);
 
   @override
-  Future<Note?> readNote(String id) => _serial(() async {
-        final j = await _readJson(await _noteFile(id));
-        if (j is! Map<String, dynamic>) return null;
-        try {
-          return Note.fromJson(j);
-        } catch (_) {
-          return null;
-        }
-      }, null);
+  Future<Note?> readNote(String id) => _serial(() => _readNote(id), null);
+
+  Future<Note?> _readNote(String id) async {
+    final j = await _readJson(await _noteFile(id));
+    if (j is! Map<String, dynamic>) return null;
+    try {
+      return Note.fromJson(j);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeNotes(List<Note> notes) async {
+    if (notes.isEmpty) return;
+    await _owner._ensureRoot();
+    await _writeAll({for (final n in notes) await _noteFile(n.id): jsonEncode(n.toJson())});
+  }
 
   @override
-  Future<void> writeNotes(List<Note> notes) => _serial(() async {
-        if (notes.isEmpty) return;
-        await _owner._ensureRoot();
-        await _writeAll({for (final n in notes) await _noteFile(n.id): jsonEncode(n.toJson())});
-      }, null);
+  Future<void> writeNotes(List<Note> notes) => _serial(() => _writeNotes(notes), null);
+
+  @override
+  Future<List<Note>> writeNewerNotes(List<Note> notes) => _serial(() async {
+        final newer = [
+          for (final n in notes)
+            if (((await _readNote(n.id))?.version ?? -1) < n.version) n,
+        ];
+        await _writeNotes(newer);
+        return newer;
+      }, const <Note>[]);
 
   @override
   Future<void> deleteNotes(List<String> ids) => _serial(() async {
@@ -319,15 +468,29 @@ class _FileVault implements VaultStore {
       }, null);
 
   @override
-  Future<List<OutboxEntry>> readOutbox() => _serial(() async {
-        final j = await _readJson(File(await _path('outbox.json')));
-        if (j is! List) return const <OutboxEntry>[];
-        return [for (final e in j) ?OutboxEntry.fromJson(e)];
-      }, const <OutboxEntry>[]);
+  Future<List<OutboxEntry>> readOutbox() => _serial(_readOutbox, const <OutboxEntry>[]);
+
+  Future<List<OutboxEntry>> _readOutbox() async {
+    final j = await _readJson(File(await _path('outbox.json')));
+    if (j is! List) return const <OutboxEntry>[];
+    return [for (final e in j) ?OutboxEntry.fromJson(e)];
+  }
+
+  Future<void> _writeOutbox(List<OutboxEntry> entries) async {
+    await _owner._ensureRoot();
+    await _writeAll({File(await _path('outbox.json')): jsonEncode([for (final e in entries) e.toJson()])});
+  }
 
   @override
-  Future<void> writeOutbox(List<OutboxEntry> entries) => _serial(() async {
-        await _owner._ensureRoot();
-        await _writeAll({File(await _path('outbox.json')): jsonEncode([for (final e in entries) e.toJson()])});
-      }, null);
+  Future<void> writeOutbox(List<OutboxEntry> entries) => _serial(() => _writeOutbox(entries), null);
+
+  @override
+  Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change) =>
+      _serial(() async {
+        final current = await _readOutbox();
+        final next = change([...current]);
+        if (next == null) return current;
+        await _writeOutbox(next);
+        return List<OutboxEntry>.unmodifiable(next);
+      }, const <OutboxEntry>[]);
 }

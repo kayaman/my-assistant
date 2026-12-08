@@ -68,6 +68,30 @@ void main() {
     expect((await s.readNote('n2'))!.body, 'two');
   });
 
+  test('writeNewerNotes writes only versions newer than stored, and says which', () async {
+    final s = storage.vault('u1', 'v1');
+    await s.writeNotes([note('n1', version: 6, body: 'six')]);
+    final written = await s.writeNewerNotes([note('n1', version: 5, body: 'five'), note('n2', version: 1)]);
+    expect(written.map((n) => n.id), ['n2']);
+    expect((await s.readNote('n1'))!.body, 'six');
+    expect((await s.writeNewerNotes([note('n1', version: 7, body: 'seven')])).single.version, 7);
+    expect((await s.readNote('n1'))!.body, 'seven');
+  });
+
+  test('a failed entry keeps its error through a round-trip', () async {
+    final s = storage.vault('u1', 'v1');
+    await s.writeOutbox(const [
+      SaveEntry(noteId: 'n1', baseVersion: 3, body: 'mine', failure: SyncFailure(403, 'forbidden')),
+      CreateEntry(tempId: 'local:1', path: 'N.md', body: 'x', failure: SyncFailure(413, 'too_large')),
+    ]);
+    final back = await storage.vault('u1', 'v1').readOutbox();
+    final f1 = (back[0] as SaveEntry).failure!;
+    final f2 = (back[1] as CreateEntry).failure!;
+    expect((f1.status, f1.code), (403, 'forbidden'));
+    expect((f2.status, f2.code), (413, 'too_large'));
+    expect((back[0] as SaveEntry).copyWith(body: 'b').failure, isNotNull);
+  });
+
   test('the outbox round-trips save and create entries in order', () async {
     final s = storage.vault('u1', 'v1');
     final conflict = note('n1', version: 9, body: 'theirs');
@@ -181,6 +205,65 @@ void main() {
   test('wipe without any data is fine', () async {
     await storage.wipe();
     expect(Directory('${dir.path}/offline').existsSync(), isFalse);
+  });
+
+  group('per user (only an explicit sign-out drops a user\'s data)', () {
+    Future<void> seed(OfflineStorage st) async {
+      await st.vault('u1', 'v1').writeNotes([note('n1')]);
+      await st.vault('u1', 'v1').writeOutbox(const [SaveEntry(noteId: 'n1', baseVersion: 1, body: 'x')]);
+      await st.vault('u1', 'v2').writeOutbox(const [
+        CreateEntry(tempId: 'local:1', path: 'a.md', body: ''),
+        SaveEntry(noteId: 'n2', baseVersion: 1, body: 'y'),
+      ]);
+      await st.vault('u2', 'v1').writeNotes([note('n1')]);
+      await st.vault('u3', 'v1').writeOutbox(const []);
+      await st.writeMe(const Me(userId: 'u1', email: 'e', name: 'n', vaults: []));
+    }
+
+    for (final (name, make) in [
+      ('file', () => storage as OfflineStorage),
+      ('memory', () => MemoryOfflineStorage() as OfflineStorage),
+    ]) {
+      test('$name: pendingByVault counts outbox entries per vault of one user', () async {
+        final st = make();
+        await seed(st);
+        expect(await st.pendingByVault('u1'), {'v1': 1, 'v2': 2});
+        expect(await st.pendingByVault('u2'), isEmpty);
+        expect(await st.pendingByVault('nobody'), isEmpty);
+      });
+
+      test('$name: wipeUser deletes that user only (and their cached /me); old handles stop writing', () async {
+        final st = make();
+        await seed(st);
+        final old = st.vault('u1', 'v1');
+        await st.wipeUser('u1');
+        expect(await st.pendingByVault('u1'), isEmpty);
+        expect(await st.vault('u1', 'v1').readNote('n1'), isNull);
+        expect(await st.vault('u2', 'v1').readNote('n1'), isNotNull);
+        expect(await st.readMe(), isNull);
+        await old.writeOutbox(const [SaveEntry(noteId: 'n1', baseVersion: 1, body: 'late')]);
+        expect(await st.pendingByVault('u1'), isEmpty);
+        expect(await st.vault('u1', 'v1').readOutbox(), isEmpty);
+      });
+
+      test('$name: wipeUser keeps the cached /me of another user', () async {
+        final st = make();
+        await seed(st);
+        await st.wipeUser('u2');
+        expect((await st.readMe())!.userId, 'u1');
+        expect(await st.pendingByVault('u1'), {'v1': 1, 'v2': 2});
+      });
+
+      test('$name: prune keeps only users with unsent changes', () async {
+        final st = make();
+        await seed(st);
+        await st.prune();
+        expect(await st.pendingByVault('u1'), {'v1': 1, 'v2': 2});
+        expect(await st.vault('u1', 'v1').readNote('n1'), isNotNull);
+        expect(await st.vault('u2', 'v1').readNote('n1'), isNull);
+        expect(await st.readMe(), isNull);
+      });
+    }
   });
 
   group('MemoryOfflineStorage', () {

@@ -34,6 +34,7 @@ class SyncStatus {
     this.syncing = false,
     this.pending = 0,
     this.conflicts = 0,
+    this.failed = 0,
     this.lastSynced,
     this.error,
   });
@@ -49,10 +50,23 @@ class SyncStatus {
 
   /// Of [pending], the conflicts waiting for the user (not replayed until resolved).
   final int conflicts;
+
+  /// Of [pending], the entries the server refused for good (never replayed; the user
+  /// copies or discards them).
+  final int failed;
   final DateTime? lastSynced;
 
   /// The last non-network failure (server error, a refused replay), if any.
   final Object? error;
+}
+
+/// A save of a note whose earlier offline text the server refused for good: nothing joins
+/// that text; the user copies or discards it first ([VaultSync.discardFailed]).
+class NoteSyncFailed implements Exception {
+  const NoteSyncFailed(this.failure);
+  final SyncFailure failure;
+  @override
+  String toString() => 'NoteSyncFailed(${failure.status} ${failure.code})';
 }
 
 sealed class SyncEvent {
@@ -154,7 +168,8 @@ class VaultSync {
         online: _online,
         syncing: _syncing,
         pending: _outbox.length,
-        conflicts: _outbox.where((e) => e is SaveEntry && e.conflict != null).length,
+        conflicts: _outbox.where((e) => e is SaveEntry && e.conflict != null && e.failure == null).length,
+        failed: _outbox.where((e) => e.failure != null).length,
         lastSynced: _lastSynced,
         error: _error,
       );
@@ -199,6 +214,8 @@ class VaultSync {
       _timer = null;
     }
   }
+
+  bool get isDisposed => _disposed;
 
   void dispose() {
     _disposed = true;
@@ -255,6 +272,30 @@ class VaultSync {
   /// The note has text that hasn't reached the server.
   bool hasPending(String noteId) => _outbox.any((e) => e.noteId == resolveId(noteId));
 
+  /// Text the server refused for good: why, the text, and whether it was a new note.
+  ({SyncFailure failure, String body, bool isCreate})? failureFor(String noteId) {
+    final id = resolveId(noteId);
+    final e = _outbox.where((e) => e.noteId == id && e.failure != null).firstOrNull;
+    if (e == null) return null;
+    return switch (e) {
+      SaveEntry(:final body) => (failure: e.failure!, body: body, isCreate: false),
+      CreateEntry(:final body) => (failure: e.failure!, body: body, isCreate: true),
+    };
+  }
+
+  /// Drop text the server refused for good (the user copied it or gave up on it); the
+  /// note is the server's copy again (a refused new note is gone).
+  Future<void> discardFailed(String noteId) async {
+    final id = resolveId(noteId);
+    await _update((list) {
+      final before = list.length;
+      list.removeWhere((e) => e.noteId == id && e.failure != null);
+      return list.length == before ? null : list;
+    });
+    final t = tree;
+    if (t != null) _emitTree(t);
+  }
+
   /* ── writes ── */
 
   /// Save [body] over [version]. Online: a PUT (Saved or Conflict). Without a network, or
@@ -266,29 +307,39 @@ class VaultSync {
     final made = _created[noteId];
     if (made != null && version == 0) version = _local?.have[id] ?? made.version;
 
-    final ci = _outbox.indexWhere((e) => e is CreateEntry && e.tempId == id);
-    if (ci >= 0) {
-      final c = _outbox[ci] as CreateEntry;
-      _outbox[ci] = c.copyWith(body: body);
-      await _persistOutbox();
+    // Text already waiting for this note: this joins it (never text the server refused).
+    WriteResult? joined;
+    SyncFailure? refused;
+    await _update((list) {
+      refused = list.where((e) => e.noteId == id && e.failure != null).firstOrNull?.failure;
+      if (refused != null) return null;
+      final ci = list.indexWhere((e) => e is CreateEntry && e.tempId == id);
+      if (ci >= 0) {
+        final c = list[ci] as CreateEntry;
+        list[ci] = c.copyWith(body: body);
+        joined = Saved(_tempMeta(c));
+        return list;
+      }
+      final si = list.indexWhere((e) => e is SaveEntry && e.noteId == id);
+      if (si < 0) return null;
+      final s = list[si] as SaveEntry;
+      if (s.conflict == null) {
+        list[si] = s.copyWith(body: body);
+        joined = Saved(_metaFor(id, s.baseVersion));
+      } else {
+        // Saving over a waiting conflict is the user resolving it (keep mine / merge).
+        list.removeAt(si);
+      }
+      return list;
+    });
+    final r = refused;
+    if (r != null) throw NoteSyncFailed(r);
+    final j = joined;
+    if (j != null) {
       _kick();
-      return Saved(_tempMeta(c));
+      return j;
     }
     if (isTempId(id)) throw NotFoundException(404, 'not_found');
-
-    final si = _outbox.indexWhere((e) => e is SaveEntry && e.noteId == id);
-    if (si >= 0) {
-      final s = _outbox[si] as SaveEntry;
-      if (s.conflict == null) {
-        _outbox[si] = s.copyWith(body: body);
-        await _persistOutbox();
-        _kick();
-        return Saved(_metaFor(id, s.baseVersion));
-      }
-      // Saving over a waiting conflict is the user resolving it (keep mine / merge).
-      _outbox.removeAt(si);
-      await _persistOutbox();
-    }
 
     if (_online) {
       try {
@@ -300,9 +351,20 @@ class VaultSync {
         _wentOffline();
       }
     }
-    _outbox.add(SaveEntry(noteId: id, baseVersion: version, body: body));
-    await _persistOutbox();
-    return Saved(_metaFor(id, version));
+    var base = version;
+    await _update((list) {
+      final si = list.indexWhere((e) => e is SaveEntry && e.noteId == id && e.conflict == null && e.failure == null);
+      if (si >= 0) {
+        // Another save of this note queued meanwhile: coalesce (first base, last body).
+        final s = list[si] as SaveEntry;
+        base = s.baseVersion;
+        list[si] = s.copyWith(body: body);
+      } else {
+        list.add(SaveEntry(noteId: id, baseVersion: version, body: body));
+      }
+      return list;
+    });
+    return Saved(_metaFor(id, base));
   }
 
   /// Create a note. Online: POST (path_taken is passed on). Without a network it is made
@@ -323,24 +385,38 @@ class VaultSync {
       throw PathTakenException(409, 'path_taken');
     }
     final entry = CreateEntry(tempId: _newTempId(), path: path, body: body ?? '');
-    _outbox.add(entry);
-    await _persistOutbox();
-    _emitTree(tree!);
+    await _update((list) => list..add(entry));
+    final t = tree;
+    if (t != null) _emitTree(t);
     return _tempNote(entry);
   }
 
   /// Take theirs: forget the local text of a waiting conflict.
   Future<void> dropConflict(String noteId) async {
     final id = resolveId(noteId);
-    final before = _outbox.length;
-    _outbox.removeWhere((e) => e is SaveEntry && e.noteId == id && e.conflict != null);
-    if (_outbox.length != before) await _persistOutbox();
+    await _update((list) {
+      final before = list.length;
+      list.removeWhere((e) => e is SaveEntry && e.noteId == id && e.conflict != null);
+      return list.length == before ? null : list;
+    });
   }
 
   /* ── sync runs ── */
 
   /// Replay the outbox, then pull. Calls during a run share it (plus one follow-up run).
   Future<void> syncNow() {
+    _pullWanted = true;
+    return _request();
+  }
+
+  /// Send the outbox only, no pull (a vault that isn't open: only the open one follows
+  /// the server's tree). Shares a run in progress like [syncNow].
+  Future<void> replayNow() => _request();
+
+  /// The next run pulls too.
+  bool _pullWanted = false;
+
+  Future<void> _request() {
     if (_disposed) return Future.value();
     final running = _running;
     if (running != null) {
@@ -352,11 +428,16 @@ class VaultSync {
     return f;
   }
 
+  /// Polling (the open vault, app in the foreground).
+  bool get isActive => _active;
+
   Future<void> _run() async {
     try {
       do {
         _again = false;
-        await _cycle();
+        final pull = _pullWanted;
+        _pullWanted = false;
+        await _cycle(pull: pull);
       } while (_again && !_disposed && _lastCycleError == null);
     } finally {
       _running = null;
@@ -368,27 +449,33 @@ class VaultSync {
     if (_online && !_disposed) unawaited(syncNow());
   }
 
-  Future<void> _cycle() async {
+  Future<void> _cycle({required bool pull}) async {
     await open();
     if (_disposed) return;
     _syncing = true;
     _emitStatus();
     try {
       final replayError = await _replay();
-      final r = await api.treeSince(vaultId, ifNoneMatch: _local?.etag);
       var changed = false;
-      if (r is TreeChanged) {
-        _local = LocalTree(tree: r.tree, etag: r.etag, have: _local?.have ?? const {});
-        changed = true;
+      if (pull) {
+        final r = await api.treeSince(vaultId, ifNoneMatch: _local?.etag);
+        if (r is TreeChanged) {
+          // Merged into the local copy as it is now (after the await), not replacing it.
+          _local = _merge(r.tree, r.etag);
+          changed = true;
+        }
+        if (_local != null) {
+          await _pullBodies();
+          changed = await _dropGone() || changed;
+          await store.writeTree(_local!);
+        }
+        _lastSynced = _now();
       }
-      if (_local != null) {
-        await _pullBodies();
-        changed = await _dropGone() || changed;
-        await store.writeTree(_local!);
+      // A replay that sent nothing proves nothing about the network.
+      if (pull || _online) {
+        _online = true;
+        _failures = 0;
       }
-      _online = true;
-      _failures = 0;
-      _lastSynced = _now();
       _error = replayError;
       _lastCycleError = null;
       if (changed && tree != null) _emitTree(tree!);
@@ -442,14 +529,19 @@ class VaultSync {
 
   /* ── replay ── */
 
-  /// Sends the outbox in order. Network errors end the run (rethrown); other refusals
-  /// leave that entry waiting, let the rest go, and are returned.
+  /// Sends the outbox in order. Network errors end the run (rethrown). A refusal for good
+  /// (see [_finalRefusal]) marks the entry failed, kept but never sent again; other
+  /// refusals (server errors) leave it waiting for the next run. Either way the rest goes,
+  /// and the refusal is returned.
   Future<Object?> _replay() async {
+    // The stored outbox is the truth (another engine may have changed it).
+    _outbox = [...await store.readOutbox()];
     Object? refused;
     final skip = <String>{};
     while (!_disposed) {
       final entry = _outbox
-          .where((e) => !skip.contains(e.noteId) && !(e is SaveEntry && e.conflict != null))
+          .where((e) =>
+              !skip.contains(e.noteId) && e.failure == null && !(e is SaveEntry && e.conflict != null))
           .firstOrNull;
       if (entry == null) break;
       try {
@@ -463,10 +555,37 @@ class VaultSync {
         if (isNetworkError(e) || e is UnauthorizedException) rethrow;
         refused = e;
         skip.add(entry.noteId);
+        final failure = _finalRefusal(e, entry);
+        if (failure != null) {
+          await _update((list) {
+            final i = list.indexWhere((x) => x.runtimeType == entry.runtimeType && x.noteId == entry.noteId);
+            if (i < 0) return null;
+            list[i] = switch (list[i]) {
+              final SaveEntry s => s.copyWith(failure: failure),
+              final CreateEntry c => c.copyWith(failure: failure),
+            };
+            return list;
+          });
+        }
       }
     }
     return refused;
   }
+
+  /// A refusal that sending again can't change: invalid (400), not allowed (403), too
+  /// large (413), a new note whose vault is gone (404), no free name left (409).
+  static SyncFailure? _finalRefusal(Object e, OutboxEntry entry) {
+    if (e is! ApiException) return null;
+    final permanent = switch (e.status) {
+      400 || 403 || 413 => true,
+      404 || 409 => entry is CreateEntry,
+      _ => false,
+    };
+    return permanent ? SyncFailure(e.status, e.code) : null;
+  }
+
+  static int _saveAt(List<OutboxEntry> list, String noteId) =>
+      list.indexWhere((e) => e is SaveEntry && e.noteId == noteId);
 
   Future<void> _replaySave(SaveEntry entry) async {
     final WriteResult r;
@@ -476,45 +595,52 @@ class VaultSync {
     } on NotFoundException {
       // Deleted on the server while edited here: keep the text as a new note at its last
       // known path rather than lose it.
-      final i = _outbox.indexWhere((e) => e is SaveEntry && e.noteId == entry.noteId);
-      if (i < 0) return;
-      final cur = _outbox[i] as SaveEntry;
       final path = (await store.readNote(entry.noteId))?.path ?? _metaFor(entry.noteId, 0).path;
-      _outbox[i] = CreateEntry(
-        tempId: entry.noteId,
-        path: path.isEmpty ? 'Recovered.md' : path,
-        body: cur.body,
-      );
-      await _persistOutbox();
+      // Looked up after the await: the outbox may have moved (entries dropped, text typed).
+      await _update((list) {
+        final i = _saveAt(list, entry.noteId);
+        if (i < 0) return null;
+        final cur = list[i] as SaveEntry;
+        list[i] = CreateEntry(tempId: entry.noteId, path: path.isEmpty ? 'Recovered.md' : path, body: cur.body);
+        return list;
+      });
       return;
     }
-    final i = _outbox.indexWhere((e) => e is SaveEntry && e.noteId == entry.noteId);
-    final cur = i < 0 ? null : _outbox[i] as SaveEntry;
     switch (r) {
       case Saved(:final meta):
-        if (cur != null && cur.conflict == null && cur.body != entry.body) {
-          // Typed meanwhile: the rest goes next, over the version just made.
-          _outbox[i] = cur.copyWith(baseVersion: meta.version);
-        } else if (cur != null) {
-          _outbox.removeAt(i);
-        }
-        await _persistOutbox();
+        await _update((list) {
+          final i = _saveAt(list, entry.noteId);
+          if (i < 0) return null;
+          final cur = list[i] as SaveEntry;
+          if (cur.conflict == null && cur.body != entry.body) {
+            // Typed meanwhile: the rest goes next, over the version just made.
+            list[i] = cur.copyWith(baseVersion: meta.version);
+          } else {
+            list.removeAt(i);
+          }
+          return list;
+        });
         await _keepSaved(meta, entry.body);
         _emit(NoteSaved(entry.noteId, meta, entry.body));
       case Conflict(:final current):
-        final local = cur?.body ?? entry.body;
-        final waiting = SaveEntry(
-          noteId: entry.noteId,
-          baseVersion: cur?.baseVersion ?? entry.baseVersion,
-          body: local,
-          conflict: current,
-        );
-        if (i >= 0) {
-          _outbox[i] = waiting;
-        } else {
-          _outbox.add(waiting);
-        }
-        await _persistOutbox();
+        var local = entry.body;
+        await _update((list) {
+          final i = _saveAt(list, entry.noteId);
+          final cur = i < 0 ? null : list[i] as SaveEntry;
+          local = cur?.body ?? entry.body;
+          final waiting = SaveEntry(
+            noteId: entry.noteId,
+            baseVersion: cur?.baseVersion ?? entry.baseVersion,
+            body: local,
+            conflict: current,
+          );
+          if (i >= 0) {
+            list[i] = waiting;
+          } else {
+            list.add(waiting);
+          }
+          return list;
+        });
         await _keep([current]);
         _emit(NoteConflict(entry.noteId, local, current));
       case Deleted():
@@ -534,16 +660,19 @@ class VaultSync {
       }
     }
     final created = made;
-    final i = _outbox.indexWhere((e) => e is CreateEntry && e.tempId == entry.tempId);
-    final cur = i < 0 ? null : _outbox[i] as CreateEntry;
-    if (cur != null && cur.body != entry.body) {
-      // Typed while the POST was out: save the rest over the new note next.
-      _outbox[i] = SaveEntry(noteId: created.id, baseVersion: created.version, body: cur.body);
-    } else if (cur != null) {
-      _outbox.removeAt(i);
-    }
     _created[entry.tempId] = created;
-    await _persistOutbox();
+    await _update((list) {
+      final i = list.indexWhere((e) => e is CreateEntry && e.tempId == entry.tempId);
+      if (i < 0) return null;
+      final cur = list[i] as CreateEntry;
+      if (cur.body != entry.body) {
+        // Typed while the POST was out: save the rest over the new note next.
+        list[i] = SaveEntry(noteId: created.id, baseVersion: created.version, body: cur.body);
+      } else {
+        list.removeAt(i);
+      }
+      return list;
+    });
     if (!isTempId(entry.tempId)) await _forget([entry.tempId]);
     await _keepCreated(created);
     _emit(NoteRemapped(entry.tempId, created));
@@ -553,21 +682,25 @@ class VaultSync {
 
   Future<void> _pullBodies() async {
     final local = _local!;
-    final have = Map.of(local.have);
-    var want = [for (final n in local.tree.notes) if (have[n.id] != n.version) n.id];
+    var want = [for (final n in local.tree.notes) if (local.have[n.id] != n.version) n.id];
     while (want.isNotEmpty && !_disposed) {
       final chunk = want.take(maxBatchNotes).toList();
       final res = await api.notesBatch(vaultId, chunk);
-      await store.writeNotes(res.notes);
-      for (final n in res.notes) {
+      // The local copy as it is now: saves, creates and pulls may have landed during the
+      // request. Only what is newer than held is written, nothing else is touched.
+      final newer = await store.writeNewerNotes(res.notes);
+      final have = Map.of(_local!.have);
+      for (final n in newer) {
+        if ((have[n.id] ?? -1) >= n.version) continue;
         final had = have.containsKey(n.id);
         have[n.id] = n.version;
         if (had) _emit(NoteChanged(n));
       }
       for (final id in res.missing) {
-        have.remove(id);
+        // Ours from a moment ago may not be visible to the batch yet.
+        if (!_isRecent(id)) have.remove(id);
       }
-      _local = LocalTree(tree: local.tree, etag: local.etag, have: Map.of(have));
+      _local = LocalTree(tree: _local!.tree, etag: _local!.etag, have: have);
       await store.writeTree(_local!);
       final rest = want.skip(chunk.length).toList();
       final deferred = res.deferred.where(chunk.contains).toList();
@@ -576,6 +709,54 @@ class VaultSync {
       if (res.notes.isEmpty && res.missing.isEmpty) break;
       want = [...deferred, ...rest];
     }
+  }
+
+  /// The server tree is eventually consistent: a note created or saved here a moment ago
+  /// may be missing from it, or listed at an older version, for a while.
+  static const recentWindow = Duration(minutes: 2);
+
+  /// noteId -> when our own create/save of it reached the server.
+  final _recent = <String, DateTime>{};
+
+  bool _isRecent(String id) {
+    final at = _recent[id];
+    return at != null && _now().difference(at) < recentWindow;
+  }
+
+  /// [server] merged into the local copy: a note held at a newer version than the server
+  /// lists keeps ours (versions only grow), and one created or saved here within
+  /// [recentWindow] stays even when the tree doesn't list it yet. While anything of ours
+  /// is kept, the ETag isn't, so the next poll asks for the whole tree again.
+  LocalTree _merge(Tree server, String? etag) {
+    _recent.removeWhere((_, at) => _now().difference(at) >= recentWindow);
+    final local = _local;
+    if (local == null) return LocalTree(tree: server, etag: etag, have: const {});
+    final mine = {for (final n in local.tree.notes) n.id: n};
+    var kept = false;
+    final notes = <NoteMeta>[];
+    final listed = <String>{};
+    for (final n in server.notes) {
+      listed.add(n.id);
+      final m = mine[n.id];
+      if (m != null && m.version > n.version) {
+        notes.add(m);
+        kept = true;
+      } else {
+        notes.add(n);
+      }
+    }
+    for (final m in local.tree.notes) {
+      if (!listed.contains(m.id) && _isRecent(m.id)) {
+        notes.add(m);
+        kept = true;
+      }
+    }
+    // (Folders of kept notes come from their paths.)
+    return LocalTree(
+      tree: kept ? Tree(folders: server.folders, notes: notes) : server,
+      etag: kept ? null : etag,
+      have: local.have,
+    );
   }
 
   /// Drops held notes that left the tree, unless the outbox still has them.
@@ -596,14 +777,14 @@ class VaultSync {
 
   /// Hold [notes] as the server's current copies.
   Future<void> _keep(List<Note> notes) async {
-    await store.writeNotes(notes);
+    final newer = await store.writeNewerNotes(notes);
     final local = _local;
     if (local == null) return;
-    _local = LocalTree(
-      tree: local.tree,
-      etag: local.etag,
-      have: {...local.have, for (final n in notes) n.id: n.version},
-    );
+    final have = {...local.have};
+    for (final n in newer) {
+      if ((have[n.id] ?? -1) < n.version) have[n.id] = n.version;
+    }
+    _local = LocalTree(tree: local.tree, etag: local.etag, have: have);
     await store.writeTree(_local!);
   }
 
@@ -639,6 +820,7 @@ class VaultSync {
   Future<void> _keepCreated(Note note) => _putInTree(note);
 
   Future<void> _putInTree(Note note) async {
+    _recent[note.id] = _now();
     await store.writeNotes([note]);
     final local = _local ?? const LocalTree(tree: Tree(folders: [], notes: []), etag: null, have: {});
     final old = local.tree.notes.where((n) => n.id == note.id).firstOrNull;
@@ -665,8 +847,12 @@ class VaultSync {
     if (shown && tree != null) _emitTree(tree!);
   }
 
-  Future<void> _persistOutbox() async {
-    await store.writeOutbox(List.of(_outbox));
+  /// Changes the outbox where it is stored, as one read-modify-write in the vault's queue
+  /// ([change] returns the new list, or null for no change), and takes the result as this
+  /// engine's copy. Never writes a snapshot of its own: another engine on the same store
+  /// (one still shutting down) must not lose entries or bring back finished ones.
+  Future<void> _update(List<OutboxEntry>? Function(List<OutboxEntry> list) change) async {
+    _outbox = [...await store.updateOutbox(change)];
     _emitStatus();
   }
 

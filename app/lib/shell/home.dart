@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
 import '../api/models.dart';
+import '../auth/auth.dart';
 import '../features/share_in/incoming_share.dart';
 import '../features/share_in/save_to_notes_screen.dart';
 import '../providers.dart';
+import 'account_menu.dart';
 import 'vault_page.dart';
 import 'vault_picker.dart';
 
@@ -38,20 +40,38 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     });
   }
 
+  /// M10: back in the foreground, every vault's waiting changes are sent (not only the
+  /// open vault's); in the background, nothing is retried.
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void initState() {
     super.initState();
     _maybeOpenShare();
+    _lifecycle = AppLifecycleListener(
+      onResume: () => ref.read(syncHubProvider)?.setResumed(true),
+      onPause: () => ref.read(syncHubProvider)?.setResumed(false),
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     ref.listen(meProvider, (prev, next) {
       if (next.error is UnauthorizedException && prev?.error is! UnauthorizedException) {
-        ref.read(authProvider).signOut();
+        // The API client has already ended the session; this only makes sure.
+        ref.read(authProvider).signOut(reason: SignOutReason.expired);
       }
       if (next.hasValue) _maybeOpenShare();
     });
+    // The session's sync engines start with /me (replaying what other vaults kept), also
+    // when no vault is open.
+    ref.listen(syncHubProvider, (_, _) {});
     ref.listen(pendingShareProvider, (_, next) {
       if (next != null) _maybeOpenShare();
     });
@@ -93,7 +113,7 @@ class _LoadError extends ConsumerWidget {
                 spacing: 12,
                 children: [
                   FilledButton(onPressed: () => ref.invalidate(meProvider), child: const Text('Retry')),
-                  OutlinedButton(onPressed: () => ref.read(authProvider).signOut(), child: const Text('Sign out')),
+                  OutlinedButton(onPressed: () => signOutConfirmed(context, ref), child: const Text('Sign out')),
                 ],
               ),
             ],

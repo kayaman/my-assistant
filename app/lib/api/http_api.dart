@@ -70,8 +70,9 @@ class HttpNotesApi implements NotesApi {
       if (res.statusCode == 401) {
         if (_accountDeleted(res)) return _onAccountDeleted();
         // A freshly refreshed token is still refused: the session is unusable. Signing out
-        // sends the AuthGate back to the sign-in screen.
-        await auth.signOut();
+        // sends the AuthGate back to the sign-in screen; not the user's choice, so offline
+        // edits are kept for when they sign in again.
+        await auth.signOut(reason: SignOutReason.expired);
         throw UnauthorizedException();
       }
     }

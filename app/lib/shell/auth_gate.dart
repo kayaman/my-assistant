@@ -1,12 +1,15 @@
 // Root of the app: restores the session, then shows sign-in or the vault home depending on
 // AuthService.states. Any transition to SignedOut (explicit sign-out, a failed refresh, or
-// the API giving up after a 401) pops everything back to this route.
+// the API giving up after a 401) pops everything back to this route. Only the user's own
+// sign-out (and a deleted account) drops the offline copy: an expired session keeps it, so
+// unsent edits go out once the same user signs in again.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../auth/auth.dart';
+import '../offline/offline_store.dart';
 import '../providers.dart';
 import '../settings/app_settings.dart';
 import 'home.dart';
@@ -34,8 +37,10 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     _auth.restore().catchError((Object _) {}).whenComplete(() {
       if (!mounted) return;
       // Nobody is signed in: offline copies left behind (a crash between sign-out and the
-      // wipe) go now.
-      if (_auth.current is SignedOut) _wipeOffline();
+      // wipe) go now, except unsent edits, which wait for their user to sign in again.
+      final now = _auth.current;
+      if (now is SignedOut) _offline((o) => o.prune());
+      _session(now);
       setState(() {
         _restoring = false;
         _state = _auth.current;
@@ -50,10 +55,13 @@ class _AuthGateState extends ConsumerState<AuthGate> {
     if (s is SignedOut && old is SignedOut && (old.accountDeleted || !s.accountDeleted)) return;
     if (s is SignedOut) {
       Navigator.of(context).popUntil((r) => r.isFirst);
+      // The session's sync engines stop.
+      _session(s);
       // Recents and the share vault belong to the account; a deleted account keeps nothing.
       unawaited(ref.read(settingsProvider.notifier).signedOut(accountDeleted: s.accountDeleted));
-      // Local vault copies and unsent offline writes belong to the account too.
-      _wipeOffline();
+      // Local vault copies and unsent offline writes belong to the account too, but only
+      // the user's own choice drops them; an expired session keeps them for its return.
+      if (s.dropsLocalData) _wipeOffline(ref.read(meProvider).value?.userId);
     }
     // Reload /me on entering SignedIn, so a new user never sees the previous user's
     // vaults. (Invalidating on sign-out instead would refetch while HomeScreen is still
@@ -63,14 +71,33 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       // Local vault overrides (settings, pins) belong to the previous session.
       ref.invalidate(vaultSettingsOverrideProvider);
       ref.invalidate(pinsOverrideProvider);
+      _session(s);
     }
     setState(() => _state = s);
   }
 
-  void _wipeOffline() {
+  /// Sync engines run for the signed-in user only (and only once /me names them).
+  void _session(AuthState s) {
+    final session = ref.read(syncSessionProvider.notifier);
+    switch (s) {
+      case SignedIn(:final email):
+        session.signedIn(email);
+      case SignedOut():
+        session.signedOut();
+    }
+  }
+
+  /// Drops the copies of the user who just left ([userId], else the one the cached /me
+  /// names); other users' unsent edits stay.
+  void _wipeOffline(String? userId) => _offline((o) async {
+        final who = userId ?? (await o.readMe())?.userId;
+        await (who == null ? o.prune() : o.wipeUser(who));
+      });
+
+  void _offline(Future<void> Function(OfflineStorage) op) {
     final offline = ref.read(offlineStorageProvider);
     if (offline == null) return;
-    unawaited(offline.wipe().catchError((Object e) => debugPrint('could not wipe the offline copy: $e')));
+    unawaited(op(offline).catchError((Object e) => debugPrint('could not clean up the offline copy: $e')));
   }
 
   @override

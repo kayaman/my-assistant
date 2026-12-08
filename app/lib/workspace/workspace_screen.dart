@@ -112,8 +112,13 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     ref.listenManual<VaultSync?>(vaultSyncProvider(_vault.id), (prev, next) {
       prev?.setActive(false);
       next?.setActive(_resumed);
+      _engine = next;
     }, fireImmediately: true);
   }
+
+  /// The engine this workspace made active; it outlives the workspace (one per vault for
+  /// the session), so it is made inactive again on leaving.
+  VaultSync? _engine;
 
   /// Back in the foreground: others may have changed the vault meanwhile.
   void _onResume() {
@@ -150,6 +155,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   @override
   void dispose() {
+    _engine?.setActive(false);
     _lifecycle.dispose();
     super.dispose();
   }
@@ -970,14 +976,22 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     final online = sync?.online ?? true;
     String hint(String label) => online ? label : '$label ($onlineOnlyHint)';
     final wide = MediaQuery.sizeOf(context).width >= wideLayoutBreakpoint;
-    final strip = !wide && sync != null && describeSync(sync) != null;
+    // Changes from offline still waiting in the other vaults (replayed in the background).
+    final elsewhere = (ref.watch(pendingByVaultProvider).value ?? const {})
+        .entries
+        .where((e) => e.key != _vault.id)
+        .fold<int>(0, (a, e) => a + e.value);
+    final strip = !wide && sync != null && describeSync(sync, elsewhere: elsewhere) != null;
     final appBar = AppBar(
       title: Text(_vault.name),
       bottom: strip
-          ? PreferredSize(preferredSize: const Size.fromHeight(28), child: SyncStatusChip(status: sync, banner: true))
+          ? PreferredSize(
+              preferredSize: const Size.fromHeight(28),
+              child: SyncStatusChip(status: sync, elsewhere: elsewhere, banner: true),
+            )
           : null,
       actions: [
-        if (wide && sync != null) SyncStatusChip(status: sync),
+        if (wide && sync != null) SyncStatusChip(status: sync, elsewhere: elsewhere),
         IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: _openSearch),
         if (_canEdit) IconButton(tooltip: 'Today’s note', icon: const Icon(Icons.today), onPressed: _openDaily),
         if (wide) ...[
@@ -1029,18 +1043,36 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 }
 
 /// What the sync status says: (icon, label, tooltip), or null when there is nothing to
-/// say (online, nothing waiting).
-(IconData, String, String)? describeSync(SyncStatus s) {
-  final waiting = s.pending - s.conflicts;
+/// say (online, nothing waiting). [elsewhere]: changes waiting in other vaults, shown when
+/// this vault has nothing to say.
+(IconData, String, String)? describeSync(SyncStatus s, {int elsewhere = 0}) =>
+    _describeVault(s) ??
+    (elsewhere > 0
+        ? (
+            Icons.cloud_upload_outlined,
+            '$elsewhere waiting in other vaults',
+            'Changes made offline in other vaults are sent in the background.',
+          )
+        : null);
+
+(IconData, String, String)? _describeVault(SyncStatus s) {
+  final waiting = s.pending - s.conflicts - s.failed;
   if (!s.online) {
     return (
       Icons.cloud_off,
-      s.pending == 0 ? 'Offline' : 'Offline · ${s.pending} waiting',
+      s.pending - s.failed <= 0 ? 'Offline' : 'Offline · ${s.pending - s.failed} waiting',
       'No connection. Notes open from this device; edits and new notes are kept here '
           'and sent when you are back online.',
     );
   }
   if (waiting > 0) return (Icons.sync, 'Syncing…', 'Sending changes made offline.');
+  if (s.failed > 0) {
+    return (
+      Icons.error_outline,
+      '${s.failed} couldn’t sync',
+      'The server refused changes made offline. Open the note to copy or discard them.',
+    );
+  }
   if (s.conflicts > 0) {
     return (
       Icons.warning_amber,
@@ -1055,13 +1087,16 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 /// ([banner]) on phones, where the app bar has no room left. Nothing while online with
 /// nothing waiting.
 class SyncStatusChip extends StatelessWidget {
-  const SyncStatusChip({super.key, required this.status, this.banner = false});
+  const SyncStatusChip({super.key, required this.status, this.elsewhere = 0, this.banner = false});
   final SyncStatus status;
+
+  /// Changes waiting in other vaults.
+  final int elsewhere;
   final bool banner;
 
   @override
   Widget build(BuildContext context) {
-    final shown = describeSync(status);
+    final shown = describeSync(status, elsewhere: elsewhere);
     if (shown == null) return const SizedBox.shrink();
     final (icon, label, tip) = shown;
     final scheme = Theme.of(context).colorScheme;

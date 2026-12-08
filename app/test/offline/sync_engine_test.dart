@@ -84,6 +84,39 @@ void open(FakeAsync async, VaultSync e) {
 
 const offline = SocketException('no network');
 
+/// A store whose reads of notes wait for [gate] while one is set (to interleave work with
+/// an engine's awaits).
+class GatedStore implements VaultStore {
+  GatedStore(this.inner);
+  final VaultStore inner;
+  Completer<void>? gate;
+
+  @override
+  Future<Note?> readNote(String id) async {
+    final g = gate;
+    if (g != null) await g.future;
+    return inner.readNote(id);
+  }
+
+  @override
+  Future<LocalTree?> readTree() => inner.readTree();
+  @override
+  Future<void> writeTree(LocalTree tree) => inner.writeTree(tree);
+  @override
+  Future<void> writeNotes(List<Note> notes) => inner.writeNotes(notes);
+  @override
+  Future<List<Note>> writeNewerNotes(List<Note> notes) => inner.writeNewerNotes(notes);
+  @override
+  Future<void> deleteNotes(List<String> ids) => inner.deleteNotes(ids);
+  @override
+  Future<List<OutboxEntry>> readOutbox() => inner.readOutbox();
+  @override
+  Future<void> writeOutbox(List<OutboxEntry> entries) => inner.writeOutbox(entries);
+  @override
+  Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change) =>
+      inner.updateOutbox(change);
+}
+
 void main() {
   setUpAll(() {
     registerFallbackValue(<String>[]);
@@ -230,6 +263,109 @@ void main() {
         expect(n1, isNull);
         expect(n2!.body, 'mine');
         expect(events.whereType<NoteGone>().map((g) => g.noteId), ['n1']);
+        e.dispose();
+      });
+    });
+
+    test('a pull right after a create keeps the new note (the server tree lags behind)', () {
+      fakeAsync((async) {
+        setServer([note('n1')]);
+        final clock = async.getClock(DateTime.utc(2026, 12, 8));
+        final e = VaultSync(api: api, store: store, vaultId: 'v1', now: clock.now);
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        when(() => api.createNote('v1', 'New.md', body: 'fresh'))
+            .thenAnswer((_) async => note('r1', path: 'New.md', body: 'fresh'));
+        unawaited(e.create('New.md', body: 'fresh'));
+        async.flushMicrotasks();
+        // The tree (eventually consistent) changed, but doesn't list r1 yet.
+        setServer([note('n1', version: 2)], etag: '"e2"');
+        clearInteractions(api);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        expect(e.tree!.notes.map((n) => n.id), containsAll(['n1', 'r1']));
+        expect(events.whereType<NoteGone>(), isEmpty);
+        Note? r1;
+        e.readNote('r1').then((n) => r1 = n);
+        async.flushMicrotasks();
+        expect(r1!.body, 'fresh');
+        verifyNever(() => api.getNote(any(), any()));
+
+        // Still missing from the tree two minutes later: gone after all.
+        async.elapse(const Duration(minutes: 3));
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        expect(e.tree!.notes.map((n) => n.id), ['n1']);
+        expect(events.whereType<NoteGone>().map((g) => g.noteId), ['r1']);
+        e.dispose();
+      });
+    });
+
+    test('a body batch answered with an older version than saved meanwhile changes nothing back', () {
+      fakeAsync((async) {
+        setServer([note('n1', version: 4, body: 'four')]);
+        final e = engine();
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        // Another device made v5; the batch fetching it is slow.
+        setServer([note('n1', version: 5, body: 'five')], etag: '"e2"');
+        final batch = Completer<NotesBatchRes>();
+        when(() => api.notesBatch('v1', ['n1'])).thenAnswer((_) => batch.future);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        // Meanwhile: our save over v5 makes v6, and a new note is created.
+        when(() => api.saveNote('v1', 'n1', 5, 'six')).thenAnswer((_) async => Saved(meta('n1', version: 6)));
+        unawaited(e.save('n1', 5, 'six'));
+        when(() => api.createNote('v1', 'New.md', body: null)).thenAnswer((_) async => note('r1', path: 'New.md'));
+        unawaited(e.create('New.md'));
+        async.flushMicrotasks();
+        batch.complete(NotesBatchRes(notes: [note('n1', version: 5, body: 'five')], missing: const [], deferred: const []));
+        async.flushMicrotasks();
+        expect(e.tree!.notes.map((n) => (n.id, n.version)), containsAll([('n1', 6), ('r1', 1)]));
+        Note? n1;
+        e.readNote('n1').then((n) => n1 = n);
+        async.flushMicrotasks();
+        expect((n1!.version, n1!.body), (6, 'six'));
+        expect(events.whereType<NoteChanged>(), isEmpty);
+        LocalTree? held;
+        store.readTree().then((t) => held = t);
+        async.flushMicrotasks();
+        expect(held!.have['n1'], 6);
+        expect(held!.tree.notes.map((n) => n.id), contains('r1'));
+        e.dispose();
+      });
+    });
+
+    test('a tree request answered before our save keeps the saved version', () {
+      fakeAsync((async) {
+        setServer([note('n1', version: 5, body: 'five')]);
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        // The tree request is in flight while a save makes version 6.
+        final tree = Completer<TreeFetch>();
+        when(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).thenAnswer((_) => tree.future);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'n1', 5, 'six')).thenAnswer((_) async => Saved(meta('n1', version: 6)));
+        unawaited(e.save('n1', 5, 'six'));
+        async.flushMicrotasks();
+        clearInteractions(api);
+        tree.complete(TreeChanged(Tree(folders: const [], notes: [meta('n1', version: 5)]), '"e2"'));
+        async.flushMicrotasks();
+        expect(e.tree!.notes.single.version, 6);
+        verifyNever(() => api.notesBatch(any(), any()));
+        Note? n1;
+        e.readNote('n1').then((n) => n1 = n);
+        async.flushMicrotasks();
+        expect((n1!.version, n1!.body), (6, 'six'));
         e.dispose();
       });
     });
@@ -574,6 +710,43 @@ void main() {
       });
     });
 
+    test('a deleted-meanwhile save keeps the right entry and the latest text when the outbox moves during the lookup', () {
+      fakeAsync((async) {
+        final gated = GatedStore(store);
+        setServer([note('n0'), note('n1', version: 3)]);
+        final e = VaultSync(api: api, store: gated, vaultId: 'v1');
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        // n0: a conflict waiting for the user (skipped by replay); n1: an offline save.
+        when(() => api.saveNote('v1', any(), any(), any())).thenThrow(offline);
+        unawaited(e.save('n0', 1, 'zero'));
+        async.flushMicrotasks();
+        unawaited(e.save('n1', 3, 'mine'));
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'n0', 1, 'zero')).thenAnswer((_) async => Conflict(note('n0', version: 2)));
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(NotFoundException(404, 'not_found'));
+        when(() => api.createNote('v1', any(), body: any(named: 'body')))
+            .thenAnswer((inv) async => note('r1', body: inv.namedArguments[#body] as String));
+        setServer([note('n0', version: 2)], etag: '"e2"');
+        gated.gate = Completer<void>();
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        expect(e.conflictFor('n0'), isNotNull);
+        // While the engine looks up n1's path: the n0 conflict is dropped and more is typed.
+        unawaited(e.dropConflict('n0'));
+        unawaited(e.save('n1', 3, 'mine, more'));
+        async.flushMicrotasks();
+        gated.gate!.complete();
+        gated.gate = null;
+        async.flushMicrotasks();
+        verify(() => api.createNote('v1', 'n1.md', body: 'mine, more')).called(1);
+        expect(e.status.pending, 0);
+        expect(e.status.error, isNull);
+        e.dispose();
+      });
+    });
+
     test('other API errors keep the entry waiting and let later entries go', () {
       fakeAsync((async) {
         setServer([note('n1', version: 3), note('n2', version: 1)]);
@@ -592,6 +765,108 @@ void main() {
         expect(e.status.pending, 1);
         expect(e.hasPending('n1'), isTrue);
         expect(e.status.error, isA<ForbiddenException>());
+        e.dispose();
+      });
+    });
+  });
+
+  group('refused for good (400/403/413)', () {
+    VaultSync queued(FakeAsync async, Object refusal) {
+      setServer([note('n1', version: 3, body: 'server')]);
+      final e = engine();
+      open(async, e);
+      unawaited(e.syncNow());
+      async.flushMicrotasks();
+      when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(offline);
+      unawaited(e.save('n1', 3, 'mine'));
+      async.flushMicrotasks();
+      when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(refusal);
+      unawaited(e.syncNow());
+      async.flushMicrotasks();
+      return e;
+    }
+
+    for (final (status, refusal) in [
+      (403, ForbiddenException(403, 'forbidden')),
+      (400, ApiException(400, 'invalid_body')),
+      (413, ApiException(413, 'too_large')),
+    ]) {
+      test('$status: the entry is marked failed, kept on disk, and never retried', () {
+        fakeAsync((async) {
+          final e = queued(async, refusal);
+          expect(e.status.failed, 1);
+          expect(e.status.pending, 1);
+          final f = e.failureFor('n1')!;
+          expect((f.failure.status, f.body, f.isCreate), (status, 'mine', false));
+          List<OutboxEntry>? stored;
+          store.readOutbox().then((o) => stored = o);
+          async.flushMicrotasks();
+          expect((stored!.single as SaveEntry).failure!.status, status);
+          clearInteractions(api);
+          unawaited(e.syncNow());
+          async.elapse(const Duration(minutes: 2));
+          verifyNever(() => api.saveNote(any(), any(), any(), any()));
+          e.dispose();
+        });
+      });
+    }
+
+    test('new edits never join a failed entry', () {
+      fakeAsync((async) {
+        final e = queued(async, ForbiddenException(403, 'forbidden'));
+        Object? err;
+        e.save('n1', 3, 'more').then<void>((_) {}, onError: (Object x) => err = x);
+        async.flushMicrotasks();
+        expect(err, isA<NoteSyncFailed>());
+        expect(e.failureFor('n1')!.body, 'mine');
+        e.dispose();
+      });
+    });
+
+    test('discard drops the entry; the note reads as the server copy again', () {
+      fakeAsync((async) {
+        final e = queued(async, ApiException(413, 'too_large'));
+        unawaited(e.discardFailed('n1'));
+        async.flushMicrotasks();
+        expect(e.failureFor('n1'), isNull);
+        expect(e.status.pending, 0);
+        expect(e.status.failed, 0);
+        Note? n;
+        e.readNote('n1').then((x) => n = x);
+        async.flushMicrotasks();
+        expect(n!.body, 'server');
+        e.dispose();
+      });
+    });
+
+    test('server errors (5xx) are retried on the next run', () {
+      fakeAsync((async) {
+        final e = queued(async, ApiException(503, 'busy'));
+        expect(e.status.failed, 0);
+        clearInteractions(api);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        verify(() => api.saveNote('v1', 'n1', 3, 'mine')).called(1);
+        e.dispose();
+      });
+    });
+
+    test('a create refused for good is marked failed too', () {
+      fakeAsync((async) {
+        final e = engine();
+        open(async, e);
+        when(() => api.createNote('v1', 'New.md', body: 'x')).thenThrow(offline);
+        unawaited(e.create('New.md', body: 'x'));
+        async.flushMicrotasks();
+        final temp = e.tree!.notes.single.id;
+        when(() => api.createNote('v1', 'New.md', body: 'x')).thenThrow(ForbiddenException(403, 'forbidden'));
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        final f = e.failureFor(temp)!;
+        expect((f.isCreate, f.body), (true, 'x'));
+        unawaited(e.discardFailed(temp));
+        async.flushMicrotasks();
+        expect(e.tree?.notes ?? const [], isEmpty);
         e.dispose();
       });
     });
@@ -783,6 +1058,48 @@ void main() {
         expect(err, isA<SocketException>());
         expect(e.status.online, isFalse);
         e.dispose();
+      });
+    });
+
+    test('two engines on one store never lose entries or bring back a finished create', () {
+      fakeAsync((async) {
+        setServer([note('n1', version: 3)]);
+        final a = engine();
+        open(async, a);
+        unawaited(a.syncNow());
+        async.flushMicrotasks();
+        when(() => api.createNote('v1', 'New.md', body: 'x')).thenThrow(offline);
+        unawaited(a.create('New.md', body: 'x'));
+        async.flushMicrotasks();
+
+        // A second engine (an old one still shutting down, or a new one) loads [create].
+        final b = engine();
+        open(async, b);
+        expect(b.status.pending, 1);
+
+        // A replays the create; B then queues an offline save from its stale snapshot.
+        when(() => api.createNote('v1', 'New.md', body: 'x')).thenAnswer((_) async => note('r1', path: 'New.md', body: 'x'));
+        unawaited(a.syncNow());
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'n1', 3, 'b text')).thenThrow(offline);
+        unawaited(b.save('n1', 3, 'b text'));
+        async.flushMicrotasks();
+
+        List<OutboxEntry>? stored;
+        store.readOutbox().then((o) => stored = o);
+        async.flushMicrotasks();
+        expect(stored!.map((e) => (e.runtimeType, e.noteId)), [(SaveEntry, 'n1')]);
+        expect(b.status.pending, 1);
+
+        // And A's next write keeps B's entry.
+        when(() => api.saveNote('v1', 'r1', 1, 'a text')).thenThrow(offline);
+        unawaited(a.save('r1', 1, 'a text'));
+        async.flushMicrotasks();
+        store.readOutbox().then((o) => stored = o);
+        async.flushMicrotasks();
+        expect(stored!.map((e) => e.noteId), ['n1', 'r1']);
+        a.dispose();
+        b.dispose();
       });
     });
 
