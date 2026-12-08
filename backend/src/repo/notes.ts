@@ -32,6 +32,7 @@ export function toMeta(i: Record<string, unknown>): NoteMeta {
     version: i.version as number,
     updatedAt: i.updatedAt as string,
     updatedBy: i.updatedBy as string,
+    ...(typeof i.publicToken === 'string' ? { publicToken: i.publicToken } : {}),
   };
 }
 
@@ -441,6 +442,7 @@ export async function saveNote(
     version,
     updatedAt: now,
     updatedBy: sub,
+    ...(cur.publicToken ? { publicToken: cur.publicToken } : {}),
   };
 }
 

@@ -262,20 +262,24 @@ export async function listFiles(v: string): Promise<FileMeta[]> {
   return items.map(toFileMeta).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export async function fileUrl(v: string, id: string, download: boolean): Promise<FileUrlRes> {
-  const item = await getFileItem(v, id);
-  if (item.status !== 'ready') throw new HttpError(409, 'upload_missing');
+/** A URL_TTL presigned GET of a file's object, with downloadHeaders' disposition and type. */
+export function signedFileUrl(v: string, item: FileItem, download: boolean): Promise<string> {
   const h = downloadHeaders(item.name, item.contentType, download);
-  const expiresAt = new Date(Date.now() + URL_TTL * 1000).toISOString();
-  const url = await getSignedUrl(
+  return getSignedUrl(
     s3,
     new GetObjectCommand({
       Bucket: BUCKET,
-      Key: fileObjectKey(v, id),
+      Key: fileObjectKey(v, item.id),
       ResponseContentDisposition: h.disposition,
       ResponseContentType: h.contentType,
     }),
     { expiresIn: URL_TTL },
   );
-  return { url, expiresAt };
+}
+
+export async function fileUrl(v: string, id: string, download: boolean): Promise<FileUrlRes> {
+  const item = await getFileItem(v, id);
+  if (item.status !== 'ready') throw new HttpError(409, 'upload_missing');
+  const expiresAt = new Date(Date.now() + URL_TTL * 1000).toISOString();
+  return { url: await signedFileUrl(v, item, download), expiresAt };
 }

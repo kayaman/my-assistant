@@ -7,6 +7,7 @@ import type {
   Note,
   NoteMeta,
   PinsRes,
+  PublishRes,
   TagsRes,
   TrashRes,
   Tree,
@@ -30,6 +31,7 @@ import {
   saveNote,
   tagCounts,
 } from '../repo/notes';
+import { publishNote, unpublishNote } from '../repo/publish';
 import {
   emptyTrash,
   listTrash,
@@ -172,6 +174,19 @@ export const routes: Record<string, Route> = {
     await removeMember(vault(c), c.sub, role, c.params.memberKey ?? '');
     return empty(204);
   },
+  // M9: public links (repo/publish.ts; the public routes are handlers/public.ts).
+  'POST /api/vaults/{vaultId}/notes/{noteId}/publish': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    const res: PublishRes = await publishNote(vault(c), note(c));
+    return json(200, res);
+  },
+
+  'DELETE /api/vaults/{vaultId}/notes/{noteId}/publish': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    await unpublishNote(vault(c), note(c));
+    return empty(204);
+  },
+
   // M9: trash (repo/trash.ts).
   'GET /api/vaults/{vaultId}/trash': async (c) => {
     await requireRole(vault(c), c.sub, 'viewer');
