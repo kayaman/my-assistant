@@ -215,10 +215,9 @@ export class NotesStack extends Stack {
       ],
       oAuth: {
         flows: { authorizationCodeGrant: true },
+        // McpFn identifies the caller by sub only: no email/profile in MCP tokens.
         scopes: [
           cognito.OAuthScope.OPENID,
-          cognito.OAuthScope.EMAIL,
-          cognito.OAuthScope.PROFILE,
           cognito.OAuthScope.resourceServer(mcpResourceServer, mcpNotesScope),
         ],
         callbackUrls: [

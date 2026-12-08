@@ -92,7 +92,7 @@ describe('bearer auth', () => {
   }
 
   it('valid token without the MCP scope: 403 insufficient_scope', async () => {
-    const res = await post({ authorization: `Bearer ${token({ scope: 'openid email' })}` });
+    const res = await post({ authorization: `Bearer ${token({ scope: 'openid' })}` });
     expect(res.status).toBe(403);
     expect(JSON.parse(res.body)).toEqual({ error: 'insufficient_scope' });
     expect(res.headers['www-authenticate']).toBe(`${challenge}, error="insufficient_scope"`);

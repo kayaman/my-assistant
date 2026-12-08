@@ -96,14 +96,15 @@ describe('MCP auth (Cognito)', () => {
     expect(scopes).toContain('https://notes.magj.dev/mcp/notes');
   }, 60_000);
 
-  it('McpClient: public, code grant only, openid/email/profile + the MCP scope', () => {
+  // McpFn only uses sub: email/profile would just widen what an MCP token carries.
+  it('McpClient: public, code grant only, openid + the MCP scope (no email/profile)', () => {
     const [, c] = mcpClient();
     const p = c.Properties;
     expect(p.GenerateSecret).toBe(false);
     expect(p.AllowedOAuthFlows).toEqual(['code']);
     expect(p.AllowedOAuthFlowsUserPoolClient).toBe(true);
     expect(p.AllowedOAuthScopes.map((s: unknown) => scopeName(t, s)).sort()).toEqual(
-      ['email', 'openid', 'profile', SCOPE].sort(),
+      ['openid', SCOPE].sort(),
     );
   });
 
