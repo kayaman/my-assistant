@@ -12,6 +12,8 @@ import type {
   CreateFolderReq,
   CreateNoteReq,
   CreateVaultReq,
+  DeleteAccountReq,
+  DeleteAccountRes,
   FileMeta,
   FilesRes,
   FileUrlRes,
@@ -30,6 +32,7 @@ import type {
   Tree,
   VaultSummary,
 } from '@notes/core';
+import { notifyAccountDeleted } from './accountEvents';
 import { apiFetch } from './auth';
 
 export type Fetcher = (path: string, init?: RequestInit) => Promise<Response>;
@@ -43,6 +46,10 @@ export class ApiError extends Error {
     this.name = 'ApiError';
   }
 }
+/** 400 { error: 'confirm_mismatch' }: DELETE /api/me with a confirm that isn't the account email. */
+export class ConfirmMismatchError extends ApiError {}
+/** 401 { error: 'account_deleted' }: the account was deleted (here or on another device). */
+export class AccountDeletedError extends ApiError {}
 /** 403: role too low or not a member of the vault. */
 export class ForbiddenError extends ApiError {}
 export class NotFoundError extends ApiError {}
@@ -67,6 +74,15 @@ async function errorFor(res: Response): Promise<ApiError> {
     // non-JSON error body: keep the status text
   }
   switch (res.status) {
+    case 400:
+      return code === 'confirm_mismatch'
+        ? new ConfirmMismatchError(res.status, code)
+        : new ApiError(res.status, code);
+    case 401:
+      if (code !== 'account_deleted') return new ApiError(res.status, code);
+      // Any route can say this; the app ends the session locally instead of re-signing in.
+      notifyAccountDeleted();
+      return new AccountDeletedError(res.status, code);
     case 403:
       return new ForbiddenError(res.status, code);
     case 404:
@@ -130,6 +146,12 @@ export function createApi(fetcher: Fetcher) {
 
   return {
     me: () => get<Me>('/api/me'),
+    /**
+     * Deletes the signed-in account: owned vaults go for everyone, shared ones are left.
+     * `confirm` must be the account email (case-insensitive), else ConfirmMismatchError.
+     */
+    deleteAccount: (confirm: string) =>
+      write<DeleteAccountRes>('DELETE', '/api/me', { confirm } satisfies DeleteAccountReq),
     createVault: (req: CreateVaultReq) => write<VaultSummary>('POST', '/api/vaults', req),
     renameVault: (vaultId: string, req: RenameVaultReq) =>
       write<VaultSummary>('PATCH', vault(vaultId), req),

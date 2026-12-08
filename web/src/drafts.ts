@@ -20,7 +20,7 @@ const PREFIX = 'notes.draft.';
 const keyOf = (vaultId: string, noteId: string) =>
   `${PREFIX}${encodeURIComponent(vaultId)}/${encodeURIComponent(noteId)}`;
 
-function defaultStorage(): DraftStorage | undefined {
+function defaultStorage(): Storage | undefined {
   try {
     return globalThis.localStorage;
   } catch {
@@ -81,6 +81,28 @@ export function clearDraft(
   } catch {
     // nothing to do
   }
+}
+
+export type KeyedStorage = Pick<Storage, 'length' | 'key' | 'removeItem'>;
+
+/** Removes every key starting with `prefix`. Best effort: storage errors are swallowed. */
+export function removeKeysWithPrefix(storage: KeyedStorage | undefined, prefix: string): void {
+  if (!storage) return;
+  try {
+    const doomed: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (k?.startsWith(prefix)) doomed.push(k);
+    }
+    for (const k of doomed) storage.removeItem(k);
+  } catch {
+    // storage disabled or throwing: nothing more to do
+  }
+}
+
+/** Removes every stored draft, e.g. when the account is deleted. */
+export function clearAllDrafts(storage: KeyedStorage | undefined = defaultStorage()): void {
+  removeKeysWithPrefix(storage, PREFIX);
 }
 
 export type DraftOnOpen = { kind: 'none' } | { kind: 'drop' } | { kind: 'offer'; draft: Draft };
