@@ -1599,3 +1599,187 @@ describe('structure while offline', () => {
     expect(await t.engine.blocked('v', 'other')).toBe(false);
   });
 });
+
+describe('replay write-backs never lose what was queued meanwhile', () => {
+  /** Online first sync (notes held locally), then offline. */
+  async function offline(...paths: string[]) {
+    const t = setup();
+    const notes = paths.map((p) => t.server.add(p, `${p} body`));
+    await t.engine.sync();
+    t.net.online = false;
+    return { ...t, notes };
+  }
+  const back = async (t: { net: { online: boolean }; server: FakeServer; engine: SyncEngine }) => {
+    t.net.online = true;
+    t.server.calls = [];
+    await t.engine.sync();
+  };
+
+  /**
+   * Once armed, the engine's next call into the store completes and then `during` runs
+   * before the engine sees the result: the worst moment for an autosave to commit (after a
+   * read the engine might act on, before its write-back).
+   */
+  function afterNextStoreCall(store: LocalStore, during: () => Promise<void>) {
+    let armed = false;
+    const s = store as unknown as Record<string, unknown>;
+    for (const [k, real] of Object.entries(s)) {
+      if (typeof real !== 'function' || k === 'close') continue;
+      s[k] = async (...args: unknown[]) => {
+        const r = await (real as (...a: unknown[]) => Promise<unknown>)(...args);
+        if (armed) {
+          armed = false;
+          await during();
+        }
+        return r;
+      };
+    }
+    return () => {
+      armed = true;
+    };
+  }
+
+  /** The text is on the server, still queued, or kept as a draft. */
+  async function kept(t: Awaited<ReturnType<typeof offline>>, text: string): Promise<boolean> {
+    const queued = (await t.store.outbox()).some((i) => 'body' in i.entry && i.entry.body === text);
+    const sent = [...t.server.notes.values()].some((n) => n.body === text);
+    const draft = [...t.drafts.values()].some((d) => d.body === text);
+    return queued || sent || draft;
+  }
+
+  it('a move dropped for a rename elsewhere keeps text typed as it is dropped', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    t.server.rename(a.id, 'Theirs.md');
+    const arm = afterNextStoreCall(t.store, () => t.store.queueSave('v', a.id, 1, 'typed'));
+    const real = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async (...args) => {
+      const r = await real(...args);
+      if (args[3].path !== undefined) arm();
+      return r;
+    };
+    await back(t);
+    expect(t.server.notes.get(a.id)).toMatchObject({ path: 'Theirs.md' });
+    expect(await kept(t, 'typed')).toBe(true);
+  });
+
+  it('a move rebased after a second conflict keeps text typed as it is rebased', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    t.server.edit(a.id, 'theirs');
+    const arm = afterNextStoreCall(t.store, () => t.store.queueSave('v', a.id, 1, 'typed'));
+    const real = t.server.saveNote.bind(t.server);
+    let n = 0;
+    t.server.saveNote = async (...args) => {
+      if (++n === 2) t.server.edit(a.id, 'theirs again'); // races our retry
+      const r = await real(...args);
+      if (n === 2) arm();
+      return r;
+    };
+    await back(t);
+    expect(await kept(t, 'typed')).toBe(true);
+  });
+
+  it('a text conflict keeps text typed as the conflict is written back', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.save('v', a.id, 1, 'mine');
+    t.server.edit(a.id, 'theirs');
+    const arm = afterNextStoreCall(t.store, () => t.store.queueSave('v', a.id, 1, 'typed'));
+    const real = t.server.saveNote.bind(t.server);
+    let n = 0;
+    t.server.saveNote = async (...args) => {
+      const r = await real(...args);
+      if (++n === 1) arm();
+      return r;
+    };
+    await back(t);
+    expect(await kept(t, 'typed')).toBe(true);
+    expect(t.server.notes.get(a.id)).toMatchObject({ body: 'theirs' });
+  });
+
+  it('text for a note trashed elsewhere keeps text typed as it becomes a create', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.save('v', a.id, 1, 'mine');
+    t.server.trash(a.id);
+    const arm = afterNextStoreCall(t.store, () => t.store.queueSave('v', a.id, 1, 'typed'));
+    const real = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async (...args) => {
+      try {
+        return await real(...args);
+      } finally {
+        arm();
+      }
+    };
+    await back(t);
+    expect(await kept(t, 'typed')).toBe(true);
+  });
+
+  it('a delete that went keeps text typed as it is written back', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueDelete('v', a.id, { version: 1, path: 'A.md' });
+    const arm = afterNextStoreCall(t.store, () => t.store.queueSave('v', a.id, 1, 'typed'));
+    const real = t.server.deleteNote.bind(t.server);
+    t.server.deleteNote = async (...args) => {
+      const r = await real(...args);
+      arm();
+      return r;
+    };
+    await back(t);
+    expect(await kept(t, 'typed')).toBe(true);
+  });
+
+  it('a second rename made while the first is being sent still lands', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.move('v', a.id, 1, 'First.md');
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let out = () => {};
+    const sent = new Promise<void>((r) => {
+      out = r;
+    });
+    const real = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async (...args) => {
+      out();
+      await gate;
+      return real(...args);
+    };
+    t.net.online = true;
+    const run = t.engine.sync();
+    await sent;
+    await t.engine.move('v', a.id, 1, 'Second.md');
+    t.server.saveNote = real;
+    release();
+    await run;
+    await t.engine.idle();
+    expect(t.server.notes.get(a.id)).toMatchObject({ path: 'Second.md' });
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('text for a note trashed elsewhere and deleted here meanwhile is not recreated', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.save('v', a.id, 1, 'mine');
+    t.server.trash(a.id);
+    const real = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async (...args) => {
+      // Deleted here while the PUT was out.
+      await t.store.queueDelete('v', a.id, { version: 1, path: 'A.md' });
+      return real(...args);
+    };
+    await back(t);
+    expect(t.server.ops()).not.toContain('create');
+    expect([...t.server.notes.values()]).toEqual([]);
+    expect(t.events.filter((e) => e.kind === 'recreated')).toEqual([]);
+    expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+    expect(await t.store.outbox()).toEqual([]);
+    expect(await t.store.getNote('v', a.id)).toBeUndefined();
+  });
+});

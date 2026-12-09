@@ -427,6 +427,36 @@ kbd {
 .sync-chip.error i {
   background: var(--danger);
 }
+/* M11a: the chip opens the list of refused folder changes. */
+.sync-chip-btn {
+  border: 0;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.sync-chip-btn:hover {
+  text-decoration: underline;
+}
+.failed-folders {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.failed-folders li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.4rem 0;
+}
+.failed-folders .failed-folder-path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.failed-folders small {
+  display: block;
+  color: var(--muted);
+}
 .menu-item:disabled,
 .nav-row:disabled,
 .icon-btn:disabled {

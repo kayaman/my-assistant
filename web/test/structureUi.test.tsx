@@ -15,6 +15,7 @@ const fake = vi.hoisted(() => ({
   engine: undefined as unknown,
   status: undefined as unknown,
   me: undefined as unknown,
+  restore: undefined as unknown,
 }));
 
 vi.mock('../src/offline/useSync', () => ({
@@ -36,6 +37,7 @@ vi.mock('../src/api', async (orig) => {
         if (name === 'listFiles') return async () => ({ files: [] });
         if (name === 'members') return async () => ({ members: [] });
         if (name === 'me') return async () => fake.me;
+        if (name === 'restoreTrashedNote') return fake.restore;
         return async () => {
           throw new Error(`api.${String(name)} isn't expected here`);
         };
@@ -88,7 +90,19 @@ function fakeEngine(opts: { online?: boolean; tree?: Tree } = {}) {
       note: note(id, tree.notes.find((n) => n.id === id)?.path ?? 'X.md'),
       pending: false,
     })),
+    readNote: vi.fn(
+      async (_v: string, id: string): Promise<{ note: Note; pending: boolean } | undefined> => ({
+        note: note(id, tree.notes.find((n) => n.id === id)?.path ?? 'X.md'),
+        pending: false,
+      }),
+    ),
     failedFor: vi.fn(async () => []),
+    failedFolders: vi.fn(
+      async (): Promise<
+        { vaultId: string; seq: number; kind: 'mkdir' | 'rmdir'; path: string }[]
+      > => [],
+    ),
+    discardFailed: vi.fn(async (): Promise<Note | undefined> => undefined),
     save: vi.fn(async () => ({ kind: 'queued' })),
     create: vi.fn(),
     move: vi.fn(async () => ({ kind: 'queued' })),
@@ -371,5 +385,75 @@ describe('structure changes offline', () => {
     await click(del);
     await click(byText('Delete folder'));
     expect(engine.deleteFolder).toHaveBeenCalledWith('v', 'Empty');
+  });
+});
+
+describe('M11a final fixes', () => {
+  it('undo of a note made offline whose create went restores it from the server trash', async () => {
+    const engine = fakeEngine({ tree: { folders: [], notes: [meta('tmp-1', 'New.md', 0)] } });
+    engine.undoTrash.mockResolvedValue(false);
+    const restore = vi.fn(async () => meta('n7', 'New.md'));
+    fake.restore = restore;
+    await render(engine, '/v/v/n/tmp-1');
+    await openNoteMenu();
+    await click(byText('Move to trash'));
+    // The create reached the server meanwhile, then the delete did: it is in the trash.
+    engine.resolve = (_v: string, id: string) => (id === 'tmp-1' ? 'n7' : id);
+    await click(byText('Undo'));
+    expect(restore).toHaveBeenCalledWith('v', 'n7');
+    expect(toast()).not.toContain('Couldn’t undo');
+  });
+
+  it('a pull of the open note keeps showing its pending move', async () => {
+    const engine = fakeEngine();
+    // Renamed offline while open: the editor holds no unsent text, the overlay the new path.
+    const pendingMove = async (_v: string, id: string) => ({
+      note: note(id, 'Moved.md'),
+      pending: false,
+    });
+    engine.loadNote.mockImplementation(pendingMove);
+    engine.readNote.mockImplementation(async (_v: string, id: string) => ({
+      note: note(id, 'Moved.md'),
+      pending: true,
+    }));
+    await render(engine);
+    const title = () => document.querySelector<HTMLInputElement>('input.note-title')?.value;
+    expect(title()).toBe('Moved');
+    const seen: (string | undefined)[] = [];
+    const watch = new MutationObserver(() => seen.push(title()));
+    watch.observe(document.body, { subtree: true, childList: true, attributes: true });
+    await act(async () =>
+      engine.emit({ kind: 'remote', vaultId: 'v', note: { ...note('n1', 'Plan.md'), version: 4 } }),
+    );
+    await settle();
+    watch.disconnect();
+    expect(title()).toBe('Moved');
+    expect(seen).not.toContain('Plan');
+  });
+
+  it('a refused folder change is listed from the sync chip and can be discarded', async () => {
+    const engine = fakeEngine({ online: true });
+    engine.status.failed = 1;
+    let failed = [{ vaultId: 'v', seq: 7, kind: 'mkdir' as const, path: 'Proj' }];
+    engine.failedFolders.mockImplementation(async () => failed);
+    engine.discardFailed.mockImplementation(async () => {
+      failed = [];
+      fake.status = { ...engine.status, failed: 0, lastSyncedAt: 1 };
+      return undefined;
+    });
+    await render(engine, '/v/v');
+    const chip = () => document.querySelector<HTMLElement>('.sync-chip');
+    expect(chip()?.tagName).toBe('BUTTON');
+    expect(chip()?.title).toContain('folder');
+    await click(chip() ?? undefined);
+    const dialog = document.querySelector('dialog');
+    expect(dialog?.textContent).toContain('Folder changes that couldn’t sync');
+    expect(dialog?.textContent).toContain('Proj');
+    expect(dialog?.textContent).toContain('New folder');
+    await click(byText('Discard'));
+    expect(engine.discardFailed).toHaveBeenCalledWith('v', 7);
+    expect(document.querySelector('dialog')).toBeNull();
+    expect(chip()?.tagName).toBe('SPAN');
+    expect(chip()?.textContent).toBe('Synced');
   });
 });

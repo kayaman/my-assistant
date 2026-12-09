@@ -312,19 +312,23 @@ describe('offline store: structure', () => {
     s.close();
   });
 
-  it('ackPath removes the record, or keeps the remaining body rebased', async () => {
+  it('modifyEntry rewrites, removes or leaves a record in one transaction', async () => {
     const s = openLocalStore('u1');
     await s.queueMove('v', 'n1', base, 'B/y.md');
     const [a] = await s.outbox('v');
-    await s.ackPath(a?.seq ?? 0, 4, 'B/y.md');
-    expect(await entries(s)).toEqual([]);
-    await s.queueMove('v', 'n2', base, 'B/z.md');
-    await s.queueSave('v', 'n2', 3, 'text');
-    const [b] = await s.outbox('v');
-    await s.ackPath(b?.seq ?? 0, 4, 'B/z.md');
-    expect(await entries(s)).toEqual([
-      { kind: 'save', noteId: 'n2', baseVersion: 4, basePath: 'B/z.md', body: 'text' },
+    const seq = a?.seq ?? 0;
+    // Text queued at the same moment lands before or after, never in between.
+    await Promise.all([
+      s.modifyEntry(seq, (e) => (e.kind === 'save' ? { ...e, baseVersion: 4 } : undefined)),
+      s.queueSave('v', 'n1', 3, 'text'),
     ]);
+    expect(await entries(s)).toEqual([
+      expect.objectContaining({ baseVersion: 4, path: 'B/y.md', body: 'text' }),
+    ]);
+    await s.modifyEntry(seq, () => undefined);
+    expect(await entries(s)).toHaveLength(1);
+    await s.modifyEntry(seq, () => null);
+    expect(await entries(s)).toEqual([]);
     s.close();
   });
 

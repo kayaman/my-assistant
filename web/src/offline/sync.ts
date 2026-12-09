@@ -606,19 +606,20 @@ export class SyncEngine {
     }
   }
 
-  /** The entry as stored now (text may have been typed while a request was out). */
-  private async latest(item: OutboxItem): Promise<OutboxEntry | undefined> {
-    return (await this.deps.store.outbox(item.vaultId)).find((i) => i.seq === item.seq)?.entry;
-  }
+  /*
+   * Every write-back below goes through `store.modifyEntry`: the record is read and
+   * rewritten in one transaction, and each decision is made on the record as stored then.
+   * The editor queues text without the sync lock, so text typed while a request was out
+   * (or between a read and a write) is never overwritten or removed with the record.
+   */
 
   /** Drop the record's pending path (the server's wins); the record goes if nothing is left. */
   private async dropPath(item: OutboxItem): Promise<void> {
-    const { store } = this.deps;
-    const e = await this.latest(item);
-    if (e?.kind !== 'save') return await store.removeEntry(item.seq);
-    const { path: _p, ...rest } = e;
-    if (rest.body === undefined && !rest.deleted) await store.removeEntry(item.seq);
-    else await store.updateEntry(item.seq, rest);
+    await this.deps.store.modifyEntry(item.seq, (e) => {
+      if (e.kind !== 'save') return undefined;
+      const { path: _p, ...rest } = e;
+      return rest.body === undefined && !rest.deleted ? null : rest;
+    });
   }
 
   /** Phase 2: the text of an existing note. */
@@ -631,16 +632,24 @@ export class SyncEngine {
       r = await api.saveNote(vaultId, e.noteId, e.baseVersion, { body: text });
     } catch (err) {
       if (err instanceof NotFoundError) {
-        // Trashed or deleted elsewhere: keep the text as a new note at the desired path.
-        const now = await this.latest(item);
-        const cur = now?.kind === 'save' ? now : e;
-        const path = cur.path ?? cur.basePath;
-        await store.updateEntry(seq, {
-          kind: 'create',
-          tempId: e.noteId,
-          path,
-          body: cur.body ?? text,
+        // Trashed or deleted elsewhere: keep the text as a new note at the desired path,
+        // unless it was deleted here too meanwhile (then it is just gone).
+        let deleted = false;
+        await store.modifyEntry(seq, (cur) => {
+          if (cur.kind !== 'save') return undefined;
+          if (cur.deleted) {
+            deleted = true;
+            return null;
+          }
+          const path = cur.path ?? cur.basePath;
+          return { kind: 'create', tempId: e.noteId, path, body: cur.body ?? text };
         });
+        if (deleted) {
+          await store.deleteNotes(vaultId, [e.noteId]);
+          this.drafts.clear(vaultId, e.noteId);
+          this.emitNote({ kind: 'gone', vaultId, noteId: e.noteId });
+          await this.emitTree(vaultId);
+        }
         return;
       }
       return await this.refuse(item, e.noteId, err);
@@ -664,25 +673,27 @@ export class SyncEngine {
     }
     // 409: the local text becomes a draft; the server's copy stays and becomes the local one.
     // A pending rename or delete stays queued, without the text.
-    const latest = await this.latest(item);
-    const now = latest?.kind === 'save' ? latest : e;
-    const body = now.body ?? text;
     const current = r.conflict.current;
-    this.drafts.stash(vaultId, e.noteId, {
-      body,
-      baseVersion: e.baseVersion,
-      savedAt: new Date().toISOString(),
-    });
-    const { body: _b, ...rest } = now;
-    if (rest.deleted) {
+    const stash = (body: string) =>
+      this.drafts.stash(vaultId, e.noteId, {
+        body,
+        baseVersion: e.baseVersion,
+        savedAt: new Date().toISOString(),
+      });
+    let body = text;
+    stash(body); // before the record changes: the text is never only in memory
+    await store.modifyEntry(seq, (now) => {
+      if (now.kind !== 'save') return undefined;
+      body = now.body ?? text;
+      const { body: _b, ...rest } = now;
       // Not rebased: the delete must still meet the newer version and keep it.
-      await store.updateEntry(seq, rest);
-    } else if (rest.path !== undefined) {
+      if (rest.deleted) return rest;
+      if (rest.path === undefined) return null;
       // Rebased, so the rename goes unless the server's path changed too (theirs wins).
-      if (current.path !== rest.basePath && rest.basePath !== FALLBACK_PATH) {
-        await store.removeEntry(seq);
-      } else await store.updateEntry(seq, { ...rest, baseVersion: current.version });
-    } else await store.removeEntry(seq);
+      if (current.path !== rest.basePath && rest.basePath !== FALLBACK_PATH) return null;
+      return { ...rest, baseVersion: current.version };
+    });
+    if (body !== text) stash(body); // typed while the PUT was out
     await store.putNotes(vaultId, [current]);
     this.emitNote({ kind: 'conflict', vaultId, noteId: e.noteId, current, body });
   }
@@ -702,15 +713,20 @@ export class SyncEngine {
     // Text typed (another tab) while the DELETE was out is never dropped with the record:
     // only the delete goes, and the text keeps its base version, so it meets the conflict
     // flow (or, the note being gone, is saved as a new note).
-    const now = await this.latest(item);
-    if (now?.kind === 'save' && now.body !== undefined && now.body !== e.body) {
-      const { deleted: _d, ...rest } = now;
-      await store.updateEntry(seq, rest);
+    let typed = false;
+    await store.modifyEntry(seq, (now) => {
+      if (now.kind === 'save' && now.body !== undefined && now.body !== e.body) {
+        typed = true;
+        const { deleted: _d, ...rest } = now;
+        return rest;
+      }
+      return null;
+    });
+    if (typed) {
       if (r.kind === 'conflict') await store.putNotes(vaultId, [r.conflict.current]);
       await this.emitTree(vaultId);
       return;
     }
-    await store.removeEntry(seq);
     if (r.kind === 'deleted') {
       await store.deleteNotes(vaultId, [e.noteId]);
       this.drafts.clear(vaultId, e.noteId);
@@ -756,14 +772,11 @@ export class SyncEngine {
         if (attempt >= 1) {
           // Rebased only while it is a bare move: text or a delete queued meanwhile must
           // still meet the newer version (phases 2 and 3), never overwrite or trash it.
-          const now = await this.latest(item);
-          if (now?.kind === 'save' && now.body === undefined && !now.deleted) {
-            await store.updateEntry(seq, {
-              ...now,
-              baseVersion: current.version,
-              basePath: current.path,
-            });
-          }
+          await store.modifyEntry(seq, (now) =>
+            now.kind === 'save' && now.body === undefined && !now.deleted
+              ? { ...now, baseVersion: current.version, basePath: current.path }
+              : undefined,
+          );
           await store.putNotes(vaultId, [current]);
           return false;
         }
@@ -783,17 +796,19 @@ export class SyncEngine {
     this.reachable = true;
     const { r, body: sent } = res;
     await store.markWritten(vaultId, [e.noteId], this.now());
-    const now = await this.latest(item);
-    if (
-      version !== e.baseVersion &&
-      now?.kind === 'save' &&
-      (now.body !== undefined || now.deleted)
-    ) {
+    await store.modifyEntry(seq, (now) => {
+      if (now.kind !== 'save') return undefined;
+      // The path is done only if it is still the one sent (or the one the server stored):
+      // a rename made while the PUT was out stays queued, on top of this one.
+      const { path, ...rest } = now;
+      const newer = path !== undefined && path !== requested && path !== r.meta.path;
+      const next: SaveEntry = { ...rest, ...(newer ? { path } : {}), basePath: r.meta.path };
       // Sent on top of an edit from elsewhere: text or a delete queued meanwhile was based
       // on our older version, so it keeps that base and meets the conflict in its phase.
-      const { path: _p, ...rest } = now;
-      await store.updateEntry(seq, { ...rest, basePath: r.meta.path });
-    } else await store.ackPath(seq, r.meta.version, r.meta.path);
+      if (version !== e.baseVersion && (now.body !== undefined || now.deleted)) return next;
+      if (next.body === undefined && !next.deleted && next.path === undefined) return null;
+      return { ...next, baseVersion: r.meta.version };
+    });
     await store.putNotes(vaultId, [{ ...r.meta, body: sent }]);
     this.emitNote({ kind: 'moved', vaultId, noteId: e.noteId, path: r.meta.path, requested });
     await this.emitTree(vaultId);
@@ -911,6 +926,17 @@ export class SyncEngine {
               body: ('body' in i.entry ? i.entry.body : undefined) ?? held ?? '',
             },
           ]
+        : [],
+    );
+  }
+
+  /** Folder changes the server refused for good, in every vault, oldest first. */
+  async failedFolders(): Promise<
+    { vaultId: string; seq: number; kind: 'mkdir' | 'rmdir'; path: string }[]
+  > {
+    return (await this.deps.store.outbox()).flatMap((i) =>
+      i.failed && (i.entry.kind === 'mkdir' || i.entry.kind === 'rmdir')
+        ? [{ vaultId: i.vaultId, seq: i.seq, kind: i.entry.kind, path: i.entry.path }]
         : [],
     );
   }

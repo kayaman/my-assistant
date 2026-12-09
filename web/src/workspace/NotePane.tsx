@@ -178,7 +178,14 @@ export function NotePane(props: Props) {
           );
           if (action === 'ignore') return;
           saver.setVersion(e.note.version, e.note.body);
-          setPath(e.note.path);
+          // The path shown is the local view's: a rename still queued keeps showing, so a
+          // pull never flashes the old name.
+          void sync
+            .readNote(vaultId, noteId)
+            .then((r) => {
+              if (saverRef.current === saver) setPath(r?.note.path ?? e.note.path);
+            })
+            .catch(() => {});
           if (action === 'replace') {
             editorRef.current?.replaceDoc(e.note.body);
             latest.current.onText(e.note.body);

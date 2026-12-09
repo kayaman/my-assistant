@@ -23,6 +23,7 @@ import { ShareDialog } from '../sharing/ShareDialog';
 import { loadTheme, setTheme, type ThemePrefs } from '../theme';
 import { ConfirmDialog, PromptDialog } from '../ui/Modal';
 import { DeleteAccountDialog } from './DeleteAccountDialog';
+import { type FailedFolder, FailedFoldersDialog } from './FailedFoldersDialog';
 import { Header } from './Header';
 import { HistoryDrawer } from './HistoryDrawer';
 import { type NoteController, NotePane } from './NotePane';
@@ -58,7 +59,9 @@ type Dialog =
   | { kind: 'export'; folder?: string }
   | { kind: 'import' }
   /** M10: signing out would discard changes not synced yet. */
-  | { kind: 'signOut'; pending: number };
+  | { kind: 'signOut'; pending: number }
+  /** M11a: folder changes the server refused, each with Discard (from the sync chip). */
+  | { kind: 'failedFolders' };
 
 const NARROW = '(max-width: 860px)';
 const isNarrow = () => matchMedia(NARROW).matches;
@@ -292,12 +295,14 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               openNote(id);
               return;
             }
-            // A note created offline whose delete went never reached the server's trash.
-            if (id.startsWith('tmp-')) {
+            // A note created offline: once its create went, it has a real id, and its delete
+            // put it in the server's trash. One never sent never reached the trash.
+            const real = engine ? engine.resolve(vaultId, id) : id;
+            if (real.startsWith('tmp-')) {
               setToast('Couldn’t undo; the note was already removed.');
               return;
             }
-            const meta = await api.restoreTrashedNote(vaultId, id);
+            const meta = await api.restoreTrashedNote(vaultId, real);
             onMeta(meta);
             void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
             openNote(meta.id);
@@ -380,6 +385,23 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     navigate({ vaultId });
     undoTrashNote(noteId, currentMeta?.title ?? 'the note');
   };
+
+  /** M11a: folder changes the server refused for good; the sync chip lists them. */
+  const [failedFolders, setFailedFolders] = useState<FailedFolder[]>([]);
+  useEffect(() => {
+    if (!engine || !syncStatus.failed) {
+      setFailedFolders([]);
+      return;
+    }
+    let live = true;
+    void engine
+      .failedFolders()
+      .then((f) => live && setFailedFolders(f))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [engine, syncStatus.failed]);
 
   /** M11a: rename, move and trash wait while the server refuses this note's change. */
   const [blocked, setBlocked] = useState(false);
@@ -680,6 +702,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         path={path}
         status={noteId ? status : undefined}
         sync={syncStatus}
+        onFailedFolders={
+          failedFolders.length ? () => setDialog({ kind: 'failedFolders' }) : undefined
+        }
         published={!!noteId && !!publishedToken}
         onPublished={() => setDialog({ kind: 'publish' })}
         leftOpen={panes.left}
@@ -1049,6 +1074,18 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         />
       )}
       {dialog?.kind === 'deleteAccount' && <DeleteAccountDialog me={me} onClose={close} />}
+      {dialog?.kind === 'failedFolders' && engine && (
+        <FailedFoldersDialog
+          items={failedFolders}
+          onClose={close}
+          onDiscard={async (f) => {
+            await engine.discardFailed(f.vaultId, f.seq);
+            const left = await engine.failedFolders();
+            setFailedFolders(left);
+            if (!left.length) close();
+          }}
+        />
+      )}
       {dialog?.kind === 'signOut' && (
         <ConfirmDialog
           title="Sign out with changes not synced?"

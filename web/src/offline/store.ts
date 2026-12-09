@@ -366,6 +366,27 @@ export function openLocalStore(userId: string) {
         entry: { kind: 'create', tempId, path, body },
       });
     },
+    /**
+     * Read and rewrite one record in a single transaction, so text queued by the editor
+     * (which doesn't take the sync lock) can never commit between the read and the write
+     * and be overwritten. `fn` gets the record's entry as stored now and returns its new
+     * entry, null to remove the record, or undefined to leave it. A missing record (or one
+     * of another user) is left alone without calling `fn`.
+     */
+    async modifyEntry(
+      seq: number,
+      fn: (entry: OutboxEntry) => OutboxEntry | null | undefined,
+    ): Promise<void> {
+      const d = await db();
+      const tx = d.transaction('outbox', 'readwrite');
+      const r = await tx.store.get(seq);
+      if (r && r.userId === userId) {
+        const next = fn(r.entry);
+        if (next === null) await tx.store.delete(seq);
+        else if (next !== undefined) await tx.store.put({ ...r, entry: next });
+      }
+      await tx.done;
+    },
     async updateEntry(seq: number, entry: OutboxEntry): Promise<void> {
       const d = await db();
       const tx = d.transaction('outbox', 'readwrite');
@@ -404,20 +425,6 @@ export function openLocalStore(userId: string) {
         else if (rest.path !== undefined || rest.deleted) {
           await tx.store.put({ ...r, entry: { ...rest, baseVersion: version } });
         } else await tx.store.delete(seq);
-      }
-      await tx.done;
-    },
-    /**
-     * A queued rename reached the server: the note is now at `path`, version `version`. The
-     * entry goes unless text (or a delete) is still pending, which is rebased on it.
-     */
-    async ackPath(seq: number, version: number, path: string): Promise<void> {
-      const d = await db();
-      const tx = d.transaction('outbox', 'readwrite');
-      const r = await tx.store.get(seq);
-      if (r && r.userId === userId && r.entry.kind === 'save') {
-        const { path: _p, ...rest } = r.entry;
-        await putOrDrop(tx.store, r, { ...rest, baseVersion: version, basePath: path });
       }
       await tx.done;
     },
