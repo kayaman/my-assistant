@@ -289,19 +289,23 @@ export type DeleteAccountRes = { deletedVaults: string[] };
  *   DELETE /api/vaults/{vaultId}/notes/{noteId}/publish       -> 204                   (editor)
  *   GET    /api/public/{token}                 NO AUTH        -> PublicNote | 404 not_found
  *   GET    /api/public/{token}/files/{name}    NO AUTH        -> 302 to a short-lived presigned
- *          GET of the attachment named `name` (case-insensitive) in that note's vault, only if
- *          the note's current body embeds it (![[name]]); else 404.
+ *          GET of the ready attachment `![[name]]` shows in that note (resolveEmbed from the
+ *          note's folder; `name` matched case-insensitively), only if the note's current body
+ *          embeds it (![[name]]); else 404.
  *          Both public routes send 'X-Robots-Tag: noindex' and are rate limited.
  *          The page URL is https://<domain>/p/<token>.
  *
  * Export / import (asynchronous jobs)
  *   POST   /api/vaults/{vaultId}/export      ExportReq?       -> 202 JobRes            (viewer)
  *          No body (or no `folder`): zip of all notes (current versions, at their paths) +
- *          every attachment under 'attachments/<name>' (ATTACHMENTS_DIR).
+ *          every ready attachment at '<folder>/<name>' (M11b); root attachments under
+ *          'attachments/<name>' (ATTACHMENTS_DIR).
  *          With `folder`: only the notes under that folder (any depth, matched
- *          case-insensitively), at paths relative to it, + only the ready attachments those
- *          notes embed (`![[name]]` outside code; alias and '#…' dropped; names matched
- *          case-insensitively), same 'attachments/<name>' layout. `folder` is normalized like
+ *          case-insensitively), at paths relative to it, + the ready attachments in that
+ *          folder's subtree (paths relative to it) + the ready attachments those notes embed
+ *          from elsewhere (`![[target]]` outside code, resolved with resolveEmbed from each
+ *          note's folder) under 'attachments/<name>'; a path already in the zip is skipped.
+ *          `folder` is normalized like
  *          a vault path (normalizePath): not a string -> 400 'invalid_body'; invalid ->
  *          400 'invalid_path'. A folder with no notes (or that does not exist) gives an empty
  *          zip. The job carries the normalized `folder`; its download is named
@@ -311,8 +315,9 @@ export type DeleteAccountRes = { deletedVaults: string[] };
  *          Presigned POST for a .zip of at most MAX_IMPORT_BYTES ('import_too_large').
  *   POST   /api/vaults/{vaultId}/import/{jobId}/start         -> 202 JobRes            (editor)
  *          .md -> notes at their paths ('<name> (imported).md' on conflict); other files ->
- *          attachments (renamed on conflict, embeds rewritten); .obsidian/, .trash/ and dotfiles
- *          skipped. 'invalid_archive' in Job.error for a bad zip.
+ *          attachments in their zip folder (created if needed; a top-level 'attachments/' maps
+ *          to the root), renamed on conflict in that folder, embeds rewritten to follow;
+ *          .obsidian/, .trash/ and dotfiles skipped. 'invalid_archive' in Job.error for a bad zip.
  *   GET    /api/vaults/{vaultId}/jobs/{jobId}                 -> 200 Job | 404 job_not_found
  *          Jobs are kept 7 days; export zips 1 day.
  *          One queued/running job per vault and kind: POST export / POST import while another
