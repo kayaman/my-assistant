@@ -45,7 +45,7 @@ device, and download links expire after 5 minutes, so embeds break offline.
 - `FileMeta.folder: string` ('' for root). `CreateFileReq` gains optional `folder`
   (normalized like folder paths; must exist unless ''). 404 `folder_not_found`.
 - `PATCH /api/vaults/{v}/files/{id}` `{ folder }` (editor) moves a file; 409
-  `name_taken` if the target folder has that name.
+  `path_taken` if the target folder has that name.
 - `Tree` gains `files: TreeFile[]` = `{ id, name, folder, size, contentType }`, ready files
   only. Tree ETag covers them.
 - `MAX_FILE_BYTES = 200 * 1024 * 1024`.
