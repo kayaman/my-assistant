@@ -42,6 +42,43 @@ Note note(String id, {int version = 1, String body = 'body', String? path}) {
 
 Tree tree(List<NoteMeta> notes, {List<String> folders = const []}) => Tree(folders: folders, notes: notes);
 
+/// A store whose next [updateOutbox] (once armed) waits for [release]: interleaves an
+/// engine's read-modify-write with what runs meanwhile.
+class GatedStore implements VaultStore {
+  GatedStore(this.inner);
+  final VaultStore inner;
+  Completer<void>? _gate;
+  Completer<void>? _held;
+
+  void arm() => _gate = _held = Completer<void>();
+  void release() => _held?.complete();
+
+  @override
+  Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change) async {
+    final g = _gate;
+    _gate = null;
+    if (g != null) await g.future;
+    return inner.updateOutbox(change);
+  }
+
+  @override
+  Future<LocalTree?> readTree() => inner.readTree();
+  @override
+  Future<void> writeTree(LocalTree tree) => inner.writeTree(tree);
+  @override
+  Future<Note?> readNote(String id) => inner.readNote(id);
+  @override
+  Future<void> writeNotes(List<Note> notes) => inner.writeNotes(notes);
+  @override
+  Future<List<Note>> writeNewerNotes(List<Note> notes) => inner.writeNewerNotes(notes);
+  @override
+  Future<void> deleteNotes(List<String> ids) => inner.deleteNotes(ids);
+  @override
+  Future<List<OutboxEntry>> readOutbox() => inner.readOutbox();
+  @override
+  Future<void> writeOutbox(List<OutboxEntry> entries) => inner.writeOutbox(entries);
+}
+
 late MockApi api;
 late MemoryOfflineStorage storage;
 late VaultStore store;
@@ -1377,6 +1414,45 @@ void main() {
           async.flushMicrotasks();
           expect(stored(async), isEmpty);
           expect(events.whereType<NoteGone>().single.noteId, 'a');
+          e.dispose();
+        });
+      });
+
+      test('undo can\'t slip between the delete check and the send (round A)', () {
+        fakeAsync((async) {
+          final gated = GatedStore(store);
+          final events = <SyncEvent>[];
+          final e = VaultSync(api: api, store: gated, vaultId: 'v1');
+          e.events.listen(events.add);
+          open(async, e);
+          unawaited(e.syncNow());
+          async.flushMicrotasks();
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', deleted: true)]);
+          final out = Completer<WriteResult>();
+          when(() => api.deleteNote('v1', 'a', version: 3)).thenAnswer((_) => out.future);
+          // Undo checks, then its write waits; the replay runs meanwhile.
+          gated.arm();
+          bool? undone;
+          e.undoTrash('a').then((x) => undone = x);
+          async.flushMicrotasks();
+          unawaited(e.syncNow());
+          async.flushMicrotasks();
+          gated.release();
+          async.flushMicrotasks();
+          out.complete(const Deleted());
+          async.flushMicrotasks();
+          final sent = verify(() => api.deleteNote('v1', 'a', version: 3)).callCount;
+          expect(undone, isNotNull);
+          if (undone!) {
+            // Taken back: nothing was sent, the note stays.
+            expect(sent, 0);
+            expect(events.whereType<NoteGone>(), isEmpty);
+          } else {
+            expect(sent, 1);
+            expect(events.whereType<NoteGone>().single.noteId, 'a');
+          }
+          // Either way, never both "undone" and gone.
+          expect(undone! && events.whereType<NoteGone>().isNotEmpty, isFalse);
           e.dispose();
         });
       });

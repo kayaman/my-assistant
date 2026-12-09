@@ -634,10 +634,11 @@ class VaultSync {
   Future<bool> undoTrash(String noteId) async {
     await open();
     final id = resolveId(noteId);
-    // Its DELETE is on the way: too late to take back here (restore it from the trash).
-    if (_deleting.contains(id)) return false;
     var found = false;
     await _update((list) {
+      // Its DELETE is on the way: too late to take back here (restore it from the trash).
+      // Checked in the outbox step, so a replay can't start sending in between.
+      if (_deleting.contains(id)) return null;
       final e = list.where((e) => e is! FolderEntry && e.noteId == id).firstOrNull;
       found = switch (e) {
         SaveEntry(:final deleted) || CreateEntry(:final deleted) => deleted,
@@ -1057,7 +1058,16 @@ class VaultSync {
   Future<void> _replayDelete(SaveEntry entry) async {
     final id = entry.noteId;
     WriteResult r;
-    _deleting.add(id);
+    // In one outbox step: still deleted (not taken back meanwhile)? Then it is being sent,
+    // and [undoTrash] can no longer take it back.
+    var still = false;
+    await _update((list) {
+      final i = _saveAt(list, id);
+      still = i >= 0 && (list[i] as SaveEntry).deleted;
+      if (still) _deleting.add(id);
+      return null;
+    });
+    if (!still) return;
     try {
       r = await api.deleteNote(vaultId, id, version: entry.baseVersion);
       _markOnline();
