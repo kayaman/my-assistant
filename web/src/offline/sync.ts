@@ -688,6 +688,17 @@ export class SyncEngine {
       r = { kind: 'deleted' };
     }
     this.reachable = true;
+    // Text typed (another tab) while the DELETE was out is never dropped with the record:
+    // only the delete goes, and the text keeps its base version, so it meets the conflict
+    // flow (or, the note being gone, is saved as a new note).
+    const now = await this.latest(item);
+    if (now?.kind === 'save' && now.body !== undefined && now.body !== e.body) {
+      const { deleted: _d, ...rest } = now;
+      await store.updateEntry(seq, rest);
+      if (r.kind === 'conflict') await store.putNotes(vaultId, [r.conflict.current]);
+      await this.emitTree(vaultId);
+      return;
+    }
     await store.removeEntry(seq);
     if (r.kind === 'deleted') {
       await store.deleteNotes(vaultId, [e.noteId]);
@@ -1044,8 +1055,9 @@ export class SyncEngine {
     }
     if (this.online && !id.startsWith('tmp-') && !(await this.queuedFor(vaultId, id, aliases))) {
       try {
+        // The held text must be the caller's version: never send older text over newer.
         let held = await store.getNote(vaultId, id);
-        if (!held) {
+        if (held?.version !== version) {
           held = await api.getNote(vaultId, id);
           if (held.version !== version) {
             await store.putNotes(vaultId, [held]);
@@ -1100,7 +1112,9 @@ export class SyncEngine {
           return { kind: 'conflict', current: r.conflict.current };
         }
         await store.deleteNotes(vaultId, [id]);
+        this.drafts.clear(vaultId, id);
         await this.patchTree(vaultId, (t) => ({ ...t, notes: t.notes.filter((n) => n.id !== id) }));
+        this.emitNote({ kind: 'gone', vaultId, noteId: id });
         await this.emitTree(vaultId);
         return { kind: 'deleted' };
       } catch (e) {
@@ -1113,11 +1127,14 @@ export class SyncEngine {
     return { kind: 'queued' };
   }
 
-  /** Take back a queued delete (the note and its unsent text return); true if there was one. */
+  /**
+   * Take back a queued delete (the note and its unsent text return); true if there was one.
+   * Under the sync lock: a DELETE already being sent finishes first (then this is false).
+   */
   async undoTrash(vaultId: string, noteId: string): Promise<boolean> {
     const id = this.resolve(vaultId, noteId);
     const aliases = id === noteId ? [] : [noteId];
-    const found = await this.deps.store.cancelDelete(vaultId, id, aliases);
+    const found = await this.exclusive(() => this.deps.store.cancelDelete(vaultId, id, aliases));
     if (found) await this.queued(vaultId);
     return found;
   }

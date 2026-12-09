@@ -1339,6 +1339,86 @@ describe('structure while offline', () => {
     expect(await t.engine.undoTrash('v', a.id)).toBe(false);
   });
 
+  /** Holds the fake server's DELETE until `release`; `sent` resolves once it is out. */
+  function holdDelete(server: FakeServer) {
+    let release = () => {};
+    let sent = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const out = new Promise<void>((r) => {
+      sent = r;
+    });
+    const real = server.deleteNote.bind(server);
+    server.deleteNote = async (...args: Parameters<FakeServer['deleteNote']>) => {
+      sent();
+      await gate;
+      return real(...args);
+    };
+    return { release, out };
+  }
+
+  it('undo never races a delete already being sent', async () => {
+    const t = setup({ shared: tabs() });
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.trash('v', a.id, 1);
+    const held = holdDelete(t.server);
+    t.net.online = true;
+    const run = t.engine.sync();
+    await held.out;
+    const undo = t.engine.undoTrash('v', a.id);
+    held.release();
+    await run;
+    // The DELETE went: nothing to take back locally (the UI restores from the server trash).
+    expect(await undo).toBe(false);
+    expect(t.server.notes.has(a.id)).toBe(false);
+    expect(await t.store.outbox()).toEqual([]);
+    expect(await paths(t.engine)).toEqual([]);
+  });
+
+  it('text typed while a delete is being sent survives as a new note', async () => {
+    const t = setup({ shared: tabs() });
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.trash('v', a.id, 1);
+    const held = holdDelete(t.server);
+    t.net.online = true;
+    const run = t.engine.sync();
+    await held.out;
+    // Another tab still had the note open and typed into it.
+    await t.engine.save('v', a.id, 1, 'typed meanwhile');
+    held.release();
+    await run;
+    await t.engine.sync();
+    expect(t.events).not.toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+    expect(await t.store.outbox()).toEqual([]);
+    expect([...t.server.notes.values()].map((n) => n.body)).toEqual(['typed meanwhile']);
+    expect(t.events).toContainEqual(expect.objectContaining({ kind: 'recreated', tempId: a.id }));
+  });
+
+  it('online move never sends held text older than the version it was given', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.server.edit(a.id, 'theirs'); // v2, not pulled yet
+    const r = await t.engine.move('v', a.id, 2, 'B.md');
+    expect(r).toMatchObject({ kind: 'moved', meta: { path: 'B.md', version: 3 } });
+    expect(t.server.notes.get(a.id)).toMatchObject({ body: 'theirs', path: 'B.md' });
+  });
+
+  it('online trash clears the draft and tells the other tabs the note is gone', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.drafts.set(`v/${a.id}`, { body: 'x', baseVersion: 1, savedAt: '' });
+    expect(await t.engine.trash('v', a.id, 1)).toEqual({ kind: 'deleted' });
+    expect(t.drafts.has(`v/${a.id}`)).toBe(false);
+    expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+  });
+
   it('undo of a queued delete restores text and sends nothing', async () => {
     const t = await offline('A.md');
     const [a] = t.notes as [Note];
