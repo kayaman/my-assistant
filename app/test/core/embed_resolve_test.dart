@@ -2,8 +2,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notes_app/core/links.dart';
 
-class _F implements EmbedCandidate {
-  const _F(this.id, this.name, this.folder);
+class Cand implements EmbedCandidate {
+  const Cand(this.id, this.name, this.folder);
   @override
   final String id;
   @override
@@ -12,7 +12,7 @@ class _F implements EmbedCandidate {
   final String folder;
 }
 
-_F f(String folder, String name) => _F('$folder/$name', name, folder);
+Cand f(String folder, String name) => Cand('$folder/$name', name, folder);
 
 final files = [
   f('', 'photo.jpg'),
@@ -52,7 +52,7 @@ void main() {
       expect(r('  ', ''), isNull);
     });
     test('a file without folder counts as root', () {
-      expect(resolveEmbed('x.png', 'A', const [_F('1', 'x.png', '')])?.id, '1');
+      expect(resolveEmbed('x.png', 'A', const [Cand('1', 'x.png', '')])?.id, '1');
     });
   });
 }

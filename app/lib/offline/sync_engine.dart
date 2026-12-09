@@ -260,7 +260,8 @@ class VaultSync {
         folders = _withFolder(folders, f);
       }
     }
-    return Tree(folders: folders..sort(), notes: notes);
+    folders.sort();
+    return local?.withEntries(folders: folders, notes: notes) ?? Tree(folders: folders, notes: notes);
   }
 
   /// Adds [f] unless a folder differing only in case is there (the server keeps that one).
@@ -751,7 +752,7 @@ class VaultSync {
   Future<void> _patchFolders(List<String> Function(List<String> folders) change) async {
     final local = _local ?? const LocalTree(tree: Tree(folders: [], notes: []), etag: null, have: {});
     _local = LocalTree(
-      tree: Tree(folders: change([...local.tree.folders]), notes: local.tree.notes),
+      tree: local.tree.withEntries(folders: change([...local.tree.folders])),
       etag: local.etag,
       have: local.have,
     );
@@ -1410,7 +1411,7 @@ class VaultSync {
     }
     // (Folders of kept notes come from their paths.)
     return LocalTree(
-      tree: kept ? Tree(folders: server.folders, notes: notes) : server,
+      tree: kept ? server.withEntries(notes: notes) : server,
       etag: kept ? null : etag,
       have: local.have,
     );
@@ -1451,7 +1452,7 @@ class VaultSync {
     final local = _local;
     if (local != null && local.tree.notes.any((n) => n.id == id)) {
       _local = LocalTree(
-        tree: Tree(folders: local.tree.folders, notes: [for (final n in local.tree.notes) if (n.id != id) n]),
+        tree: local.tree.withEntries(notes: [for (final n in local.tree.notes) if (n.id != id) n]),
         etag: local.etag,
         have: local.have,
       );
@@ -1511,7 +1512,7 @@ class VaultSync {
         ? [...local.tree.notes, meta]
         : [for (final n in local.tree.notes) n.id == note.id ? meta : n];
     _local = LocalTree(
-      tree: Tree(folders: local.tree.folders, notes: notes),
+      tree: local.tree.withEntries(notes: notes),
       etag: local.etag,
       have: {...local.have, note.id: note.version},
     );

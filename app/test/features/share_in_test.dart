@@ -261,9 +261,9 @@ void main() {
 
     testWidgets('images upload as attachments (renamed on a clash) and are embedded', (tester) async {
       when(() => api.listFiles('v2')).thenAnswer((_) async => [fileMeta('a.jpg')]);
-      when(() => api.uploadFile('v2', 'a 2.jpg', 'image/jpeg', [1, 2, 3])).thenAnswer((_) async => fileMeta('a 2.jpg'));
-      when(() => api.uploadFile('v2', 'b.png', 'image/png', [1, 2, 3])).thenThrow(PathTakenException(409, 'path_taken'));
-      when(() => api.uploadFile('v2', 'b 2.png', 'image/png', [1, 2, 3])).thenAnswer((_) async => fileMeta('b 2.png'));
+      when(() => api.uploadFile('v2', 'a 2.jpg', 'image/jpeg', 3, any())).thenAnswer((_) async => fileMeta('a 2.jpg'));
+      when(() => api.uploadFile('v2', 'b.png', 'image/png', 3, any())).thenThrow(PathTakenException(409, 'path_taken'));
+      when(() => api.uploadFile('v2', 'b 2.png', 'image/png', 3, any())).thenAnswer((_) async => fileMeta('b 2.png'));
       when(() => api.createNote('v2', any(), body: any(named: 'body')))
           .thenAnswer((inv) async => created(inv.positionalArguments[1] as String, ''));
       await pump(

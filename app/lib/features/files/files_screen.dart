@@ -9,19 +9,22 @@ import '../../api/api.dart';
 import '../../api/models.dart';
 import '../../providers.dart';
 
-/// A file chosen for upload. [size] is null when the platform can't tell without reading.
+/// A file chosen for upload: its size and a way to stream it (never read whole: files go
+/// up to [maxFileBytes]).
 class PickedFile {
   const PickedFile({required this.name, required this.size, required this.read});
   final String name;
-  final int? size;
-  final Future<List<int>> Function() read;
+  final int size;
+  final Stream<List<int>> Function() read;
 }
 
 /// Opens the platform file picker; null when cancelled. Overridden in tests.
 final pickFileProvider = Provider<Future<PickedFile?> Function()>((ref) => () async {
       final f = await fp.FilePicker.pickFile();
       if (f == null) return null;
-      return PickedFile(name: f.name, size: await f.length(), read: f.readAsBytes);
+      final size = f.lengthSync() ?? await f.length();
+      if (size == null) throw Exception('couldn’t read the size of “${f.name}”');
+      return PickedFile(name: f.name, size: size, read: f.readAsByteStream);
     });
 
 /// Opens a URL outside the app (browser / system viewer). Overridden in tests.
@@ -135,19 +138,11 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     if (picked == null || !mounted) return;
     final name = cleanFileName(picked.name);
     // Size check first, before reading a possibly huge file or calling the API.
-    if (picked.size != null) {
-      final tooBig = checkFileSize(picked.size!);
-      if (tooBig != null) return _snack(tooBig);
-    }
+    final tooBig = checkFileSize(picked.size);
+    if (tooBig != null) return _snack(tooBig);
     setState(() => _uploading = name);
     try {
-      final bytes = await picked.read();
-      final tooBig = checkFileSize(bytes.length);
-      if (tooBig != null) {
-        if (mounted) _snack(tooBig);
-        return;
-      }
-      await container.read(apiProvider).uploadFile(_vaultId, name, contentTypeFor(name), bytes);
+      await container.read(apiProvider).uploadFile(_vaultId, name, contentTypeFor(name), picked.size, picked.read);
       if (mounted) _snack('Uploaded “$name”.');
     } on PathTakenException {
       if (mounted) _snack('A file named “$name” already exists.');
