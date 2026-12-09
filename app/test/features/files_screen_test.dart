@@ -44,13 +44,13 @@ void main() {
   test('helpers', () {
     expect(formatBytes(512), '512 B');
     expect(formatBytes(2048), '2.0 KB');
-    expect(formatBytes(maxFileBytes), '100 MB');
+    expect(formatBytes(maxFileBytes), '200 MB');
     expect(contentTypeFor('a.PNG'), 'image/png');
     expect(contentTypeFor('notes.weird'), 'application/octet-stream');
     expect(contentTypeFor('.env'), 'application/octet-stream');
     expect(cleanFileName('a/b[1]|#.png'), 'a-b-1---.png');
     expect(checkFileSize(maxFileBytes), isNull);
-    expect(checkFileSize(maxFileBytes + 1), contains('up to 100 MB'));
+    expect(checkFileSize(maxFileBytes + 1), contains('up to 200 MB'));
     expect(checkFileSize(0), 'That file is empty.');
   });
 
@@ -80,36 +80,36 @@ void main() {
     expect(find.text('Move to trash'), findsOneWidget);
   });
 
-  testWidgets('rejects a file over 100 MB without calling the API', (tester) async {
+  testWidgets('rejects a file over 200 MB without calling the API', (tester) async {
     var read = false;
     await pump(
       tester,
       editorVault,
-      picked: PickedFile(name: 'huge.mov', size: maxFileBytes + 1, read: () async {
+      picked: PickedFile(name: 'huge.mov', size: maxFileBytes + 1, read: () {
         read = true;
-        return [];
+        return const Stream.empty();
       }),
     );
     await tester.tap(find.text('Upload'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Attachments can be up to 100 MB'), findsOneWidget);
+    expect(find.textContaining('Attachments can be up to 200 MB'), findsOneWidget);
     expect(read, isFalse);
-    verifyNever(() => api.uploadFile(any(), any(), any(), any()));
+    verifyNever(() => api.uploadFile(any(), any(), any(), any(), any(), folder: any(named: 'folder')));
   });
 
   testWidgets('uploads with a content type from the extension and refreshes', (tester) async {
-    when(() => api.uploadFile(any(), any(), any(), any())).thenAnswer((_) async => file('f9', 'pic.jpg'));
-    await pump(tester, editorVault, picked: PickedFile(name: 'pic.jpg', size: 3, read: () async => [1, 2, 3]));
+    when(() => api.uploadFile(any(), any(), any(), any(), any(), folder: any(named: 'folder'))).thenAnswer((_) async => file('f9', 'pic.jpg'));
+    await pump(tester, editorVault, picked: PickedFile(name: 'pic.jpg', size: 3, read: () => Stream.value([1, 2, 3])));
     await tester.tap(find.text('Upload'));
     await tester.pumpAndSettle();
-    verify(() => api.uploadFile('v1', 'pic.jpg', 'image/jpeg', [1, 2, 3])).called(1);
+    verify(() => api.uploadFile('v1', 'pic.jpg', 'image/jpeg', 3, any(), folder: '')).called(1);
     verify(() => api.listFiles('v1')).called(2);
     expect(find.text('Uploaded “pic.jpg”.'), findsOneWidget);
   });
 
   testWidgets('path_taken shows "already exists"', (tester) async {
-    when(() => api.uploadFile(any(), any(), any(), any())).thenThrow(PathTakenException(409, 'path_taken'));
-    await pump(tester, editorVault, picked: PickedFile(name: 'diagram.png', size: 3, read: () async => [1, 2, 3]));
+    when(() => api.uploadFile(any(), any(), any(), any(), any(), folder: any(named: 'folder'))).thenThrow(PathTakenException(409, 'path_taken'));
+    await pump(tester, editorVault, picked: PickedFile(name: 'diagram.png', size: 3, read: () => Stream.value([1, 2, 3])));
     await tester.tap(find.text('Upload'));
     await tester.pumpAndSettle();
     expect(find.text('A file named “diagram.png” already exists.'), findsOneWidget);
@@ -162,7 +162,7 @@ void main() {
   });
 
   /// A note preview with FilesScreen pushed above it, both in one ProviderScope.
-  Future<void> pumpPreviewThenFiles(WidgetTester tester, Future<List<int>> Function() read) async {
+  Future<void> pumpPreviewThenFiles(WidgetTester tester, Stream<List<int>> Function() read) async {
     await tester.pumpWidget(ProviderScope(
       overrides: [
         apiProvider.overrideWithValue(api),
@@ -192,11 +192,11 @@ void main() {
   }
 
   testWidgets('an upload refreshes embeds in an open note preview', (tester) async {
-    when(() => api.uploadFile(any(), any(), any(), any())).thenAnswer((_) async {
+    when(() => api.uploadFile(any(), any(), any(), any(), any(), folder: any(named: 'folder'))).thenAnswer((_) async {
       when(() => api.listFiles('v1')).thenAnswer((_) async => [file('f9', 'new.png', type: 'application/pdf')]);
       return file('f9', 'new.png');
     });
-    await pumpPreviewThenFiles(tester, () async => [1, 2, 3]);
+    await pumpPreviewThenFiles(tester, () => Stream.value([1, 2, 3]));
     expect(find.byTooltip('No attachment named “new.png”'), findsOneWidget);
     await tester.tap(find.byTooltip('Files'));
     await tester.pumpAndSettle();
@@ -213,11 +213,13 @@ void main() {
   testWidgets('an upload that finishes after leaving the screen still refreshes, without errors',
       (tester) async {
     final bytes = Completer<List<int>>();
-    when(() => api.uploadFile(any(), any(), any(), any())).thenAnswer((_) async {
+    when(() => api.uploadFile(any(), any(), any(), any(), any(), folder: any(named: 'folder'))).thenAnswer((inv) async {
+      // The upload streams the file: it ends after the last byte was read.
+      await (inv.positionalArguments[4] as Stream<List<int>> Function())().drain<void>();
       when(() => api.listFiles('v1')).thenAnswer((_) async => [file('f9', 'new.png', type: 'application/pdf')]);
       return file('f9', 'new.png');
     });
-    await pumpPreviewThenFiles(tester, () => bytes.future);
+    await pumpPreviewThenFiles(tester, () => bytes.future.asStream());
     await tester.tap(find.byTooltip('Files'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Upload'));

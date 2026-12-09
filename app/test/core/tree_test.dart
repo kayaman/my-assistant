@@ -18,6 +18,7 @@ Object shape(List<TreeNode> nodes) => [
         switch (node) {
           FolderNode f => {'${f.name}/': shape(f.children)},
           NoteNode x => x.name,
+          FileNode x => '@${x.name}',
         },
     ];
 
@@ -72,5 +73,38 @@ void main() {
       {'a/': ['x']},
       'z',
     ]);
+  });
+
+  group('M11b attachments', () {
+    TreeFile f(String id, String folder, String name) =>
+        TreeFile(id: id, name: name, folder: folder, size: 1, contentType: 'image/png');
+
+    test('files sit in their folders, after the notes, sorted by name', () {
+      final tree = buildTree(
+        ['Trip'],
+        [n('1', 'Trip/Plan.md'), n('2', 'a.md')],
+        files: [f('f1', 'Trip', 'z.png'), f('f2', 'trip', 'B.pdf'), f('f3', '', 'root.png'), f('f4', 'New/Deep', 'x.png')],
+      );
+      expect(shape(tree), [
+        {
+          'New/': [
+            {'Deep/': ['@x.png']},
+          ],
+        },
+        {
+          'Trip/': ['Plan', '@B.pdf', '@z.png'],
+        },
+        'a',
+        '@root.png',
+      ]);
+      final file = (tree[1] as FolderNode).children[1] as FileNode;
+      expect(file.file.id, 'f2');
+      expect(file.path, 'trip/B.pdf');
+    });
+
+    test('a tag filter leaves files out', () {
+      final tree = buildTree(const [], [n('1', 'a.md', ['work'])], tag: 'work', files: [f('f1', '', 'x.png')]);
+      expect(shape(tree), ['a']);
+    });
   });
 }

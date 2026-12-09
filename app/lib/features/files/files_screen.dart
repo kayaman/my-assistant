@@ -1,35 +1,35 @@
-// Attachments (M5): list, upload (file_picker), open/download, copy embed, delete (editor+).
+// Attachments (M5, M11b): list by folder, upload into a folder (file_picker, streamed),
+// open/download (the device's copy first), copy embed, move to a folder, delete (editor+).
 import 'package:file_picker/file_picker.dart' as fp;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/api.dart';
 import '../../api/models.dart';
 import '../../providers.dart';
+import 'attachment_open.dart';
 
-/// A file chosen for upload. [size] is null when the platform can't tell without reading.
+export 'attachment_open.dart' show openLocalFileProvider, openUrlProvider;
+
+/// A file chosen for upload: its size and a way to stream it (never read whole: files go
+/// up to [maxFileBytes]).
 class PickedFile {
   const PickedFile({required this.name, required this.size, required this.read});
   final String name;
-  final int? size;
-  final Future<List<int>> Function() read;
+  final int size;
+  final Stream<List<int>> Function() read;
 }
 
 /// Opens the platform file picker; null when cancelled. Overridden in tests.
 final pickFileProvider = Provider<Future<PickedFile?> Function()>((ref) => () async {
       final f = await fp.FilePicker.pickFile();
       if (f == null) return null;
-      return PickedFile(name: f.name, size: await f.length(), read: f.readAsBytes);
+      final size = f.lengthSync() ?? await f.length();
+      if (size == null) throw Exception('couldn’t read the size of “${f.name}”');
+      return PickedFile(name: f.name, size: size, read: f.readAsByteStream);
     });
 
-/// Opens a URL outside the app (browser / system viewer). Overridden in tests.
-final openUrlProvider = Provider<Future<void> Function(Uri)>((ref) => (uri) async {
-      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-        throw Exception('No app can open this link.');
-      }
-    });
 
 String formatBytes(int n) {
   if (n < 1024) return '$n B';
@@ -88,8 +88,8 @@ String? checkFileSize(int size) {
   return null;
 }
 
-IconData _iconFor(FileMeta f) {
-  final t = f.contentType;
+/// An icon for an attachment of [t] (content type), here and in the tree.
+IconData iconForAttachment(String t) {
   if (t.startsWith('image/')) return Icons.image_outlined;
   if (t == 'application/pdf') return Icons.picture_as_pdf_outlined;
   if (t.startsWith('audio/')) return Icons.audiotrack_outlined;
@@ -98,12 +98,27 @@ IconData _iconFor(FileMeta f) {
   return Icons.insert_drive_file_outlined;
 }
 
-enum _Action { open, download, copyEmbed, delete }
+enum _Action { open, download, copyEmbed, move, delete }
 
-/// Attachments: list, upload (file_picker), open/download, delete (editor+).
+/// `![[name]]`, or `![[folder/name]]` when another folder has a file of that name (so it
+/// can't resolve to the other one).
+String embedFor(FileMeta f, List<FileMeta> all) {
+  final twin = all.any((o) => o.id != f.id && o.name.toLowerCase() == f.name.toLowerCase());
+  return '![[${twin ? f.path : f.name}]]';
+}
+
+/// How a folder is named in lists: its path, or "Vault root".
+String folderLabel(String folder) => folder.isEmpty ? 'Vault root' : folder;
+
+/// Attachments: list (by folder), upload into a folder, open/download, move, delete
+/// (editor+). M11b: offline it lists the tree's files; those kept on the device open, the
+/// others wait for the network.
 class FilesScreen extends ConsumerStatefulWidget {
-  const FilesScreen({super.key, required this.vault});
+  const FilesScreen({super.key, required this.vault, this.folder = ''});
   final VaultSummary vault;
+
+  /// Where uploads go unless a folder is picked in the filter: the open note's folder.
+  final String folder;
 
   @override
   ConsumerState<FilesScreen> createState() => _FilesScreenState();
@@ -113,8 +128,12 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
   /// Name of the file being uploaded, or null.
   String? _uploading;
 
+  /// The folder shown, null = every folder.
+  String? _filter;
+
   bool get _canEdit => widget.vault.role.atLeast(Role.editor);
   String get _vaultId => widget.vault.id;
+  String get _uploadFolder => _filter ?? widget.folder;
 
   void _snack(String text) {
     ScaffoldMessenger.of(context)
@@ -122,9 +141,16 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
       ..showSnackBar(SnackBar(content: Text(text)));
   }
 
+  /// Everything that lists attachments: this screen, embeds, the tree.
+  static void _refresh(ProviderContainer c, String vaultId) {
+    c.invalidate(filesProvider(vaultId));
+    c.invalidate(treeProvider(vaultId));
+  }
+
   Future<void> _upload() async {
     // The upload may outlive this screen; note previews still watch the files list.
     final container = ProviderScope.containerOf(context, listen: false);
+    final folder = _uploadFolder;
     final PickedFile? picked;
     try {
       picked = await ref.read(pickFileProvider)();
@@ -135,45 +161,86 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     if (picked == null || !mounted) return;
     final name = cleanFileName(picked.name);
     // Size check first, before reading a possibly huge file or calling the API.
-    if (picked.size != null) {
-      final tooBig = checkFileSize(picked.size!);
-      if (tooBig != null) return _snack(tooBig);
-    }
+    final tooBig = checkFileSize(picked.size);
+    if (tooBig != null) return _snack(tooBig);
     setState(() => _uploading = name);
     try {
-      final bytes = await picked.read();
-      final tooBig = checkFileSize(bytes.length);
-      if (tooBig != null) {
-        if (mounted) _snack(tooBig);
-        return;
-      }
-      await container.read(apiProvider).uploadFile(_vaultId, name, contentTypeFor(name), bytes);
-      if (mounted) _snack('Uploaded “$name”.');
+      await container
+          .read(apiProvider)
+          .uploadFile(_vaultId, name, contentTypeFor(name), picked.size, picked.read, folder: folder);
+      if (mounted) _snack(folder.isEmpty ? 'Uploaded “$name”.' : 'Uploaded “$name” to $folder.');
     } on PathTakenException {
-      if (mounted) _snack('A file named “$name” already exists.');
+      if (mounted) {
+        _snack(folder.isEmpty ? 'A file named “$name” already exists.' : '$folder already has a file named “$name”.');
+      }
+    } on NotFoundException catch (e) {
+      if (mounted) _snack(e.code == 'folder_not_found' ? 'The folder “$folder” no longer exists.' : 'Upload failed: $e');
     } on ForbiddenException {
       if (mounted) _snack('You need editor access to upload files.');
     } catch (e) {
       if (mounted) _snack('Upload failed: $e');
     } finally {
       if (mounted) setState(() => _uploading = null);
-      container.invalidate(filesProvider(_vaultId));
+      _refresh(container, _vaultId);
     }
   }
 
   Future<void> _open(FileMeta f, {bool download = false}) async {
     try {
-      final openUrl = ref.read(openUrlProvider);
-      final url = await ref.read(apiProvider).fileUrl(_vaultId, f.id, download: download);
-      await openUrl(url);
+      await openAttachment(ref, _vaultId, f, download: download);
     } catch (e) {
       if (mounted) _snack("Couldn't open “${f.name}”: $e");
     }
   }
 
-  Future<void> _copyEmbed(FileMeta f) async {
-    await Clipboard.setData(ClipboardData(text: '![[${f.name}]]'));
-    if (mounted) _snack('Copied ![[${f.name}]]');
+  Future<void> _copyEmbed(FileMeta f, List<FileMeta> all) async {
+    final embed = embedFor(f, all);
+    await Clipboard.setData(ClipboardData(text: embed));
+    if (mounted) _snack('Copied $embed');
+  }
+
+  /// Every folder of the vault (the tree's, plus those files are in), root first.
+  List<String> _folders(List<FileMeta> files) {
+    final tree = ref.read(treeProvider(_vaultId)).value;
+    final seen = <String, String>{'': ''};
+    for (final f in [...?tree?.folders, ...files.map((f) => f.folder)]) {
+      seen.putIfAbsent(f.toLowerCase(), () => f);
+    }
+    return seen.values.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  }
+
+  Future<void> _move(FileMeta f, List<FileMeta> all) async {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final targets = [for (final d in _folders(all)) if (d.toLowerCase() != f.folder.toLowerCase()) d];
+    final to = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text('Move “${f.name}” to'),
+        children: [
+          for (final d in targets)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop(d),
+              child: Row(children: [
+                Icon(d.isEmpty ? Icons.home_outlined : Icons.folder_outlined, size: 20),
+                const SizedBox(width: 12),
+                Flexible(child: Text(folderLabel(d), overflow: TextOverflow.ellipsis)),
+              ]),
+            ),
+        ],
+      ),
+    );
+    if (to == null || !mounted) return;
+    try {
+      await container.read(apiProvider).moveFile(_vaultId, f.id, to);
+      if (mounted) _snack('Moved “${f.name}” to ${folderLabel(to)}.');
+    } on PathTakenException {
+      if (mounted) _snack('${folderLabel(to)} already has a file named “${f.name}”.');
+    } on NotFoundException catch (e) {
+      if (mounted) _snack(e.code == 'folder_not_found' ? 'That folder no longer exists.' : "Couldn't move “${f.name}”: $e");
+    } catch (e) {
+      if (mounted) _snack("Couldn't move “${f.name}”: $e");
+    }
+    _refresh(container, _vaultId);
   }
 
   /// Moves the file to the trash (restorable for 30 days); the snack bar offers Undo.
@@ -196,7 +263,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                 } catch (e) {
                   if (mounted) _snack("Couldn't restore “${f.name}”: $e");
                 }
-                container.invalidate(filesProvider(_vaultId));
+                _refresh(container, _vaultId);
               },
             ),
           ));
@@ -204,17 +271,19 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     } catch (e) {
       if (mounted) _snack("Couldn't move “${f.name}” to the trash: $e");
     }
-    container.invalidate(filesProvider(_vaultId));
+    _refresh(container, _vaultId);
   }
 
-  void _onAction(FileMeta f, _Action a) {
+  void _onAction(FileMeta f, _Action a, List<FileMeta> all) {
     switch (a) {
       case _Action.open:
         _open(f);
       case _Action.download:
         _open(f, download: true);
       case _Action.copyEmbed:
-        _copyEmbed(f);
+        _copyEmbed(f, all);
+      case _Action.move:
+        _move(f, all);
       case _Action.delete:
         _delete(f);
     }
@@ -222,7 +291,26 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final files = ref.watch(filesProvider(_vaultId));
+    // Before the status stream says anything, the engine's own view (no needless request).
+    final online = ref.watch(syncStatusProvider(_vaultId)).value?.online ??
+        ref.read(vaultSyncProvider(_vaultId))?.status.online ??
+        true;
+    final held = ref.watch(attachmentStateProvider(_vaultId)).value?.held ?? const <String, String>{};
+    // Kept alive for the folder list; offline it is the list itself (the tree's files).
+    final tree = ref.watch(treeProvider(_vaultId));
+    final AsyncValue<List<FileMeta>> files;
+    if (online) {
+      files = ref.watch(filesProvider(_vaultId));
+    } else {
+      files = switch (tree) {
+        AsyncData(:final value) when value.filesListed =>
+          AsyncData([for (final f in value.files) FileMeta.fromTree(f)]),
+        AsyncLoading() => const AsyncLoading(),
+        _ => AsyncError('Attachments are $onlineOnlyHint.', StackTrace.empty),
+      };
+    }
+    final canUpload = _canEdit && online && _uploading == null;
+    final target = _uploadFolder;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Attachments'),
@@ -235,38 +323,84 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
       ),
       floatingActionButton: _canEdit
           ? FloatingActionButton.extended(
-              onPressed: _uploading == null ? _upload : null,
+              tooltip: online ? 'Upload to ${folderLabel(target)}' : 'Upload ($onlineOnlyHint)',
+              onPressed: canUpload ? _upload : null,
               icon: const Icon(Icons.upload_file),
               label: Text(_uploading == null ? 'Upload' : 'Uploading…'),
             )
           : null,
-      body: RefreshIndicator(
-        onRefresh: () => ref.refresh(filesProvider(_vaultId).future).then((_) {}, onError: (_) {}),
-        child: files.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (e, _) => _scrollable(Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text("Couldn't load the attachments: $e", textAlign: TextAlign.center),
-              const SizedBox(height: 8),
-              FilledButton(
-                onPressed: () => ref.invalidate(filesProvider(_vaultId)),
-                child: const Text('Retry'),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _filterBar(files.value ?? const []),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: () => online
+                  ? ref.refresh(filesProvider(_vaultId).future).then((_) {}, onError: (_) {})
+                  : Future<void>.value(),
+              child: files.when(
+                loading: () => const Center(child: CircularProgressIndicator()),
+                error: (e, _) => _scrollable(Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(online ? "Couldn't load the attachments: $e" : 'Attachments are $onlineOnlyHint.',
+                        textAlign: TextAlign.center),
+                    if (online) ...[
+                      const SizedBox(height: 8),
+                      FilledButton(
+                        onPressed: () => ref.invalidate(filesProvider(_vaultId)),
+                        child: const Text('Retry'),
+                      ),
+                    ],
+                  ],
+                )),
+                data: (all) {
+                  final shown = [
+                    for (final f in all)
+                      if (_filter == null || f.folder.toLowerCase() == _filter!.toLowerCase()) f,
+                  ];
+                  if (shown.isEmpty) {
+                    return _scrollable(Text(
+                      _canEdit ? 'No attachments yet. Upload one to embed it in a note.' : 'No attachments yet.',
+                    ));
+                  }
+                  return ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.only(bottom: 88),
+                    itemCount: shown.length,
+                    itemBuilder: (context, i) => _row(shown[i], all, online: online, local: held[shown[i].id]),
+                  );
+                },
               ),
-            ],
-          )),
-          data: (list) => list.isEmpty
-              ? _scrollable(Text(
-                  _canEdit ? 'No attachments yet. Upload one to embed it in a note.' : 'No attachments yet.',
-                ))
-              : ListView.builder(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.only(bottom: 88),
-                  itemCount: list.length,
-                  itemBuilder: (context, i) => _row(list[i]),
-                ),
-        ),
+            ),
+          ),
+        ],
       ),
+    );
+  }
+
+  Widget _filterBar(List<FileMeta> files) {
+    final folders = _folders(files);
+    final current = _filter;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+      child: Row(children: [
+        const Icon(Icons.folder_outlined, size: 20),
+        const SizedBox(width: 12),
+        Expanded(
+          child: DropdownButton<String?>(
+            key: const Key('folder-filter'),
+            isExpanded: true,
+            underline: const SizedBox.shrink(),
+            value: current == null || folders.contains(current) ? current : null,
+            onChanged: (v) => setState(() => _filter = v),
+            items: [
+              const DropdownMenuItem<String?>(value: null, child: Text('All folders')),
+              for (final d in folders) DropdownMenuItem<String?>(value: d, child: Text(folderLabel(d))),
+            ],
+          ),
+        ),
+      ]),
     );
   }
 
@@ -281,28 +415,44 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
         ),
       );
 
-  Widget _row(FileMeta f) {
+  Widget _row(FileMeta f, List<FileMeta> all, {required bool online, required String? local}) {
     final ready = f.ready;
+    final usable = ready && (online || local != null);
+    final size = formatBytes(f.size);
+    final where = f.folder.isEmpty ? size : '${f.folder} · $size';
+    final subtitle = !ready
+        ? 'Uploading… / incomplete'
+        : !usable
+            ? '$where · $onlineOnlyHint'
+            : where;
     return ListTile(
       key: ValueKey('file-${f.id}'),
-      leading: Icon(_iconFor(f)),
+      enabled: ready && usable,
+      leading: Icon(iconForAttachment(f.contentType)),
       title: Text(f.name, overflow: TextOverflow.ellipsis),
-      subtitle: Text(ready ? formatBytes(f.size) : 'Uploading… / incomplete'),
-      onTap: ready ? () => _open(f) : null,
-      trailing: !ready && !_canEdit
-          ? null
-          : PopupMenuButton<_Action>(
-        tooltip: 'Actions for ${f.name}',
-        onSelected: (a) => _onAction(f, a),
-        itemBuilder: (_) => [
-          if (ready) ...[
-            const PopupMenuItem(value: _Action.open, child: Text('Open')),
-            const PopupMenuItem(value: _Action.download, child: Text('Download')),
-            const PopupMenuItem(value: _Action.copyEmbed, child: Text('Copy embed')),
-          ],
-          if (_canEdit) const PopupMenuItem(value: _Action.delete, child: Text('Move to trash')),
-        ],
-      ),
+      subtitle: Text(subtitle),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (local != null)
+          const Tooltip(
+            message: 'Kept on this device',
+            child: Icon(Icons.offline_pin_outlined, size: 18),
+          ),
+        if (ready || _canEdit)
+          PopupMenuButton<_Action>(
+            tooltip: 'Actions for ${f.name}',
+            onSelected: (a) => _onAction(f, a, all),
+            itemBuilder: (_) => [
+              if (ready) ...[
+                PopupMenuItem(value: _Action.open, enabled: usable, child: const Text('Open')),
+                if (online) const PopupMenuItem(value: _Action.download, child: Text('Download')),
+                const PopupMenuItem(value: _Action.copyEmbed, child: Text('Copy embed')),
+                if (_canEdit && online) const PopupMenuItem(value: _Action.move, child: Text('Move to folder…')),
+              ],
+              if (_canEdit && online) const PopupMenuItem(value: _Action.delete, child: Text('Move to trash')),
+            ],
+          ),
+      ]),
+      onTap: usable ? () => _open(f) : null,
     );
   }
 }

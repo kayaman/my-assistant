@@ -102,7 +102,8 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
       final name = numberedFileName(base, n);
       if (takenNames.contains(name.toLowerCase())) continue;
       try {
-        final meta = await api.uploadFile(vaultId, name, type, bytes);
+        // At the vault root: its embeds resolve from any folder (and the inbox may not exist).
+        final meta = await api.uploadFile(vaultId, name, type, bytes.length, () => Stream.value(bytes));
         takenNames.add(meta.name.toLowerCase());
         return meta.name;
       } on PathTakenException {
@@ -135,7 +136,10 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
     try {
       final names = <String>[];
       if (widget.share.images.isNotEmpty) {
-        final taken = {for (final f in await api.listFiles(vaultId)) f.name.toLowerCase()};
+        final taken = {
+          for (final f in await api.listFiles(vaultId))
+            if (f.folder.isEmpty) f.name.toLowerCase(),
+        };
         for (final img in widget.share.images) {
           names.add(await _upload(api, vaultId, img, taken));
         }

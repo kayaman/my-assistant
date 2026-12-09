@@ -26,6 +26,7 @@ const trash: TrashRes = {
     {
       id: 'f1',
       name: 'diagram.png',
+      folder: '',
       size: 2048,
       contentType: 'image/png',
       status: 'ready',

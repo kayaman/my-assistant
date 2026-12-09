@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'api/api.dart';
 import 'api/models.dart';
 import 'auth/auth.dart';
+import 'offline/attachment_sync.dart';
 import 'offline/offline_store.dart';
 import 'offline/sync_engine.dart';
 import 'offline/sync_hub.dart';
@@ -62,6 +63,9 @@ class SyncSessionNotifier extends Notifier<SyncSession> {
 
 final syncSessionProvider = NotifierProvider<SyncSessionNotifier, SyncSession>(SyncSessionNotifier.new);
 
+/// How the sync engines fetch attachments kept offline (M11b); overridden in tests.
+final openDownloadProvider = Provider<OpenDownload>((ref) => httpDownload);
+
 /// The signed-in user's sync engines, one per vault for the whole session; disposed when
 /// the session ends. Null without offline storage, while signed out, and until /me names
 /// the signed-in user.
@@ -77,7 +81,12 @@ final syncHubProvider = Provider<SyncHub?>((ref) {
     return me.userId;
   }));
   if (userId == null) return null;
-  final hub = SyncHub(api: ref.watch(apiProvider), storage: offline, userId: userId);
+  final hub = SyncHub(
+    api: ref.watch(apiProvider),
+    storage: offline,
+    userId: userId,
+    openDownload: ref.watch(openDownloadProvider),
+  );
   ref.onDispose(hub.dispose);
   // Signed in: what other vaults kept from before goes out now (HomeScreen adds resume).
   unawaited(hub.replayAll());
@@ -153,6 +162,30 @@ final filesProvider = FutureProvider.autoDispose.family<List<FileMeta>, String>(
   (ref, vaultId) => ref.watch(apiProvider).listFiles(vaultId),
 );
 
+/// M11b: the files embeds resolve against: the tree's (local first, offline too) when it
+/// lists them, else the files list (a server before M11b). Offline without either: none.
+final embedFilesProvider = FutureProvider.autoDispose.family<List<FileMeta>, String>((ref, vaultId) async {
+  Tree? tree;
+  try {
+    tree = await ref.watch(treeProvider(vaultId).future);
+  } catch (_) {
+    // no tree: the files list may still answer
+  }
+  if (tree != null && tree.filesListed) return [for (final f in tree.files) FileMeta.fromTree(f)];
+  return ref.watch(filesProvider(vaultId).future);
+});
+
+/// M11b: the attachments this device keeps offline in a vault (none without a sync engine).
+final attachmentStateProvider = StreamProvider.autoDispose.family<AttachmentState, String>((ref, vaultId) async* {
+  final sync = ref.watch(vaultSyncProvider(vaultId));
+  if (sync == null) {
+    yield const AttachmentState();
+    return;
+  }
+  await sync.attachments.open();
+  yield sync.attachments.state;
+  yield* sync.attachments.states;
+});
 /// A value changed locally since /me was loaded; null = use the VaultSummary's.
 class LocalOverride<T> extends Notifier<T?> {
   LocalOverride(this.vaultId);

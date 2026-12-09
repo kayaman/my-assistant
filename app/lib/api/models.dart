@@ -1,5 +1,6 @@
 // Dart mirror of the HTTP contract in packages/core/src/api.ts. That file is binding:
 // field names and semantics here must follow it. JSON in, immutable values out.
+import '../core/links.dart' show EmbedCandidate;
 
 enum Role {
   viewer,
@@ -209,20 +210,73 @@ class Note extends NoteMeta {
 }
 
 class Tree {
-  const Tree({required this.folders, required this.notes});
+  const Tree({required this.folders, required this.notes, this.files = const [], this.filesListed = false});
   final List<String> folders;
   final List<NoteMeta> notes;
+
+  /// M11b: every ready attachment. Empty when the server (or a tree cached before M11b)
+  /// doesn't list them; see [filesListed].
+  final List<TreeFile> files;
+
+  /// Whether the tree carried `files` at all (an M11b server). When false, [files] says
+  /// nothing and readers fall back to listing the files.
+  final bool filesListed;
+
+  /// This tree with other folders and/or notes, the same files.
+  Tree withEntries({List<String>? folders, List<NoteMeta>? notes}) =>
+      Tree(folders: folders ?? this.folders, notes: notes ?? this.notes, files: files, filesListed: filesListed);
 
   /// Notes as metadata only, even when they are [Note]s.
   Map<String, dynamic> toJson() => {
         'folders': folders,
         'notes': [for (final n in notes) n.toJson()..remove('body')],
+        if (filesListed) 'files': [for (final f in files) f.toJson()],
       };
 
   factory Tree.fromJson(Map<String, dynamic> j) => Tree(
         folders: [for (final f in j['folders'] as List) f as String],
         notes: [for (final n in j['notes'] as List) NoteMeta.fromJson(n as Map<String, dynamic>)],
+        files: [for (final f in (j['files'] as List?) ?? const []) TreeFile.fromJson(f as Map<String, dynamic>)],
+        filesListed: j['files'] is List,
       );
+}
+
+/// M11b: a ready attachment as the tree lists it.
+class TreeFile implements EmbedCandidate {
+  const TreeFile({
+    required this.id,
+    required this.name,
+    this.folder = '',
+    required this.size,
+    required this.contentType,
+  });
+  @override
+  final String id;
+  @override
+  final String name;
+
+  /// '' = vault root.
+  @override
+  final String folder;
+  final int size;
+  final String contentType;
+
+  /// `folder/name`, or the name at the root.
+  String get path => folder.isEmpty ? name : '$folder/$name';
+
+  factory TreeFile.fromJson(Map<String, dynamic> j) => TreeFile(
+        id: j['id'] as String,
+        name: j['name'] as String,
+        folder: j['folder'] as String? ?? '',
+        size: (j['size'] as num).toInt(),
+        contentType: j['contentType'] as String? ?? 'application/octet-stream',
+      );
+
+  /// A ready [FileMeta] as the tree would list it.
+  factory TreeFile.of(FileMeta f) =>
+      TreeFile(id: f.id, name: f.name, folder: f.folder, size: f.size, contentType: f.contentType);
+
+  Map<String, dynamic> toJson() => {'id': id, 'name': name, 'folder': folder, 'size': size, 'contentType': contentType};
 }
 
 class HistoryEntry {
@@ -248,22 +302,29 @@ class TagCount {
 const maxNoteBytes = 1000000;
 
 /* ── M5 attachments ── */
-const maxFileBytes = 100 * 1024 * 1024;
+const maxFileBytes = 200 * 1024 * 1024;
 
-class FileMeta {
+class FileMeta implements EmbedCandidate {
   const FileMeta({
     required this.id,
     required this.name,
+    this.folder = '',
     required this.size,
     required this.contentType,
     required this.status,
     required this.createdAt,
     required this.createdBy,
   });
+  @override
   final String id;
 
-  /// Unique per vault (case-insensitive), no '/'.
+  /// Unique per folder (case-insensitive), no '/'.
+  @override
   final String name;
+
+  /// M11b: the folder the file lives in, '' for the vault root (also when missing).
+  @override
+  final String folder;
   final int size;
   final String contentType;
 
@@ -274,9 +335,25 @@ class FileMeta {
 
   bool get ready => status == 'ready';
 
+  /// `folder/name`, or the name at the root.
+  String get path => folder.isEmpty ? name : '$folder/$name';
+
+  /// A file the tree lists (always ready; who made it and when are not listed).
+  factory FileMeta.fromTree(TreeFile f) => FileMeta(
+        id: f.id,
+        name: f.name,
+        folder: f.folder,
+        size: f.size,
+        contentType: f.contentType,
+        status: 'ready',
+        createdAt: '',
+        createdBy: '',
+      );
+
   factory FileMeta.fromJson(Map<String, dynamic> j) => FileMeta(
         id: j['id'] as String,
         name: j['name'] as String,
+        folder: j['folder'] as String? ?? '',
         size: (j['size'] as num).toInt(),
         contentType: j['contentType'] as String,
         status: j['status'] as String,

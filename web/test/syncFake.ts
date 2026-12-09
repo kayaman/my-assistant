@@ -1,5 +1,13 @@
 /** An in-memory server for the sync engine tests: just the routes the engine uses. */
-import { type Note, type NoteMeta, type NotesBatchRes, pathKey, type Tree } from '@notes/core';
+import {
+  type FileUrlRes,
+  type Note,
+  type NoteMeta,
+  type NotesBatchRes,
+  pathKey,
+  type Tree,
+  type TreeFile,
+} from '@notes/core';
 import {
   ApiError,
   type DeleteResult,
@@ -23,6 +31,12 @@ export class FakeServer implements SyncApi {
   treeLag = new Set<string>();
   /** Explicit folders (the tree lists them next to the notes' own folders). */
   folders = new Set<string>();
+  /** M11b: ready attachments, listed in the tree; their bytes are `fake:<id>` URLs' bodies. */
+  files: TreeFile[] = [];
+  /** File ids whose /url fails (403) until removed. */
+  failUrl = new Set<string>();
+  /** Leave `files` out of the tree, like a pre-M11b server. */
+  noFilesInTree = false;
   private seq = 0;
 
   constructor(readonly vaultId = 'v') {}
@@ -82,9 +96,11 @@ export class FakeServer implements SyncApi {
   async treeIfChanged(vaultId: string, etag?: string): Promise<TreeResult> {
     this.hit('tree', vaultId, etag);
     const listed = [...this.notes.values()].filter((n) => !this.treeLag.has(n.id));
-    const tag = `"${listed.map((n) => `${n.id}:${n.version}:${n.path}`).join(',')}|${[...this.folders].join(',')}"`;
+    const files = this.files.map((f) => `${f.id}:${f.folder}`).join(',');
+    const tag = `"${listed.map((n) => `${n.id}:${n.version}:${n.path}`).join(',')}|${[...this.folders].join(',')}|${files}"`;
     if (etag === tag) return { kind: 'notModified' };
     const tree: Tree = { folders: [...this.folders], notes: listed.map((n) => this.meta(n)) };
+    if (!this.noFilesInTree) tree.files = this.files.map((f) => ({ ...f }));
     return { kind: 'tree', tree, etag: tag };
   }
   async notesBatch(vaultId: string, ids: string[]): Promise<NotesBatchRes> {
@@ -148,6 +164,17 @@ export class FakeServer implements SyncApi {
     }
     this.notes.delete(id);
     return { kind: 'deleted' };
+  }
+  async fileUrl(vaultId: string, fileId: string): Promise<FileUrlRes> {
+    this.hit('fileUrl', vaultId, fileId);
+    if (this.failUrl.has(fileId)) throw new ApiError(403, 'forbidden');
+    return { url: `fake:${fileId}`, expiresAt: '2999-01-01T00:00:00Z' };
+  }
+  /** Adds a ready attachment (another device uploaded it). */
+  addFile(id: string, folder: string, size = 4): TreeFile {
+    const f: TreeFile = { id, name: `${id}.png`, folder, size, contentType: 'image/png' };
+    this.files.push(f);
+    return f;
   }
   /** Creates the folder and its ancestors, adopting the casing of folders that exist. */
   async createFolder(vaultId: string, req: { path: string }): Promise<{ path: string }> {

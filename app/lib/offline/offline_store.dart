@@ -5,6 +5,9 @@
 //                                         versions are held locally
 //   offline/<userId>/<vaultId>/notes/<id>.json   one note (server copy) each
 //   offline/<userId>/<vaultId>/outbox.json       offline writes waiting for the server
+//   offline/<userId>/<vaultId>/offline_folders.json  M11b: folders whose attachments
+//                                         this device keeps
+//   offline/<userId>/<vaultId>/files/<fileId>    M11b: one attachment kept offline
 // Every write is atomic (temp file + rename) and 0600 (the root dir 0700) on Linux/macOS,
 // like the session file; operations on one vault run one at a time. A user's copies are
 // wiped when they sign out themselves and on account deletion; a session that merely
@@ -64,6 +67,21 @@ abstract interface class VaultStore {
   /// Resolves to the outbox as stored afterwards. The stored outbox is the truth: an
   /// engine's copy may be stale, so every change goes through here.
   Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change);
+
+  /* ── M11b: attachments kept on this device ── */
+
+  /// The folders ('' = the whole vault) whose attachments this device keeps offline.
+  Future<Set<String>> readOfflineFolders();
+  Future<void> writeOfflineFolders(Set<String> folders);
+
+  /// fileId -> local path, for every attachment held.
+  Future<Map<String, String>> heldFiles();
+
+  /// Streams [bytes] into the attachment's local file (a temp file renamed when complete,
+  /// 0600) and returns its path. Nothing is kept when the stream fails (rethrown) or the
+  /// store is wiped meanwhile (null).
+  Future<String?> writeFile(String fileId, Stream<List<int>> bytes);
+  Future<void> deleteFiles(Iterable<String> ids);
 }
 
 /// All local copies on this device.
@@ -195,6 +213,38 @@ class _MemoryVault implements VaultStore {
     final next = change([..._outbox]);
     if (next != null) _outbox = List.unmodifiable(next);
     return _outbox;
+  }
+
+  Set<String> _folders = const {};
+
+  /// fileId -> bytes held.
+  final files = <String, List<int>>{};
+
+  @override
+  Future<Set<String>> readOfflineFolders() async => _live ? {..._folders} : <String>{};
+
+  @override
+  Future<void> writeOfflineFolders(Set<String> folders) async {
+    if (_live) _folders = {...folders};
+  }
+
+  @override
+  Future<Map<String, String>> heldFiles() async => _live ? {for (final id in files.keys) id: 'memory/$id'} : {};
+
+  @override
+  Future<String?> writeFile(String fileId, Stream<List<int>> bytes) async {
+    final all = <int>[];
+    await for (final c in bytes) {
+      all.addAll(c);
+    }
+    if (!_live) return null;
+    files[fileId] = all;
+    return 'memory/$fileId';
+  }
+
+  @override
+  Future<void> deleteFiles(Iterable<String> ids) async {
+    if (_live) ids.forEach(files.remove);
   }
 }
 
@@ -493,4 +543,95 @@ class _FileVault implements VaultStore {
         await _writeOutbox(next);
         return List<OutboxEntry>.unmodifiable(next);
       }, const <OutboxEntry>[]);
+
+  /* ── M11b attachments: offline_folders.json and files/<id> ── */
+
+  @override
+  Future<Set<String>> readOfflineFolders() => _serial(() async {
+        final j = await _readJson(File(await _path('offline_folders.json')));
+        return j is List ? {for (final f in j) if (f is String) f} : <String>{};
+      }, <String>{});
+
+  @override
+  Future<void> writeOfflineFolders(Set<String> folders) => _serial(() async {
+        await _owner._ensureRoot();
+        await _writeAll({File(await _path('offline_folders.json')): jsonEncode([...folders]..sort())});
+      }, null);
+
+  static const _partial = '.part';
+
+  /// Attachments being written now (their temp files are not leftovers).
+  final _writing = <String>{};
+
+  @override
+  Future<Map<String, String>> heldFiles() => _serial(() async {
+        final dir = Directory(await _path('files'));
+        if (!await dir.exists()) return <String, String>{};
+        final out = <String, String>{};
+        await for (final f in dir.list()) {
+          if (f is! File) continue;
+          final name = f.path.substring(f.path.lastIndexOf(Platform.pathSeparator) + 1);
+          if (name.endsWith(_partial)) {
+            // Left by a download that never finished (the app was killed).
+            final id = Uri.decodeComponent(name.substring(0, name.length - _partial.length));
+            if (!_writing.contains(id)) await f.delete();
+            continue;
+          }
+          out[Uri.decodeComponent(name)] = f.path;
+        }
+        return out;
+      }, <String, String>{});
+
+  @override
+  Future<String?> writeFile(String fileId, Stream<List<int>> bytes) async {
+    if (!_live || !_writing.add(fileId)) return null;
+    File? tmp;
+    try {
+      // The download runs outside the vault's queue (it may take minutes); only the rename
+      // goes through it, so a wipe meanwhile keeps nothing.
+      await _owner._ensureRoot();
+      final target = File(await _path('files/${_segment(fileId)}'));
+      final part = tmp = File('${target.path}$_partial');
+      if (!_live) return null;
+      await part.parent.create(recursive: true);
+      if (await part.exists()) await part.delete();
+      await part.create(exclusive: true);
+      await _chmod('600', [part.path]);
+      final out = await part.open(mode: FileMode.writeOnly);
+      try {
+        await for (final chunk in bytes) {
+          await out.writeFrom(chunk);
+        }
+        await out.flush();
+      } finally {
+        await out.close();
+      }
+      final path = await _serial<String?>(() async {
+        await part.rename(target.path);
+        return target.path;
+      }, null);
+      return path;
+    } finally {
+      _writing.remove(fileId);
+      final t = tmp;
+      if (t != null) {
+        try {
+          if (await t.exists()) await t.delete();
+        } catch (_) {
+          // the directory is gone (wiped): nothing left to clean
+        }
+      }
+    }
+  }
+
+  @override
+  Future<void> deleteFiles(Iterable<String> ids) {
+    final list = [...ids];
+    return _serial(() async {
+      for (final id in list) {
+        final f = File(await _path('files/${_segment(id)}'));
+        if (await f.exists()) await f.delete();
+      }
+    }, null);
+  }
 }

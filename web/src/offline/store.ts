@@ -1,14 +1,16 @@
 /**
  * M10 local copy of the user's vaults in IndexedDB: trees (with their ETag), note bodies and
  * the outbox of offline writes. Every record is keyed by the signed-in user's id, so one
- * user's notes never show up for another on a shared device. Sign-out deletes that user's
+ * user's notes never show up for another on a shared device. M11b adds attachments kept
+ * offline: the folders pinned on this device per vault, and the downloaded file blobs.
+ * Sign-out deletes that user's
  * records (`wipeUser`); account deletion deletes the whole database (`wipeLocalData`).
  */
 import { type Me, type Note, normalizePath, pathKey, type Tree } from '@notes/core';
 import { type DBSchema, deleteDB, type IDBPDatabase, type IDBPTransaction, openDB } from 'idb';
 
 export const DB_NAME = 'notes-offline';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 /**
  * One offline write. Saves are coalesced per note and carry the text (`body`), a pending
@@ -73,7 +75,20 @@ interface OfflineDB extends DBSchema {
     key: [string, string, string];
     value: { userId: string; vaultId: string; id: string; at: number };
   };
+  /** M11b: the folders whose attachments this device keeps ('' = the whole vault). */
+  pinned: {
+    key: [string, string];
+    value: { userId: string; vaultId: string; folders: string[] };
+  };
+  /** M11b: attachment bytes kept offline (files are immutable per id). */
+  blobs: {
+    key: [string, string, string];
+    value: { userId: string; vaultId: string; fileId: string; blob: Blob };
+  };
 }
+
+/** Every store holding a user's data, keyed by the user id first (wiped on sign-out). */
+const USER_STORES = ['trees', 'notes', 'writes', 'pinned', 'blobs'] as const;
 
 type DB = IDBPDatabase<OfflineDB>;
 const open = new Set<DB>();
@@ -111,6 +126,11 @@ async function connect(): Promise<DB> {
             });
           }
         })().catch(() => tx.abort());
+      }
+      // M11b: two new stores; nothing existing changes.
+      if (oldVersion < 4) {
+        d.createObjectStore('pinned', { keyPath: ['userId', 'vaultId'] });
+        d.createObjectStore('blobs', { keyPath: ['userId', 'vaultId', 'fileId'] });
       }
     },
     // Another tab (or the wipe) wants to delete or upgrade the database: let it.
@@ -471,6 +491,32 @@ export function openLocalStore(userId: string) {
       }
       await tx.done;
     },
+
+    // ---------------------------------------------------------------- M11b attachments
+
+    async getPinned(vaultId: string): Promise<string[]> {
+      return (await (await db()).get('pinned', [userId, vaultId]))?.folders ?? [];
+    },
+    async setPinned(vaultId: string, folders: string[]): Promise<void> {
+      await (await db()).put('pinned', { userId, vaultId, folders });
+    },
+    async getBlob(vaultId: string, fileId: string): Promise<Blob | undefined> {
+      return (await (await db()).get('blobs', [userId, vaultId, fileId]))?.blob;
+    },
+    async putBlob(vaultId: string, fileId: string, blob: Blob): Promise<void> {
+      await (await db()).put('blobs', { userId, vaultId, fileId, blob });
+    },
+    /** Ids of the files held for the vault (keys only: the blobs aren't read). */
+    async blobIds(vaultId: string): Promise<Set<string>> {
+      const range = IDBKeyRange.bound([userId, vaultId, ''], [userId, vaultId, '\uffff']);
+      const keys = await (await db()).getAllKeys('blobs', range);
+      return new Set(keys.map((k) => k[2]));
+    },
+    async deleteBlobs(vaultId: string, ids: string[]): Promise<void> {
+      const tx = (await db()).transaction('blobs', 'readwrite');
+      await Promise.all([...ids.map((id) => tx.store.delete([userId, vaultId, id])), tx.done]);
+    },
+
     close(): void {
       void dbp?.then((d) => {
         d.close();
@@ -502,24 +548,22 @@ export async function saveCachedMe(account: string, me: Me): Promise<void> {
 }
 
 /**
- * Deletes one user's local copy, outbox and write marks, and the account's cached /api/me
- * (sign-out). Other accounts signed in on this device keep theirs. Without `userId` it is
+ * Deletes one user's local copy, outbox, write marks, pinned folders and kept attachments,
+ * and the account's cached /api/me (sign-out). Other accounts signed in on this device keep theirs. Without `userId` it is
  * read from the account's cached /api/me.
  */
 export async function wipeUser(userId: string | undefined, account?: string): Promise<void> {
   if (typeof indexedDB === 'undefined') return; // nothing was ever stored
   const d = await connect();
   try {
-    const tx = d.transaction(['me', 'trees', 'notes', 'outbox', 'writes'], 'readwrite');
+    const tx = d.transaction(['me', 'outbox', ...USER_STORES], 'readwrite');
     const me = tx.objectStore('me');
     const uid = userId ?? (account ? (await me.get(account))?.me.user.id : undefined);
     if (account) await me.delete(account);
     if (uid) {
       // Keys start with the user id; [uid, []] sorts after every [uid, '<string>'…].
       const mine = IDBKeyRange.bound([uid], [uid, []]);
-      await tx.objectStore('trees').delete(mine);
-      await tx.objectStore('notes').delete(mine);
-      await tx.objectStore('writes').delete(mine);
+      for (const name of USER_STORES) await tx.objectStore(name).delete(mine);
       const outbox = tx.objectStore('outbox');
       for (const seq of await outbox.index('byUser').getAllKeys(uid)) await outbox.delete(seq);
     }
@@ -530,7 +574,7 @@ export async function wipeUser(userId: string | undefined, account?: string): Pr
   }
 }
 
-/** Deletes every user's local copy and outbox on this device (account deletion). */
+/** Deletes every user's local copy, outbox and kept attachments on this device (account deletion). */
 export async function wipeLocalData(): Promise<void> {
   if (typeof indexedDB === 'undefined') return; // nothing was ever stored
   for (const d of open) d.close();

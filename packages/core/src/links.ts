@@ -46,3 +46,53 @@ export function resolveWikilink(
   void fromPath;
   return hits[0]?.id;
 }
+
+/** A file as resolveEmbed needs it; `folder` missing = vault root (pre-M11b items). */
+export type EmbedCandidate = { id: string; name: string; folder?: string };
+
+function filePath(c: EmbedCandidate): string {
+  return c.folder ? `${c.folder}/${c.name}` : c.name;
+}
+
+/**
+ * M11b: the file `![[target]]` in a note inside `noteFolder` ('' = root) points at.
+ *
+ * 1. Target with '/': exact vault path (case-insensitive), nothing else.
+ * 2. Same folder as the note, then each ancestor folder up to the root. Every pre-M11b
+ *    file lives at the root, so its embeds keep resolving.
+ * 3. Anywhere else: the shortest path (fewest segments), then alphabetical.
+ * `|alias` and `#fragment` are ignored.
+ */
+export function resolveEmbed<T extends EmbedCandidate>(
+  target: string,
+  noteFolder: string,
+  files: readonly T[],
+): T | undefined {
+  const t = (target.split(/[|#]/)[0] ?? '')
+    .trim()
+    .replaceAll('\\', '/')
+    .replace(/^\/+/, '')
+    .toLowerCase();
+  if (!t) return undefined;
+
+  if (t.includes('/')) return files.find((c) => filePath(c).toLowerCase() === t);
+
+  const named = files.filter((c) => c.name.toLowerCase() === t);
+  if (named.length === 0) return undefined;
+  const inFolder = (folder: string) => named.find((c) => (c.folder ?? '').toLowerCase() === folder);
+
+  const segs = noteFolder.toLowerCase().split('/').filter(Boolean);
+  for (let n = segs.length; n >= 0; n--) {
+    const hit = inFolder(segs.slice(0, n).join('/'));
+    if (hit) return hit;
+  }
+
+  const depth = (c: T) => filePath(c).split('/').length;
+  return [...named].sort((a, b) => {
+    const d = depth(a) - depth(b);
+    if (d !== 0) return d;
+    const pa = filePath(a).toLowerCase();
+    const pb = filePath(b).toLowerCase();
+    return pa < pb ? -1 : pa > pb ? 1 : 0;
+  })[0];
+}

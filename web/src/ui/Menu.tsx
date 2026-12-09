@@ -9,6 +9,8 @@ export type MenuItem =
       hint?: string;
       /** Shown but not selectable; `hint` says why (M10: offline). */
       disabled?: boolean;
+      /** A toggle (menuitemcheckbox) when set, on or off. */
+      checked?: boolean;
     }
   | { separator: true }
   | { heading: string };
@@ -40,7 +42,7 @@ export function Menu({
   useEffect(() => {
     if (!open) return;
     const first = root.current?.querySelector<HTMLButtonElement>(
-      '[role="menuitem"]:not(:disabled)',
+      '[role^="menuitem"]:not(:disabled)',
     );
     first?.focus();
     const onDown = (e: PointerEvent) => {
@@ -52,7 +54,7 @@ export function Menu({
 
   const onKey = (e: React.KeyboardEvent) => {
     const all = [
-      ...(root.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ??
+      ...(root.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)') ??
         []),
     ];
     const i = all.indexOf(document.activeElement as HTMLButtonElement);
@@ -104,8 +106,10 @@ export function Menu({
               <button
                 key={item.label}
                 type="button"
-                role="menuitem"
-                className={`menu-item${item.danger ? ' danger' : ''}${item.current ? ' current' : ''}`}
+                {...(item.checked === undefined
+                  ? { role: 'menuitem' }
+                  : { role: 'menuitemcheckbox', 'aria-checked': item.checked })}
+                className={`menu-item${item.danger ? ' danger' : ''}${item.current ? ' current' : ''}${item.checked ? ' checked' : ''}`}
                 aria-current={item.current || undefined}
                 disabled={item.disabled}
                 title={item.disabled ? item.hint : undefined}

@@ -105,8 +105,22 @@ abstract interface class NotesApi {
   Future<List<FileMeta>> listFiles(String vaultId);
 
   /// Presign, POST the bytes to S3 (multipart form: fields first, then 'file'), then
-  /// /complete. Rejects files over [maxFileBytes] client-side before any request.
-  Future<FileMeta> uploadFile(String vaultId, String name, String contentType, List<int> bytes);
+  /// /complete. [read] is opened once and streamed (files go up to [maxFileBytes], never
+  /// held in memory); [size] must be its length. Rejects an empty file or one over
+  /// [maxFileBytes] before any request. M11b: into [folder] ('' = root); 404
+  /// folder_not_found ([NotFoundException]) when it doesn't exist.
+  Future<FileMeta> uploadFile(
+    String vaultId,
+    String name,
+    String contentType,
+    int size,
+    Stream<List<int>> Function() read, {
+    String folder = '',
+  });
+
+  /// M11b: PATCH files/{id} { folder } ('' = root). [PathTakenException] when that folder
+  /// has a file of that name; [NotFoundException] 'folder_not_found'.
+  Future<FileMeta> moveFile(String vaultId, String fileId, String folder);
 
   /// Short-lived presigned GET.
   Future<Uri> fileUrl(String vaultId, String fileId, {bool download = false});

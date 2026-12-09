@@ -37,10 +37,13 @@ import { createMockSharing } from '../sharing/mock';
 import {
   fileTrash,
   handleFiles,
+  hasFilesIn,
   mockFileUrlByName,
   mockUploadTransport,
   restoredName,
+  seedFile,
   takeUpload,
+  treeFiles,
 } from './files';
 import { seed } from './seed';
 
@@ -106,6 +109,12 @@ function metaOf(n: StoredNote): NoteMeta {
   };
 }
 const noteOf = (n: StoredNote): Note => ({ ...metaOf(n), body: latest(n).body });
+
+/** M11b: a folder of the vault, spelled as stored, by a case-insensitive path. */
+const folderLookup =
+  (v: Vault) =>
+  (path: string): string | undefined =>
+    [...v.folders].find((f) => f.toLowerCase() === path.toLowerCase());
 
 function addParents(v: Vault, path: string) {
   const parts = path.split('/').slice(0, -1);
@@ -262,6 +271,10 @@ for (const s of seed) {
     n.publicToken = token;
     published.set(token, { vaultId: v.id, noteId: n.id });
   }
+  for (const [folder, name, type, b64] of s.files ?? []) {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    seedFile(v.id, folder, name, type, bytes);
+  }
   v.pins = (s.pins ?? []).flatMap((p) => [...v.notes.values()].find((n) => n.path === p)?.id ?? []);
   vaults.set(v.id, v);
 }
@@ -356,7 +369,11 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     return sharing.handle(v.id, v.role, seg.slice(3), method, body, () => vaults.delete(v.id));
   }
   if (res === 'tree' && method === 'GET') {
-    const out: Tree = { folders: [...v.folders].sort(), notes: [...v.notes.values()].map(metaOf) };
+    const out: Tree = {
+      folders: [...v.folders].sort(),
+      notes: [...v.notes.values()].map(metaOf),
+      files: treeFiles(v.id),
+    };
     // M10: a strong ETag over the exact body; a matching If-None-Match gets 304.
     const text = JSON.stringify(out);
     const etag = `"${fnv1a(text)}"`;
@@ -390,14 +407,17 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
       const prefix = `${p.toLowerCase()}/`;
       const busy =
         [...v.notes.values()].some((n) => n.path.toLowerCase().startsWith(prefix)) ||
-        [...v.folders].some((f) => f.toLowerCase().startsWith(prefix));
+        [...v.folders].some((f) => f.toLowerCase().startsWith(prefix)) ||
+        hasFilesIn(v.id, p);
       if (busy) return err(409, 'folder_not_empty');
       for (const f of [...v.folders]) if (f.toLowerCase() === p.toLowerCase()) v.folders.delete(f);
       return new Response(null, { status: 204 });
     }
   }
   // M5 attachments (mock/files.ts).
-  if (res === 'files') return handleFiles(v.id, need, seg.slice(3), method, body, url);
+  if (res === 'files') {
+    return handleFiles(v.id, need, seg.slice(3), method, body, url, folderLookup(v));
+  }
   if (res === 'trash') return handleTrash(v, need, seg.slice(3), method);
   if (res === 'tasks' && method === 'GET') {
     const status = url.searchParams.get('status') ?? 'open';
@@ -629,7 +649,7 @@ function handleTrash(
   }
   if (kind === 'files') {
     if (action === 'restore' && method === 'POST') {
-      const meta = fileTrash.restore(v.id, id ?? '');
+      const meta = fileTrash.restore(v.id, id ?? '', folderLookup(v));
       return meta ? json(200, meta) : err(404, 'trash_not_found');
     }
     if (!action && method === 'DELETE') {
@@ -752,7 +772,8 @@ function handlePublic(rest: string[]): Response {
   const embedded = [...latest(n).body.matchAll(/!\[\[([^[\]\n|#]+)[^\]\n]*\]\]/g)].some(
     (m) => (m[1] ?? '').trim().toLowerCase() === name.toLowerCase(),
   );
-  const to = embedded ? mockFileUrlByName(v.id, name) : undefined;
+  const folder = n.path.includes('/') ? n.path.slice(0, n.path.lastIndexOf('/')) : '';
+  const to = embedded ? mockFileUrlByName(v.id, name, folder) : undefined;
   if (!to) return err(404, 'not_found');
   return new Response(null, { status: 302, headers: { Location: to, ...robots } });
 }

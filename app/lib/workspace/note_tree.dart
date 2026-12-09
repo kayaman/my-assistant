@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 
 import '../api/models.dart';
 import '../core/tree.dart';
+import '../features/files/files_screen.dart' show formatBytes, iconForAttachment;
+import '../offline/attachment_sync.dart' show AttachmentState;
 import '../providers.dart' show onlineOnlyHint;
 import 'note_actions.dart';
 
-enum _FolderAction { newNote, newFolder, delete, download }
+enum _FolderAction { newNote, newFolder, delete, download, keepOffline }
 
 class NoteTreeView extends StatelessWidget {
   const NoteTreeView({
@@ -23,7 +25,23 @@ class NoteTreeView extends StatelessWidget {
     this.header = const [],
     this.expandAll = false,
     this.online = true,
+    this.onOpenFile,
+    this.attachments,
+    this.folderSize,
+    this.onKeepOffline,
   });
+
+  /// M11b: an attachment row was tapped.
+  final void Function(TreeFile file)? onOpenFile;
+
+  /// M11b: what this device keeps offline; null = no offline storage (no toggle).
+  final AttachmentState? attachments;
+
+  /// Total size of the attachments under a folder, shown next to the toggle.
+  final int Function(String folder)? folderSize;
+
+  /// "Keep attachments offline" turned on or off for a folder.
+  final void Function(String folder, bool on)? onKeepOffline;
 
   final List<TreeNode> nodes;
   final String? selectedId;
@@ -83,6 +101,8 @@ class NoteTreeView extends StatelessWidget {
               _FolderAction.newFolder => onNewFolder(node.path),
               _FolderAction.delete => onDeleteFolder(node.path),
               _FolderAction.download => onDownloadFolder(node.path),
+              _FolderAction.keepOffline =>
+                onKeepOffline?.call(node.path, !(attachments?.marked(node.path) ?? false)),
             },
             itemBuilder: (_) => [
               if (canEdit) ...[
@@ -97,6 +117,7 @@ class NoteTreeView extends StatelessWidget {
                 enabled: online,
                 child: Text(online ? 'Download folder (.zip)' : 'Download folder (.zip) ($onlineOnlyHint)'),
               ),
+              if (attachments != null && onKeepOffline != null) _keepOfflineItem(node.path),
             ],
           ),
           children: [for (final c in node.children) _node(context, c, depth + 1)],
@@ -115,7 +136,40 @@ class NoteTreeView extends StatelessWidget {
           onTap: () => onOpen(note),
           trailing: KeyedSubtree(key: ValueKey('note-menu:${note.id}'), child: noteMenu(note)),
         );
+      case FileNode(:final file):
+        final kept = attachments?.held.containsKey(file.id) ?? false;
+        return ListTile(
+          key: ValueKey('file:${file.id}'),
+          dense: true,
+          contentPadding: indent,
+          leading: Icon(iconForAttachment(file.contentType), size: 20, color: Theme.of(context).colorScheme.tertiary),
+          title: Text(node.name, overflow: TextOverflow.ellipsis),
+          onTap: onOpenFile == null ? null : () => onOpenFile!(file),
+          trailing: kept
+              ? const Tooltip(
+                  message: 'Kept on this device',
+                  child: Padding(
+                    padding: EdgeInsets.only(right: 12),
+                    child: Icon(Icons.offline_pin_outlined, size: 16),
+                  ),
+                )
+              : null,
+        );
     }
+  }
+
+  /// "Keep attachments offline · (size)": checked when the folder (or a parent) is kept;
+  /// only the folder that was marked turns it off.
+  CheckedPopupMenuItem<_FolderAction> _keepOfflineItem(String folder) {
+    final state = attachments!;
+    final keeps = state.keeps(folder);
+    final size = folderSize?.call(folder);
+    return CheckedPopupMenuItem(
+      value: _FolderAction.keepOffline,
+      checked: keeps,
+      enabled: !keeps || state.marked(folder),
+      child: Text(size == null ? 'Keep attachments offline' : 'Keep attachments offline · ${formatBytes(size)}'),
+    );
   }
 }
 

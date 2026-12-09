@@ -65,6 +65,19 @@ describe('sync status chip', () => {
     );
   });
 
+  it('says how many attachments are still downloading for offline use (M11b)', () => {
+    const base = { online: true, syncing: false, pending: 0, lastSyncedAt: 1 };
+    expect(syncLabel({ ...base, downloading: 3 })).toEqual({
+      text: 'Downloading 3 attachments…',
+      tone: 'busy',
+    });
+    expect(syncLabel({ ...base, downloading: 1 }).text).toBe('Downloading 1 attachment…');
+    expect(syncLabel({ ...base, downloading: 0 }).text).toBe('Synced');
+    // Sending changes comes first; offline nothing downloads.
+    expect(syncLabel({ ...base, pending: 1, downloading: 3 }).text).toBe('Syncing…');
+    expect(syncLabel({ ...base, online: false, downloading: 3 }).text).toBe('Offline');
+  });
+
   it('explains a refused note in its bar', () => {
     expect(failureText({ status: 403, code: 'forbidden', message: '' })).toMatch(
       /no longer edit this vault/,

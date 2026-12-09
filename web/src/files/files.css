@@ -106,6 +106,19 @@
   text-decoration-thickness: 1px;
   text-underline-offset: 0.2em;
 }
+/* M11b: offline, and the file isn't kept on this device. */
+.editor-host .cm-embed-offline {
+  background: transparent;
+  border: 1px dashed var(--rule);
+  color: var(--muted);
+}
+.editor-host .cm-embed-hint {
+  font-size: 0.75rem;
+}
+.editor-host .cm-embed-btn:disabled {
+  color: var(--muted);
+  cursor: default;
+}
 .editor-host .cm-embed-uploading {
   color: var(--ink-2);
 }
@@ -150,10 +163,35 @@
 .file-row.pending .file-open {
   color: var(--muted);
 }
-.file-name {
+.file-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.file-name,
+.file-folder {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.file-folder {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+.file-open:disabled .file-name {
+  opacity: 0.55;
+}
+.file-filter {
+  padding: 0 0.4rem 0.3rem;
+}
+.file-filter select {
+  width: 100%;
+  padding: 0.2rem 0.3rem;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 0.8rem var(--font-ui);
 }
 .file-open small {
   flex: none;
@@ -161,17 +199,17 @@
   color: var(--muted);
   font-size: 0.75rem;
 }
-.file-row .file-delete {
+.file-row .file-action {
   opacity: 0;
 }
-.file-row .file-delete:focus-visible {
+.file-row .file-action:focus-visible {
   opacity: 1;
 }
-.file-row:hover .file-delete {
+.file-row:hover .file-action {
   opacity: 1;
 }
 @media (hover: none) {
-  .file-row .file-delete {
+  .file-row .file-action {
     opacity: 1;
   }
 }

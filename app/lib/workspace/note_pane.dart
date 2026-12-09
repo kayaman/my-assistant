@@ -541,6 +541,7 @@ class NotePaneState extends ConsumerState<NotePane> {
           child: _preview || readOnly
               ? NotePreview(
                   vault: widget.vault,
+                  noteFolder: parentFolder(_path),
                   body: _saver?.text ?? note.body,
                   isResolved: widget.isResolved,
                   onWikilink: widget.onWikilink,

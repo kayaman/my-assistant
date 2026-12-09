@@ -84,7 +84,7 @@ const notes = () =>
 const files = () =>
   Object.fromEntries(
     items('FILE#').map((f) => [
-      f.name as string,
+      f.folder ? `${f.folder}/${f.name}` : (f.name as string),
       {
         status: f.status,
         type: f.contentType,
@@ -162,10 +162,13 @@ describe('ImportFn: happy path', () => {
       'Welcome.md': '# Hi\n![[cat.png]]',
       'Projects/plan.md': 'see [[Welcome]]',
     });
+    // M11b: each attachment lands in its zip folder (created on the way).
     expect(files()).toEqual({
-      'cat.png': { status: 'ready', type: 'image/png', bytes: 'PNG' },
-      'manual.pdf': { status: 'ready', type: 'application/pdf', bytes: 'PDF' },
+      'assets/cat.png': { status: 'ready', type: 'image/png', bytes: 'PNG' },
+      'docs/manual.pdf': { status: 'ready', type: 'application/pdf', bytes: 'PDF' },
     });
+    expect(table.get('VAULT#v1', 'FOLDER#assets')).toMatchObject({ path: 'assets' });
+    expect(table.get('VAULT#v1', 'FOLDER#docs')).toMatchObject({ path: 'docs' });
     expect(items('NOTE#').every((n) => n.updatedBy === 'u1')).toBe(true);
     expect(jobItem()).toMatchObject({
       status: 'done',
@@ -205,9 +208,25 @@ describe('ImportFn: conflicts', () => {
   function existingNote(path: string) {
     table.put({ PK: 'VAULT#v1', SK: `PATH#${path.toLowerCase()}`, noteId: 'old' });
   }
-  function existingFile(name: string) {
-    table.put({ PK: 'VAULT#v1', SK: `FILENAME#${name.toLowerCase()}`, fileId: 'old' });
+  function existingFile(name: string, folder = '', id = 'old') {
+    const nameKey = (folder ? `${folder}/${name}` : name).toLowerCase();
+    table.put({ PK: 'VAULT#v1', SK: `FILENAME#${nameKey}`, fileId: id });
+    table.put({
+      PK: 'VAULT#v1',
+      SK: `FILE#${id}`,
+      id,
+      name,
+      folder,
+      nameKey,
+      size: 1,
+      contentType: 'image/png',
+      status: 'ready',
+    });
+    if (folder) table.put({ PK: 'VAULT#v1', SK: `FOLDER#${folder.toLowerCase()}`, path: folder });
   }
+  /** Only the files this import wrote. */
+  const imported = () =>
+    Object.fromEntries(Object.entries(files()).filter(([, f]) => f.bytes !== undefined));
 
   it("a taken note path becomes '<name> (imported)[ n].md'", async () => {
     existingNote('a.md');
@@ -222,18 +241,15 @@ describe('ImportFn: conflicts', () => {
     expect(jobItem()?.stats).toEqual({ notes: 2, files: 0, skipped: 0, renamed: 2 });
   });
 
-  it('a taken attachment name is renamed and the embeds in imported notes follow it', async () => {
+  it('a taken attachment name is renamed in its folder and the embeds follow it', async () => {
     existingFile('cat.png');
     zipBytes = await makeZip([
-      [
-        'n.md',
-        'a ![[cat.png]] b ![[Cat.png|200]] c ![[img/cat.png#x]] d [[cat.png]] e ![[dog.png]]',
-      ],
-      ['img/cat.png', 'NEWCAT'],
+      ['n.md', 'a ![[cat.png]] b ![[Cat.png|200]] c ![[/cat.png#x]] d [[cat.png]] e ![[dog.png]]'],
+      ['cat.png', 'NEWCAT'],
       ['dog.png', 'DOG'],
     ]);
     expect(await run()).toBe('done');
-    expect(files()).toEqual({
+    expect(imported()).toEqual({
       'cat (imported).png': { status: 'ready', type: 'image/png', bytes: 'NEWCAT' },
       'dog.png': { status: 'ready', type: 'image/png', bytes: 'DOG' },
     });
@@ -243,13 +259,74 @@ describe('ImportFn: conflicts', () => {
     expect(jobItem()?.stats).toEqual({ notes: 1, files: 2, skipped: 0, renamed: 1 });
   });
 
-  it('two attachments with the same basename in the zip: the second is renamed', async () => {
+  it('names are per folder: the same name elsewhere in the vault is no clash', async () => {
+    existingFile('cat.png', 'Pets');
+    zipBytes = await makeZip([
+      ['Trip/a.md', '![[cat.png]]'],
+      ['Trip/cat.png', 'TRIPCAT'],
+    ]);
+    expect(await run()).toBe('done');
+    expect(imported()).toEqual({
+      'Trip/cat.png': { status: 'ready', type: 'image/png', bytes: 'TRIPCAT' },
+    });
+    expect(notes()['Trip/a.md']).toBe('![[cat.png]]');
+    expect(jobItem()?.stats).toEqual({ notes: 1, files: 1, skipped: 0, renamed: 0 });
+  });
+
+  it('an embed the vault would resolve to another file is rewritten to the vault path', async () => {
+    // The vault already has a root cat.png; the zip's cat.png lives in img/. From the root
+    // note, ![[cat.png]] would now find the old root file first: point it at img/ instead.
+    existingFile('cat.png');
+    zipBytes = await makeZip([
+      ['n.md', '![[cat.png]] ![[img/cat.png|9]] ![[dog.png]]'],
+      ['img/cat.png', 'NEWCAT'],
+      ['img/dog.png', 'DOG'],
+    ]);
+    expect(await run()).toBe('done');
+    expect(imported()).toEqual({
+      'img/cat.png': { status: 'ready', type: 'image/png', bytes: 'NEWCAT' },
+      'img/dog.png': { status: 'ready', type: 'image/png', bytes: 'DOG' },
+    });
+    expect(notes()['n.md']).toBe('![[img/cat.png]] ![[img/cat.png|9]] ![[dog.png]]');
+  });
+
+  it('two attachments with the same basename in different zip folders keep their folders', async () => {
     zipBytes = await makeZip([
       ['a/x.png', '1'],
       ['b/x.png', '2'],
     ]);
     expect(await run()).toBe('done');
-    expect(Object.keys(files()).sort()).toEqual(['x (imported).png', 'x.png']);
+    expect(Object.keys(files()).sort()).toEqual(['a/x.png', 'b/x.png']);
+  });
+
+  it("top-level attachments/ goes to the root; embeds of 'attachments/<name>' follow", async () => {
+    zipBytes = await makeZip([
+      ['Trip/a.md', '![[pic.png]] ![[attachments/pic.png]] ![[Attachments/sub/deep.png]]'],
+      ['attachments/pic.png', 'PIC'],
+      ['Attachments/sub/deep.png', 'DEEP'],
+      ['Trip/attachments/local.png', 'LOCAL'],
+    ]);
+    expect(await run()).toBe('done');
+    expect(files()).toEqual({
+      'pic.png': { status: 'ready', type: 'image/png', bytes: 'PIC' },
+      'sub/deep.png': { status: 'ready', type: 'image/png', bytes: 'DEEP' },
+      'Trip/attachments/local.png': { status: 'ready', type: 'image/png', bytes: 'LOCAL' },
+    });
+    expect(table.get('VAULT#v1', 'FOLDER#attachments')).toBeUndefined();
+    expect(notes()['Trip/a.md']).toBe('![[pic.png]] ![[pic.png]] ![[sub/deep.png]]');
+  });
+
+  it('a vault export round-trips: folder files and root files under attachments/', async () => {
+    zipBytes = await makeZip([
+      ['Trip/plan.md', '![[photo.jpg]] ![[logo.png]]'],
+      ['Trip/photo.jpg', 'TRIP'],
+      ['attachments/photo.jpg', 'ROOT'],
+      ['attachments/logo.png', 'LOGO'],
+    ]);
+    expect(await run()).toBe('done');
+    expect(Object.keys(files()).sort()).toEqual(['Trip/photo.jpg', 'logo.png', 'photo.jpg']);
+    expect(notes()['Trip/plan.md']).toBe('![[photo.jpg]] ![[logo.png]]');
+    expect(jobItem()?.stats).toEqual({ notes: 1, files: 3, skipped: 0, renamed: 0 });
   });
 });
 

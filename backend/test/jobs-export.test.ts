@@ -35,8 +35,16 @@ const ctx = { getRemainingTimeInMillis: () => 900_000 };
 function note(id: string, path: string, s3VersionId: string) {
   table.put({ PK: 'VAULT#v1', SK: `NOTE#${id}`, type: 'Note', id, path, s3VersionId, version: 2 });
 }
-function file(id: string, name: string, status = 'ready') {
-  table.put({ PK: 'VAULT#v1', SK: `FILE#${id}`, type: 'File', id, name, status });
+function file(id: string, name: string, status = 'ready', folder?: string) {
+  table.put({
+    PK: 'VAULT#v1',
+    SK: `FILE#${id}`,
+    type: 'File',
+    id,
+    name,
+    status,
+    ...(folder === undefined ? {} : { folder }),
+  });
 }
 function job(status = 'queued', folder?: string) {
   table.put({
@@ -335,5 +343,93 @@ describe('ExportFn with a folder', () => {
       'projects/Deep/Nested/spec.md',
       'root.md',
     ]);
+  });
+});
+
+describe('M11b: files in folders', () => {
+  function vault() {
+    note('n1', 'Trip/plan.md', 's1');
+    note('n2', 'Trip/Day 1/log.md', 's2');
+    note('n3', 'Work/w.md', 's3');
+    objects.set(
+      'vaults/v1/notes/n1.md@s1',
+      '![[photo.jpg]] ![[logo.png]] ![[Work/chart.png]] ![[shared.png]]',
+    );
+    objects.set('vaults/v1/notes/n2.md@s2', '![[photo.jpg]] ![[map.png]]');
+    objects.set('vaults/v1/notes/n3.md@s3', '![[chart.png]]');
+    for (const [id, name, folder] of [
+      ['f1', 'photo.jpg', 'Trip'],
+      ['f2', 'photo.jpg', 'Trip/Day 1'],
+      ['f3', 'logo.png', ''],
+      ['f4', 'chart.png', 'Work'],
+      ['f5', 'map.png', 'Other'],
+      ['f6', 'unused.png', 'Trip/Day 1'],
+      ['f7', 'shared.png', undefined], // pre-M11b item: root
+      ['f8', 'photo.jpg', ''],
+    ] as const) {
+      file(id, name, 'ready', folder);
+      objects.set(`vaults/v1/files/${id}@`, `${folder ?? ''}|${name}`);
+    }
+  }
+
+  it('vault export: files at <folder>/<name>, root files under attachments/', async () => {
+    job();
+    vault();
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    const zip = await unzip(uploaded().body);
+    expect(Object.keys(zip).sort()).toEqual([
+      'Other/map.png',
+      'Trip/Day 1/log.md',
+      'Trip/Day 1/photo.jpg',
+      'Trip/Day 1/unused.png',
+      'Trip/photo.jpg',
+      'Trip/plan.md',
+      'Work/chart.png',
+      'Work/w.md',
+      'attachments/logo.png',
+      'attachments/photo.jpg',
+      'attachments/shared.png',
+    ]);
+    expect(zip['Trip/Day 1/photo.jpg']).toBe('Trip/Day 1|photo.jpg');
+    expect(zip['attachments/photo.jpg']).toBe('|photo.jpg');
+    expect(jobItem()).toMatchObject({ stats: { notes: 3, files: 8, skipped: 0 } });
+  });
+
+  it('folder export: the subtree files at relative paths + embedded files from elsewhere', async () => {
+    job('queued', 'trip');
+    vault();
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    const zip = await unzip(uploaded().body);
+    expect(Object.keys(zip).sort()).toEqual([
+      'Day 1/log.md',
+      'Day 1/photo.jpg',
+      'Day 1/unused.png',
+      'attachments/chart.png',
+      'attachments/logo.png',
+      'attachments/map.png',
+      'attachments/shared.png',
+      'photo.jpg',
+      'plan.md',
+    ]);
+    // photo.jpg resolves inside the folder (no root copy), chart.png by its vault path.
+    expect(zip['photo.jpg']).toBe('Trip|photo.jpg');
+    expect(zip['attachments/chart.png']).toBe('Work|chart.png');
+    expect(jobItem()).toMatchObject({ stats: { notes: 2, files: 7, skipped: 0 } });
+  });
+
+  it('folder export: two embedded files of the same name from elsewhere: the second is skipped', async () => {
+    job('queued', 'A');
+    note('n1', 'A/x.md', 's1');
+    objects.set('vaults/v1/notes/n1.md@s1', '![[B/pic.png]] ![[C/pic.png]]');
+    file('f1', 'pic.png', 'ready', 'B');
+    file('f2', 'pic.png', 'ready', 'C');
+    objects.set('vaults/v1/files/f1@', 'B');
+    objects.set('vaults/v1/files/f2@', 'C');
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    expect(await unzip(uploaded().body)).toEqual({
+      'x.md': '![[B/pic.png]] ![[C/pic.png]]',
+      'attachments/pic.png': 'B',
+    });
+    expect(jobItem()).toMatchObject({ stats: { notes: 1, files: 1, skipped: 1 } });
   });
 });

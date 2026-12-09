@@ -10,9 +10,15 @@ export type SeedVault = {
   settings?: Partial<VaultSettings>;
   pins?: string[];
   trashed?: [path: string, body: string, deletedBy: string, daysAgo: number][];
+  /** M11b: ready attachments, [folder, name, contentType, base64 bytes]. */
+  files?: [folder: string, name: string, contentType: string, base64: string][];
   /** Notes published at /p/<token> from the start (try /p/demo-notes-app). */
   published?: [path: string, token: string][];
 };
+
+/** A 120x60 PNG of four stripes, for the seeded attachment. */
+const STRIPES_PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAHgAAAA8CAIAAAAiz+n/AAAAiUlEQVR42u3QQQ3AIBAAMJxgZTpI0IGJiUAEWvbcAwVIwMXlHk2qoKX2QYCiQLRoRIsWbUG0aESLFm1BtGhEZ41+3kkA0aJFI1q0aAWiRSNatGgLokUjOm30t38CiBYtGtGiRSsQLRrRokVbEC0a0Wmjz2oEEC1aNKJFi1YgWjSiRYu2IFo0orO6C+zfaalqK8wAAAAASUVORK5CYII=';
 
 export const seed: SeedVault[] = [
   {
@@ -23,6 +29,10 @@ export const seed: SeedVault[] = [
     settings: { dailyTemplate: 'Templates/Daily.md' },
     pins: ['Projects/Notes app.md'],
     published: [['Projects/Notes app.md', 'demo-notes-app']],
+    files: [
+      ['Projects/Notes app', 'diagram.png', 'image/png', STRIPES_PNG],
+      ['', 'readme.txt', 'text/plain', btoa('An attachment at the vault root.\n')],
+    ],
     trashed: [
       ['Old ideas.md', 'Things I no longer need.\n\n- [ ] Learn the banjo', 'u-ana', 3],
       ['Projects/Draft plan.md', 'A first draft, replaced by [[Notes app]].', 'u-dev', 27],
@@ -68,6 +78,8 @@ See also [[Start here]] and the [design doc](https://notes.magj.dev).
 > The later save loses: it gets a conflict prompt instead of overwriting.
 
 Options are listed in \`web/src/conflict.ts\`. Back to [[Notes app]].
+
+![[diagram.png]]
 
 #project #decision`,
       ],

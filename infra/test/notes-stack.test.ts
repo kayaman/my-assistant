@@ -158,6 +158,8 @@ describe('NotesStack', () => {
       'POST /api/vaults/{vaultId}/files/{fileId}/complete',
       'GET /api/vaults/{vaultId}/files/{fileId}/url',
       'DELETE /api/vaults/{vaultId}/files/{fileId}',
+      // M11b: move a file to another folder
+      'PATCH /api/vaults/{vaultId}/files/{fileId}',
       'GET /api/vaults/{vaultId}/search',
       // M9: pins, trash, tasks, publish, export/import jobs
       'PUT /api/vaults/{vaultId}/pins',

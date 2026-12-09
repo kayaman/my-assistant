@@ -28,7 +28,7 @@ import { HttpError } from '../http';
 import { ancestorFolders, pathKey, titleFromPath } from '../lib/parse';
 import { mapLimit } from '../search/build';
 import { enqueueIndex } from '../search/queue';
-import { getFileItem, toFileMeta } from './files';
+import { fileFolder, fileNameKey, getFileItem, toFileMeta } from './files';
 import {
   busy,
   canonicalPath,
@@ -306,26 +306,47 @@ export async function restoreTrashedNote(v: string, id: string): Promise<NoteMet
   }
 }
 
-/** Moves a trashed file back, as '<name> (restored[ n]).<ext>' if its name was taken. */
+/** The folder a file is restored into: its own if it still exists (stored casing), else root. */
+async function restoreFolder(
+  v: string,
+  folder: unknown,
+): Promise<{ folder: string; check?: TxItem }> {
+  if (typeof folder !== 'string' || folder === '') return { folder: '' };
+  try {
+    return await fileFolder(v, folder);
+  } catch (err) {
+    if (err instanceof HttpError && err.status < 500) return { folder: '' };
+    throw err;
+  }
+}
+
+/**
+ * Moves a trashed file back into its folder (the root if that folder is gone meanwhile), as
+ * '<name> (restored[ n]).<ext>' if its name is taken there.
+ */
 export async function restoreTrashedFile(v: string, id: string): Promise<FileMeta> {
   const t = await getTrash(keys.trashFile(v, id));
   const names = Array.from({ length: CANDIDATES }, (_, n) => restoredName(String(t.name), n));
   for (let round = 0; ; round++) {
-    const name = await firstFree(names, (n) => keys.fileName(v, n.toLowerCase()));
-    const nameKey = name.toLowerCase();
-    const item = { ...keys.file(v, id), type: 'File', ...strip(t), name, nameKey };
+    const { folder, check } = await restoreFolder(v, t.folder);
+    const name = await firstFree(names, (n) => keys.fileName(v, fileNameKey(folder, n)));
+    const nameKey = fileNameKey(folder, name);
+    const item = { ...keys.file(v, id), type: 'File', ...strip(t), name, folder, nameKey };
     try {
       await transact([
         del(keys.trashFile(v, id), RESTORABLE),
         putNew({ ...keys.fileName(v, nameKey), type: 'FileName', fileId: id }),
         putNew(item),
         vaultLive(v),
+        ...(check ? [check] : []),
       ]);
     } catch (err) {
       if (canceledAt(err, 3)) throw vaultGone();
       if (canceledAt(err, 0) || canceledAt(err, 2)) throw notFound();
-      if (canceledAt(err, 1) && round + 1 < ROUNDS) continue;
+      // Someone took the name, or deleted the folder, since we looked: look again.
+      if ((canceledAt(err, 1) || canceledAt(err, 4)) && round + 1 < ROUNDS) continue;
       if (canceledAt(err, 1)) throw new HttpError(409, 'path_taken');
+      if (canceledAt(err, 4)) throw busy();
       if (isTxConflict(err)) throw busy();
       throw err;
     }

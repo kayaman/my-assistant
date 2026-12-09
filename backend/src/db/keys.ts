@@ -49,12 +49,15 @@
  *            without heading/alias; it is either a title ('foo') or a path ('a/foo').
  *            Backlinks of a note query GSI1 for its title key and its path key (sans .md).
  *   File     VAULT#v            FILE#id                     -
- *            { id, name, nameKey, size, contentType, status: pending|ready, createdAt,
- *              createdBy }. The bytes live in DATA_BUCKET at vaults/{v}/files/{id}; the
- *              browser uploads them with a presigned POST, /complete flips status to ready.
+ *            { id, name, folder, nameKey, size, contentType, status: pending|ready,
+ *              createdAt, createdBy }. The bytes live in DATA_BUCKET at vaults/{v}/files/{id};
+ *              the browser uploads them with a presigned POST, /complete flips status to ready.
+ *              M11b: `folder` ('' = root) is missing on items written before M11b (= root).
  *   FileName VAULT#v            FILENAME#<nameKey>          -
  *            { fileId }. Unique-name guard (Put with attribute_not_exists(PK)), written in
- *            the same transaction as the File item. nameKey = lowercased name.
+ *            the same transaction as the File item. nameKey = lowercased '<folder>/<name>',
+ *            or just the lowercased name at the root (the pre-M11b key, so nothing migrates).
+ *            Names never contain '/', so root and folder keys cannot collide.
  *
  *   Trashed  VAULT#v            TRASH#NOTE#id | TRASH#FILE#id  -
  *            (M9) The Note / File item moved aside by DELETE, plus { deletedAt (ISO),

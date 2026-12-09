@@ -17,14 +17,21 @@ class NoteNode extends TreeNode {
   final NoteMeta note;
 }
 
+/// M11b: an attachment in its folder.
+class FileNode extends TreeNode {
+  FileNode(this.file) : super(file.name, file.path);
+  final TreeFile file;
+}
+
 int _compareNames(String a, String b) {
   final c = a.toLowerCase().compareTo(b.toLowerCase());
   return c != 0 ? c : a.compareTo(b);
 }
 
-/// Folders sort before notes, each alphabetically (case-insensitive).
-/// With [tag], only notes carrying it are kept, and only folders that contain one.
-List<TreeNode> buildTree(List<String> folders, List<NoteMeta> notes, {String? tag}) {
+/// Folders sort before notes, notes before attachments ([files], M11b), each alphabetically
+/// (case-insensitive). With [tag], only notes carrying it are kept, and only folders that
+/// contain one; no attachments.
+List<TreeNode> buildTree(List<String> folders, List<NoteMeta> notes, {String? tag, List<TreeFile> files = const []}) {
   final root = FolderNode('', '');
   // Keyed case-insensitively: 'Projects' and 'projects/x.md' share one node. The first
   // casing seen wins, and the folder list is read before note paths, so its casing is preferred.
@@ -52,12 +59,22 @@ List<TreeNode> buildTree(List<String> folders, List<NoteMeta> notes, {String? ta
     final cut = n.path.lastIndexOf('/');
     ensure(cut < 0 ? '' : n.path.substring(0, cut)).children.add(NoteNode(n));
   }
+  if (tag == null) {
+    for (final f in files) {
+      ensure(f.folder).children.add(FileNode(f));
+    }
+  }
+
+  int rank(TreeNode n) => switch (n) {
+        FolderNode() => 0,
+        NoteNode() => 1,
+        FileNode() => 2,
+      };
 
   void sort(List<TreeNode> nodes) {
     nodes.sort((a, b) {
-      if (a is FolderNode && b is NoteNode) return -1;
-      if (a is NoteNode && b is FolderNode) return 1;
-      return _compareNames(a.name, b.name);
+      final r = rank(a) - rank(b);
+      return r != 0 ? r : _compareNames(a.name, b.name);
     });
     for (final n in nodes) {
       if (n is FolderNode) sort(n.children);
