@@ -8,8 +8,8 @@ import {
   MAX_FILE_BYTES,
   MAX_IMPORT_BYTES,
   normalizePath,
-  resolveEmbed,
   type Role,
+  resolveEmbed,
   type TrashedFile,
   type TreeFile,
 } from '@notes/core';
