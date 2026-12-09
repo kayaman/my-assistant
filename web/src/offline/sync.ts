@@ -24,6 +24,11 @@
  *   never replay the shared outbox at once. Only the leader tab (holder of
  *   `notes-leader:<userId>`, requested while visible) polls on a timer. What a run does
  *   (note events, tree changes, the sync time) goes to the other tabs on a BroadcastChannel.
+ * - Attachments (M11b): after a vault is pulled, the files under the folders pinned on this
+ *   device ("Keep attachments offline") that aren't held yet are downloaded, two at a time,
+ *   each through a fresh signed URL; held files no longer wanted (unpinned, moved out, gone
+ *   from the tree) are deleted. Files are immutable per id, so a held one is never fetched
+ *   again. A failed download is retried on the next sync. One tab downloads at a time.
  */
 import {
   isNotePath,
@@ -33,6 +38,7 @@ import {
   normalizePath,
   pathKey,
   type Tree,
+  type TreeFile,
 } from '@notes/core';
 import {
   type Api,
@@ -43,6 +49,7 @@ import {
   type WriteResult,
 } from '../api';
 import { clearDraft, type Draft, stashDraft, takeDraft } from '../drafts';
+import { wantedFiles } from './attachments';
 import { isNetworkError } from './net';
 import { nextToReplay, noteIdOf, UNDO_GRACE_MS } from './outbox';
 import type {
@@ -67,6 +74,7 @@ export type SyncApi = Pick<
   | 'deleteNote'
   | 'createFolder'
   | 'deleteFolder'
+  | 'fileUrl'
 >;
 
 export type SyncStatus = {
@@ -80,6 +88,8 @@ export type SyncStatus = {
   lastSyncedAt?: number;
   /** The last error that wasn't a dropped connection. */
   error?: string;
+  /** M11b: attachments still to download for offline use (0 or missing: none). */
+  downloading?: number;
 };
 
 export type NoteEvent =
@@ -147,7 +157,8 @@ type TabMessage =
   | { t: 'note'; e: NoteEvent }
   | { t: 'tree'; vaultId: string }
   | { t: 'synced'; at: number; vaults: string[] }
-  | { t: 'outbox' };
+  | { t: 'outbox' }
+  | { t: 'files'; vaultId: string };
 
 export type SyncDeps = {
   api: SyncApi;
@@ -165,6 +176,8 @@ export type SyncDeps = {
   locks?: LockManagerLike | null;
   /** Defaults to a BroadcastChannel per user (when userId is set); null: no other tabs. */
   channel?: ChannelLike | null;
+  /** M11b: the bytes behind a signed URL. Defaults to fetch (S3 allows GET from the app). */
+  fetchBlob?: (url: string) => Promise<Blob>;
 };
 
 export type SyncEnv = {
@@ -236,6 +249,15 @@ const addFolder = (folders: string[], f: string): string[] =>
 
 type Listener<T> = (value: T) => void;
 
+/** M11b: attachments downloaded at once. */
+const DOWNLOADS_AT_ONCE = 2;
+
+const defaultFetchBlob = async (url: string): Promise<Blob> => {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`The download was refused (${res.status}).`);
+  return res.blob();
+};
+
 export class SyncEngine {
   private vaults: string[] = [];
   private active: string | undefined;
@@ -252,6 +274,12 @@ export class SyncEngine {
   private readonly statusListeners = new Set<Listener<SyncStatus>>();
   private readonly noteListeners = new Set<Listener<NoteEvent>>();
   private readonly treeListeners = new Set<(vaultId: string, tree: Tree) => void>();
+  private readonly fileListeners = new Set<Listener<string>>();
+  /** M11b: a running attachment pass per vault, and vaults that want another one after it. */
+  private readonly fileRuns = new Map<string, Promise<void>>();
+  private readonly fileAgain = new Set<string>();
+  /** Downloads left per vault; their sum is `status.downloading`. */
+  private readonly downloads = new Map<string, number>();
   private readonly drafts: DraftPort;
   private readonly timers: Timers;
   private readonly intervalMs: number;
@@ -307,6 +335,12 @@ export class SyncEngine {
   onTree(fn: (vaultId: string, tree: Tree) => void): () => void {
     this.treeListeners.add(fn);
     return () => void this.treeListeners.delete(fn);
+  }
+
+  /** M11b: the attachments held on this device for a vault changed (or its pins did). */
+  onFiles(fn: Listener<string>): () => void {
+    this.fileListeners.add(fn);
+    return () => void this.fileListeners.delete(fn);
   }
 
   /** Online as far as we know: the browser says so and the last request got through. */
@@ -367,6 +401,7 @@ export class SyncEngine {
     this.statusListeners.clear();
     this.noteListeners.clear();
     this.treeListeners.clear();
+    this.fileListeners.clear();
   }
 
   /** Resolves once no sync is running. */
@@ -444,6 +479,7 @@ export class SyncEngine {
       this.setStatus({ online: this.navOnline(), lastSyncedAt: at, error: undefined });
       this.post({ t: 'synced', at, vaults: pulled });
       this.schedule(this.intervalMs);
+      for (const v of pulled) void this.syncFiles(v);
     } catch (e) {
       this.failures++;
       if (isNetworkError(e)) this.reachable = false;
@@ -1258,6 +1294,124 @@ export class SyncEngine {
 
   // ---------------------------------------------------------------- reads
 
+  // ---------------------------------------------------------------- M11b attachments
+
+  /** The folders whose attachments this device keeps for the vault ('' = all of them). */
+  pinnedFolders(vaultId: string): Promise<string[]> {
+    return this.deps.store.getPinned(vaultId);
+  }
+
+  /** Replace the pinned folders; downloads or deletions follow in the background. */
+  async setPinned(vaultId: string, folders: string[]): Promise<void> {
+    await this.deps.store.setPinned(vaultId, folders);
+    this.emitFiles(vaultId);
+    void this.syncFiles(vaultId);
+  }
+
+  /** Ids of the attachments held on this device for the vault. */
+  heldFiles(vaultId: string): Promise<Set<string>> {
+    return this.deps.store.blobIds(vaultId);
+  }
+
+  /** The bytes of an attachment held on this device, if it is. */
+  localFile(vaultId: string, fileId: string): Promise<Blob | undefined> {
+    return this.deps.store.getBlob(vaultId, fileId);
+  }
+
+  /**
+   * A direct change to the vault's files (upload, move, delete) applied to the stored tree
+   * at once; its ETag is dropped so the next pull refetches. Then pins are re-applied.
+   */
+  async applyFiles(vaultId: string, fn: (files: TreeFile[]) => TreeFile[]): Promise<void> {
+    const stored = await this.deps.store.getTree(vaultId);
+    if (!stored?.tree.files) return;
+    await this.deps.store.putTree(vaultId, { ...stored.tree, files: fn(stored.tree.files) });
+    await this.emitTree(vaultId);
+    void this.syncFiles(vaultId);
+  }
+
+  /** Resolves once no attachment pass is running. */
+  async filesIdle(): Promise<void> {
+    while (this.fileRuns.size) await Promise.all(this.fileRuns.values());
+  }
+
+  /** Bring the vault's held attachments in line with its pins. Joins a pass running. */
+  syncFiles(vaultId: string): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    const running = this.fileRuns.get(vaultId);
+    if (running) {
+      this.fileAgain.add(vaultId);
+      return running;
+    }
+    const pass = () =>
+      this.locks
+        ? this.locks.request(`notes-files:${this.deps.userId ?? ''}`, () => this.filesOnce(vaultId))
+        : this.filesOnce(vaultId);
+    const run = (async () => {
+      do {
+        this.fileAgain.delete(vaultId);
+        try {
+          await pass();
+        } catch {
+          // IndexedDB trouble or a wipe underway: the next sync tries again
+        }
+      } while (this.fileAgain.has(vaultId) && !this.disposed);
+    })().finally(() => {
+      this.fileRuns.delete(vaultId);
+      this.setDownloads(vaultId, 0);
+    });
+    this.fileRuns.set(vaultId, run);
+    return run;
+  }
+
+  private async filesOnce(vaultId: string): Promise<void> {
+    const { store, api } = this.deps;
+    const files = (await store.getTree(vaultId))?.tree.files;
+    const pinned = await store.getPinned(vaultId);
+    const held = await store.blobIds(vaultId);
+    const wanted = files ? wantedFiles(files, pinned) : [];
+    const keep = new Set(wanted.map((f) => f.id));
+    // Without a file list (a pre-M11b tree) nothing can be judged gone, unless nothing is pinned.
+    const drop = files || pinned.length === 0 ? [...held].filter((id) => !keep.has(id)) : [];
+    if (drop.length) {
+      await store.deleteBlobs(vaultId, drop);
+      this.emitFiles(vaultId);
+    }
+    const missing = wanted.filter((f) => !held.has(f.id));
+    if (!missing.length || !this.online || this.disposed) return;
+
+    const fetchBlob = this.deps.fetchBlob ?? defaultFetchBlob;
+    let next = 0;
+    let left = missing.length;
+    let stop = false;
+    this.setDownloads(vaultId, left);
+    const worker = async () => {
+      while (!stop && !this.disposed && next < missing.length) {
+        const file = missing[next++] as TreeFile;
+        try {
+          const { url } = await api.fileUrl(vaultId, file.id);
+          const blob = await fetchBlob(url);
+          if (this.disposed) return;
+          await store.putBlob(vaultId, file.id, blob);
+          this.emitFiles(vaultId);
+        } catch (e) {
+          // The connection went: stop here, the next sync resumes. Anything else: skip it.
+          if (isNetworkError(e)) stop = true;
+        }
+        this.setDownloads(vaultId, --left);
+      }
+    };
+    await Promise.all(Array.from({ length: DOWNLOADS_AT_ONCE }, worker));
+  }
+
+  private setDownloads(vaultId: string, left: number): void {
+    if (left > 0) this.downloads.set(vaultId, left);
+    else this.downloads.delete(vaultId);
+    let sum = 0;
+    for (const n of this.downloads.values()) sum += n;
+    if (sum !== (this.status.downloading ?? 0)) this.setStatus({ downloading: sum });
+  }
+
   /**
    * The stored tree with the pending changes on top: notes created offline added, renamed
    * ones moved, deleted ones hidden, folders created or deleted offline added or removed.
@@ -1314,7 +1468,11 @@ export class SyncEngine {
       const parts = n.path.split('/').slice(0, -1);
       if (parts.length) folders = withAncestors(parts.join('/')).reduce(addFolder, folders);
     }
-    return { folders: folders.sort(), notes };
+    return {
+      folders: folders.sort(),
+      notes,
+      ...(base.files ? { files: base.files } : {}),
+    };
   }
 
   /** The local copy with any queued text applied (`pending`), or undefined. */
@@ -1479,6 +1637,8 @@ export class SyncEngine {
       this.emitNote(m.e, false);
     } else if (m.t === 'tree') {
       await this.emitTree(m.vaultId, false);
+    } else if (m.t === 'files') {
+      this.emitFiles(m.vaultId, false);
     } else if (m.t === 'synced') {
       // Another tab just synced: no need to repeat its pulls here.
       this.lastRunAt = this.now();
@@ -1494,6 +1654,11 @@ export class SyncEngine {
     if (this.treeListeners.size === 0) return;
     const tree = await this.readTree(vaultId);
     if (tree) for (const fn of [...this.treeListeners]) fn(vaultId, tree);
+  }
+
+  private emitFiles(vaultId: string, broadcast = true): void {
+    if (broadcast) this.post({ t: 'files', vaultId });
+    for (const fn of [...this.fileListeners]) fn(vaultId);
   }
 
   private emitNote(e: NoteEvent, broadcast = true): void {

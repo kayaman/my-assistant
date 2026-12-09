@@ -7,7 +7,10 @@ export const OFFLINE_HINT = 'Not available offline';
 
 export type SyncTone = 'offline' | 'busy' | 'ok' | 'error';
 
-/** "Offline · 3 changes waiting" / "Syncing…" / "2 couldn't sync" / "Synced". */
+/**
+ * "Offline · 3 changes waiting" / "Syncing…" / "Downloading 3 attachments…" (M11b) /
+ * "2 couldn't sync" / "Synced".
+ */
 export function syncLabel(s: SyncStatus): { text: string; tone: SyncTone } {
   const failed = s.failed ?? 0;
   const refused = `${failed} couldn’t sync`;
@@ -21,6 +24,10 @@ export function syncLabel(s: SyncStatus): { text: string; tone: SyncTone } {
     return { text: `Offline${waiting}`, tone: 'offline' };
   }
   if (s.pending > 0) return { text: 'Syncing…', tone: 'busy' };
+  const n = s.downloading ?? 0;
+  if (n > 0) {
+    return { text: `Downloading ${n} ${n === 1 ? 'attachment' : 'attachments'}…`, tone: 'busy' };
+  }
   // Refused writes are never resent: they wait for the user, not for a sync.
   if (failed > 0) return { text: refused, tone: 'error' };
   // A routine poll (nothing to send, synced before) doesn't flash "Syncing…".

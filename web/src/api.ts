@@ -28,6 +28,7 @@ import type {
   Me,
   Member,
   MembersRes,
+  MoveFileReq,
   Note,
   NoteMeta,
   NotesBatchReq,
@@ -254,7 +255,7 @@ export function createApi(fetcher: Fetcher, publicFetcher: Fetcher = anonymousFe
 
     // M5 attachments
     listFiles: (vaultId: string) => get<FilesRes>(`${vault(vaultId)}/files`),
-    /** 409 path_taken (PathTakenError) when the name exists, case-insensitively. */
+    /** 409 path_taken (PathTakenError) when the folder has that name (case-insensitive). */
     createFile: (vaultId: string, req: CreateFileReq) =>
       write<CreateFileRes>('POST', `${vault(vaultId)}/files`, req),
     completeFile: async (vaultId: string, fileId: string) =>
@@ -265,6 +266,11 @@ export function createApi(fetcher: Fetcher, publicFetcher: Fetcher = anonymousFe
       get<FileUrlRes>(
         `${vault(vaultId)}/files/${enc(fileId)}/url${opts.download ? '?download=1' : ''}`,
       ),
+    /** M11b: move to another folder ('' = root). 409 path_taken, 404 folder_not_found. */
+    moveFile: (vaultId: string, fileId: string, folder: string) =>
+      write<FileMeta>('PATCH', `${vault(vaultId)}/files/${enc(fileId)}`, {
+        folder,
+      } satisfies MoveFileReq),
     deleteFile: async (vaultId: string, fileId: string) => {
       await send(`${vault(vaultId)}/files/${enc(fileId)}`, { method: 'DELETE' });
     },

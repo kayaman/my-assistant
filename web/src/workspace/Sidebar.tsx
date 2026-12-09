@@ -1,5 +1,7 @@
-import type { NoteMeta, Tree, VaultSummary } from '@notes/core';
+import type { NoteMeta, Tree, TreeFile, VaultSummary } from '@notes/core';
 import { type ReactNode, useMemo, useState } from 'react';
+import { formatBytes } from '../files/upload';
+import type { PinState } from '../offline/attachments';
 import { OFFLINE_HINT, onlineOnly } from '../offline/ui';
 import type { View } from '../route';
 import { SharedBadge } from '../sharing/SharedBadge';
@@ -42,18 +44,50 @@ type Props = {
   onImport?: () => void;
   /** Folder menu: "Download folder (.zip)" (anyone in the vault; online only). */
   onDownloadFolder?: (path: string) => void;
+  /** M11b: an attachment row in the tree was clicked (open or download it). */
+  onOpenFile?: (file: TreeFile) => void;
+  /** M11b: attachments kept on this device (offline, the others can't be opened). */
+  heldFiles?: ReadonlySet<string>;
+  /** M11b: "Keep attachments offline" for a folder ('' = the vault, in the vault menu). */
+  pinFor?: (folder: string) => FolderPin;
   /** Extra sections at the bottom of the scroll area (e.g. Attachments). */
   children?: ReactNode;
 };
+
+/** M11b: a folder's "Keep attachments offline" state, its size and its toggle. */
+export type FolderPin = { state: PinState; size: number; onToggle: () => void };
+
+/** The "Keep attachments offline" toggle of a folder's menu (or the vault menu). */
+export function pinItem(pin: FolderPin, what: 'folder' | 'vault' = 'folder'): MenuItem {
+  const label = what === 'vault' ? 'Keep all attachments offline' : 'Keep attachments offline';
+  const { state } = pin;
+  if (state.pinned && state.via !== undefined) {
+    return {
+      label,
+      checked: true,
+      disabled: true,
+      hint: state.via ? `Kept with “${state.via}”` : 'Kept with the whole vault',
+      onSelect: pin.onToggle,
+    };
+  }
+  return {
+    label,
+    checked: state.pinned,
+    hint: pin.size > 0 ? formatBytes(pin.size) : 'No attachments yet',
+    onSelect: pin.onToggle,
+  };
+}
 
 /** The tree's per-folder menu. */
 export function folderMenuItems(
   path: string,
   offline: boolean,
   onDownload: (path: string) => void,
+  pin?: FolderPin,
 ): MenuItem[] {
   return [
     onlineOnly({ label: 'Download folder (.zip)', onSelect: () => onDownload(path) }, offline),
+    ...(pin ? [{ separator: true as const }, pinItem(pin)] : []),
   ];
 }
 
@@ -86,10 +120,16 @@ export function Sidebar(props: Props) {
   const offline = !!props.offline;
   const offlineAttrs = offline ? { disabled: true, title: OFFLINE_HINT } : {};
   const nodes = useMemo(
-    () => (tree ? buildTree(tree.folders, tree.notes, tagFilter) : []),
+    () => (tree ? buildTree(tree.folders, tree.notes, tagFilter, tree.files) : []),
     [tree, tagFilter],
   );
   const { isOpen, toggle } = useExpanded(vault?.id, props.currentPath);
+  const files: FileRowProps = {
+    onOpen: props.onOpenFile,
+    held: props.heldFiles,
+    offline,
+    pinFor: props.pinFor,
+  };
   const [tagsOpen, setTagsOpen] = useState(true);
   const currentFolder = props.currentPath?.includes('/')
     ? props.currentPath.slice(0, props.currentPath.lastIndexOf('/'))
@@ -117,6 +157,9 @@ export function Sidebar(props: Props) {
       : []),
     ...(vault && props.onImport
       ? [onlineOnly({ label: 'Import a .zip…', onSelect: props.onImport }, offline)]
+      : []),
+    ...(vault && props.pinFor
+      ? [{ separator: true as const }, pinItem(props.pinFor(''), 'vault')]
       : []),
   ];
   const [pinsOpen, setPinsOpen] = useState(true);
@@ -273,6 +316,7 @@ export function Sidebar(props: Props) {
                 onNewNote={props.onNewNote}
                 onDeleteFolder={props.onDeleteFolder}
                 onDownloadFolder={props.onDownloadFolder}
+                files={files}
               />
             ))}
           </ul>
@@ -380,6 +424,7 @@ function TreeItem({
   onNewNote,
   onDeleteFolder,
   onDownloadFolder,
+  files,
 }: {
   node: TreeNode;
   depth: number;
@@ -392,8 +437,10 @@ function TreeItem({
   onNewNote: (folder: string) => void;
   onDeleteFolder: (path: string) => void;
   onDownloadFolder?: (path: string) => void;
+  files: FileRowProps;
 }) {
   const indent = { '--depth': depth } as React.CSSProperties;
+  if (node.kind === 'file') return <FileRow file={node.file} indent={indent} {...files} />;
   if (node.kind === 'note') {
     const current = node.note.id === currentNoteId;
     return (
@@ -457,7 +504,12 @@ function TreeItem({
               <Menu
                 label={`Actions for folder ${node.name}`}
                 button={<Icon name="more" size={14} />}
-                items={folderMenuItems(node.path, offline, onDownloadFolder)}
+                items={folderMenuItems(
+                  node.path,
+                  offline,
+                  onDownloadFolder,
+                  files.pinFor?.(node.path),
+                )}
                 align="end"
               />
             )}
@@ -480,6 +532,7 @@ function TreeItem({
               onNewNote={onNewNote}
               onDeleteFolder={onDeleteFolder}
               onDownloadFolder={onDownloadFolder}
+              files={files}
             />
           ))}
         </ul>
@@ -489,6 +542,44 @@ function TreeItem({
           Empty folder
         </p>
       )}
+    </li>
+  );
+}
+
+type FileRowProps = {
+  onOpen?: (file: TreeFile) => void;
+  held?: ReadonlySet<string>;
+  offline: boolean;
+  pinFor?: (folder: string) => FolderPin;
+};
+
+/** M11b: an attachment in the tree. Offline, only the ones kept on this device open. */
+function FileRow({
+  file,
+  indent,
+  onOpen,
+  held,
+  offline,
+}: FileRowProps & { file: TreeFile; indent: React.CSSProperties }) {
+  const unavailable = offline && !held?.has(file.id);
+  return (
+    <li className="tree-row-li">
+      <button
+        type="button"
+        className={held?.has(file.id) ? 'tree-row file kept' : 'tree-row file'}
+        style={indent}
+        aria-label={`Attachment ${file.name}`}
+        disabled={unavailable || !onOpen}
+        title={
+          unavailable
+            ? OFFLINE_HINT
+            : `${file.name}, ${formatBytes(file.size)}${held?.has(file.id) ? ', kept offline' : ''}`
+        }
+        onClick={() => onOpen?.(file)}
+      >
+        <Icon name="paperclip" size={13} />
+        <span className="tree-label">{file.name}</span>
+      </button>
     </li>
   );
 }

@@ -30,6 +30,7 @@ const json = (status: number, body: unknown) =>
 const meta: FileMeta = {
   id: 'f1',
   name: 'a.png',
+  folder: '',
   size: 3,
   contentType: 'image/png',
   status: 'pending',
@@ -56,6 +57,27 @@ describe('api file calls', () => {
       name: 'a.png',
       size: 3,
       contentType: 'image/png',
+    });
+  });
+
+  it('moveFile PATCHes the folder and returns the moved file', async () => {
+    const { calls, fetcher } = fakeFetch(() => json(200, { ...meta, folder: 'Trip' }));
+    const res = await createApi(fetcher).moveFile('v1', 'f/1', 'Trip');
+    expect(res.folder).toBe('Trip');
+    expect(calls[0]!.path).toBe('/api/vaults/v1/files/f%2F1');
+    expect(calls[0]!.init.method).toBe('PATCH');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ folder: 'Trip' });
+  });
+
+  it('moveFile maps 409 path_taken and 404 folder_not_found', async () => {
+    const taken = fakeFetch(() => json(409, { error: 'path_taken' }));
+    await expect(createApi(taken.fetcher).moveFile('v1', 'f1', 'A')).rejects.toBeInstanceOf(
+      PathTakenError,
+    );
+    const gone = fakeFetch(() => json(404, { error: 'folder_not_found' }));
+    await expect(createApi(gone.fetcher).moveFile('v1', 'f1', 'A')).rejects.toMatchObject({
+      status: 404,
+      code: 'folder_not_found',
     });
   });
 
@@ -111,7 +133,7 @@ describe('checkFileSize', () => {
   });
   it('rejects empty and oversize files with a message', () => {
     expect(checkFileSize({ size: 0 })).toMatch(/empty/i);
-    expect(checkFileSize({ size: MAX_FILE_BYTES + 1 })).toMatch(/100 MB/);
+    expect(checkFileSize({ size: MAX_FILE_BYTES + 1 })).toMatch(/up to 200 MB/);
   });
 });
 
@@ -175,12 +197,28 @@ describe('uploadFile', () => {
     expect(progress.at(-1)).toBe(1);
   });
 
+  it('sends the folder with the create request', async () => {
+    const bodies: unknown[] = [];
+    const { fetcher } = fakeFetch((c) => {
+      if (c.path.endsWith('/complete')) return json(200, { ...meta, status: 'ready' });
+      bodies.push(JSON.parse(String(c.init.body)));
+      return json(201, created);
+    });
+    await uploadFile(createApi(fetcher), 'v1', file, {
+      transport: async () => {},
+      folder: 'Trip/Day 1',
+    });
+    expect(bodies).toEqual([
+      { name: 'a.png', size: 3, contentType: 'image/png', folder: 'Trip/Day 1' },
+    ]);
+  });
+
   it('refuses an oversize file before any request', async () => {
     const { calls, fetcher } = fakeFetch(() => json(500, {}));
     const big = { name: 'big.bin', size: MAX_FILE_BYTES + 1, type: '' } as File;
     await expect(
       uploadFile(createApi(fetcher), 'v1', big, { transport: async () => {} }),
-    ).rejects.toThrow(/100 MB/);
+    ).rejects.toThrow(/up to 200 MB/);
     expect(calls).toHaveLength(0);
   });
 });

@@ -121,7 +121,13 @@ export async function uploadFile(
   api: Api,
   vaultId: string,
   file: File,
-  opts: { name?: string; transport?: UploadTransport; onProgress?: (f: number) => void } = {},
+  opts: {
+    name?: string;
+    /** M11b: the folder to upload into ('' or missing = vault root). */
+    folder?: string;
+    transport?: UploadTransport;
+    onProgress?: (f: number) => void;
+  } = {},
 ): Promise<FileMeta> {
   const tooBig = checkFileSize(file);
   if (tooBig) throw new Error(tooBig);
@@ -136,6 +142,7 @@ export async function uploadFile(
         name: withSuffix(base, n),
         size: file.size,
         contentType,
+        ...(opts.folder ? { folder: opts.folder } : {}),
       });
     } catch (e) {
       if (e instanceof PathTakenError && n < MAX_SUFFIX) continue;

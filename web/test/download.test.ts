@@ -65,6 +65,30 @@ describe('noteAttachments', () => {
   });
 });
 
+describe('embeds in folders (M11b)', () => {
+  const inFolder = (id: string, name: string, folder: string) => ({ ...f(id, name), folder });
+  const files = [
+    inFolder('r', 'photo.png', ''),
+    inFolder('t', 'photo.png', 'Trip'),
+    inFolder('w', 'Photo.png', 'Work'),
+  ];
+
+  it('resolves like the editor: the note’s folder first, then up to the root', () => {
+    expect(noteAttachments('![[photo.png]]', files, 'Trip/Day 1').map((x) => x.id)).toEqual(['t']);
+    expect(noteAttachments('![[photo.png]]', files, 'Other').map((x) => x.id)).toEqual(['r']);
+    expect(noteAttachments('![[photo.png]]', files).map((x) => x.id)).toEqual(['r']);
+    expect(embedKinds('![[Work/photo.png]]', files, 'Trip').get('work/photo.png')).toMatchObject({
+      file: { id: 'w' },
+    });
+  });
+
+  it('the zip names a path embed by the file name, as it lies under attachments/', () => {
+    expect(zipBody('![[Work/photo.png|300]] ![[photo.png]]', files, 'Trip')).toBe(
+      '![[Photo.png|300]] ![[photo.png]]',
+    );
+  });
+});
+
 describe('note zip', () => {
   it('rewrites only embeds whose case differs from the stored name, keeping alias and page', () => {
     const atts = [f('1', 'Pic.png'), f('2', 'doc.pdf')];

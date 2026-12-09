@@ -1,52 +1,122 @@
 import type { Extension } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
-import type { FileMeta, FilesRes } from '@notes/core';
+import { type FileMeta, type FilesRes, resolveEmbed, type TreeFile } from '@notes/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { embeds, type FileContext, filesChanged } from '../editor/embeds';
+import { checkPinSpace, filesUnder, pinState, togglePin } from '../offline/attachments';
+import type { SyncEngine } from '../offline/sync';
+import { OFFLINE_HINT } from '../offline/ui';
+import type { FolderPin } from '../workspace/Sidebar';
 import { fileUploads, type UploadContext, uploadInto } from './editorUpload';
-import { uploadFile } from './upload';
+import { folderLabel, inlineType, mergeFiles } from './fileList';
+import { formatBytes, uploadFile } from './upload';
 import { UrlCache } from './urlCache';
 import './files.css';
 
+const NONE: ReadonlySet<string> = new Set();
+/** How long an object URL handed to a new tab or a download stays valid. */
+const HANDOFF_MS = 60_000;
+
+const treeFileOf = ({ id, name, folder, size, contentType }: FileMeta): TreeFile => ({
+  id,
+  name,
+  folder: folder ?? '',
+  size,
+  contentType,
+});
+
 /**
- * Everything the workspace needs for M5 attachments in one hook: the vault's file list,
- * the editor extensions (embeds + paste/drop upload), "Attach file", open and delete.
+ * Everything the workspace needs for attachments in one hook: the vault's file list (M11b:
+ * the tree's files, kept offline, plus unfinished uploads), the editor extensions (embeds +
+ * paste/drop upload into the open note's folder), "Attach file", open, move and delete, and
+ * which files this device keeps offline ("Keep attachments offline" per folder).
  */
 export function useAttachments({
   vaultId,
   canEdit,
   offline = false,
   notify,
+  engine = null,
+  treeFiles,
+  noteFolder = '',
 }: {
   vaultId: string | undefined;
   canEdit: boolean;
   /** M10: uploads need the server. */
   offline?: boolean;
   notify: (message: string) => void;
+  /** M11b: the sync engine keeps the offline copies. */
+  engine?: SyncEngine | null;
+  /** M11b: the tree's files (undefined: a pre-M11b tree; the list is used). */
+  treeFiles?: TreeFile[];
+  /** M11b: the open note's folder: embeds resolve from it, uploads land in it. */
+  noteFolder?: string;
 }) {
   const qc = useQueryClient();
   const filesQ = useQuery({
     queryKey: ['files', vaultId],
     queryFn: () => api.listFiles(vaultId ?? ''),
-    enabled: !!vaultId,
+    enabled: !!vaultId && !offline,
   });
-  const files = filesQ.data?.files;
+  const files = useMemo(
+    () => mergeFiles(treeFiles, filesQ.data?.files),
+    [treeFiles, filesQ.data?.files],
+  );
+
+  // M11b: what this device keeps, per vault (refreshed when the engine says it changed).
+  const [local, setLocal] = useState<{ vaultId?: string; held: Set<string>; pinned: string[] }>({
+    held: new Set(),
+    pinned: [],
+  });
+  useEffect(() => {
+    if (!engine || !vaultId) return;
+    let live = true;
+    const refresh = () =>
+      void Promise.all([engine.heldFiles(vaultId), engine.pinnedFolders(vaultId)]).then(
+        ([held, pinned]) => {
+          if (live) setLocal({ vaultId, held, pinned });
+        },
+      );
+    refresh();
+    const off = engine.onFiles((v) => {
+      if (v === vaultId) refresh();
+    });
+    return () => {
+      live = false;
+      off();
+    };
+  }, [engine, vaultId]);
+  const held = local.vaultId === vaultId ? local.held : NONE;
+  const pinned = local.vaultId === vaultId ? local.pinned : [];
 
   // One URL cache per vault.
   const cache = useMemo(() => new UrlCache((id) => api.fileUrl(vaultId ?? '', id)), [vaultId]);
 
-  const byName = useMemo(
-    () => new Map((files ?? []).map((f) => [f.name.toLowerCase(), f])),
-    [files],
-  );
+  /** An object URL for the copy kept here (safe type), revoked after a while; or undefined. */
+  async function localUrl(file: FileMeta, download: boolean): Promise<string | undefined> {
+    if (!engine || !vaultId || !held.has(file.id)) return undefined;
+    const blob = await engine.localFile(vaultId, file.id).catch(() => undefined);
+    if (!blob) return undefined;
+    const type = download ? 'application/octet-stream' : inlineType(file.contentType);
+    const url = URL.createObjectURL(new Blob([blob], { type }));
+    setTimeout(() => URL.revokeObjectURL(url), HANDOFF_MS);
+    return url;
+  }
 
   async function open(file: FileMeta, download: boolean) {
     if (!vaultId) return;
+    const unavailable = offlineRef.current && !held.has(file.id);
+    if (unavailable) {
+      notify(`“${file.name}”: ${OFFLINE_HINT.toLowerCase()}.`);
+      return;
+    }
     try {
       if (download) {
-        const { url } = await api.fileUrl(vaultId, file.id, { download: true });
+        const url =
+          (await localUrl(file, true)) ??
+          (await api.fileUrl(vaultId, file.id, { download: true })).url;
         const a = document.createElement('a');
         a.href = url;
         a.download = file.name; // honoured for blob: URLs; S3 sends Content-Disposition
@@ -58,7 +128,7 @@ export function useAttachments({
       }
       // Open the tab now, inside the click, so popup blockers allow it; point it at the URL after.
       const tab = window.open('', '_blank');
-      const url = await cache.get(file.id);
+      const url = (await localUrl(file, false)) ?? (await cache.get(file.id));
       if (tab) {
         tab.opener = null;
         tab.location.href = url;
@@ -73,25 +143,42 @@ export function useAttachments({
   const views = useRef(new Set<EditorView>()).current;
   const offlineRef = useRef(offline);
   offlineRef.current = offline;
+  const folderRef = useRef(noteFolder);
+  folderRef.current = noteFolder;
 
-  /** Upload one file, then refresh the list so the new embed resolves. */
+  /** Keep the list cache and the stored tree in step with a change made here. */
+  function changed(fn: (files: TreeFile[]) => TreeFile[], listFn: (f: FileMeta[]) => FileMeta[]) {
+    if (!vaultId) return;
+    qc.setQueryData<FilesRes>(['files', vaultId], (r) => (r ? { files: listFn(r.files) } : r));
+    void qc.invalidateQueries({ queryKey: ['files', vaultId] });
+    void engine?.applyFiles(vaultId, fn);
+  }
+
+  /** Upload one file into the open note's folder, then refresh so the new embed resolves. */
   async function upload(file: File, name: string, onProgress: (f: number) => void) {
     if (!vaultId) throw new Error('No vault is open.');
     if (offlineRef.current) throw new Error('Uploads aren’t available offline.');
-    const stored = await uploadFile(api, vaultId, file, { name, onProgress });
-    qc.setQueryData<FilesRes>(['files', vaultId], (r) =>
-      r ? { files: [...r.files.filter((f) => f.id !== stored.id), stored] } : r,
+    const stored = await uploadFile(api, vaultId, file, {
+      name,
+      onProgress,
+      folder: folderRef.current,
+    });
+    changed(
+      (fs) => [...fs.filter((f) => f.id !== stored.id), treeFileOf(stored)],
+      (fs) => [...fs.filter((f) => f.id !== stored.id), stored],
     );
-    void qc.invalidateQueries({ queryKey: ['files', vaultId] });
     return stored;
   }
 
   // Editor extensions read the latest state through refs, so they are created once.
-  const fileCtxValue = {
-    resolve: (name: string) => byName.get(name.toLowerCase()),
+  const fileCtxValue: FileContext = {
+    resolve: (name: string) => resolveEmbed(name, folderRef.current, files ?? []),
     url: (id: string) => cache.get(id),
     invalidate: (id: string) => cache.invalidate(id),
     open: (f: FileMeta, d: boolean) => void open(f, d),
+    held: (id) => held.has(id),
+    local: async (id) => (engine && vaultId ? engine.localFile(vaultId, id) : undefined),
+    offline: () => offlineRef.current,
   };
   const fileCtx = useRef<FileContext>(fileCtxValue);
   fileCtx.current = fileCtxValue;
@@ -100,11 +187,11 @@ export function useAttachments({
 
   const extensions = useMemo<Extension[]>(() => [embeds(fileCtx), fileUploads(uploadCtx)], []);
 
-  // A new file list (upload, delete, refetch) re-resolves every open editor's embeds.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: byName is the change signal
+  // A new file list, note folder, offline copy or connection state re-resolves the embeds.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these are the change signals
   useEffect(() => {
     for (const v of views) v.dispatch({ effects: filesChanged.of(null) });
-  }, [byName, views]);
+  }, [files, held, offline, noteFolder, views]);
 
   /** "Attach file…": pick files and insert them at the cursor of the open note. */
   function attach() {
@@ -124,13 +211,88 @@ export function useAttachments({
     if (!vaultId) return;
     await api.deleteFile(vaultId, file.id);
     cache.invalidate(file.id);
-    qc.setQueryData<FilesRes>(['files', vaultId], (r) =>
-      r ? { files: r.files.filter((f) => f.id !== file.id) } : r,
+    changed(
+      (fs) => fs.filter((f) => f.id !== file.id),
+      (fs) => fs.filter((f) => f.id !== file.id),
     );
-    void qc.invalidateQueries({ queryKey: ['files', vaultId] });
   }
 
-  return { files, filesError: filesQ.error, extensions, attach, open, remove };
+  /** A file came back from the trash (Undo, or the trash view). */
+  function restored(meta: FileMeta) {
+    changed(
+      (fs) => [...fs.filter((f) => f.id !== meta.id), treeFileOf(meta)],
+      (fs) => [...fs.filter((f) => f.id !== meta.id), meta],
+    );
+  }
+
+  /** M11b: move to another folder ('' = root). Throws PathTakenError / NotFoundError. */
+  async function move(file: FileMeta, folder: string): Promise<FileMeta> {
+    if (!vaultId) throw new Error('No vault is open.');
+    const meta = await api.moveFile(vaultId, file.id, folder);
+    changed(
+      (fs) => fs.map((f) => (f.id === meta.id ? treeFileOf(meta) : f)),
+      (fs) => fs.map((f) => (f.id === meta.id ? meta : f)),
+    );
+    return meta;
+  }
+
+  /** M11b: turn "Keep attachments offline" on or off for a folder ('' = the vault). */
+  async function toggleOffline(folder: string) {
+    if (!engine || !vaultId) return;
+    const next = togglePin(pinned, folder);
+    const adding = next.length > pinned.length;
+    const where = folder ? `“${folder}”` : 'this vault';
+    if (adding) {
+      const storage = typeof navigator === 'undefined' ? undefined : navigator.storage;
+      const estimate = await storage?.estimate?.().catch(() => undefined);
+      const room = checkPinSpace(treeFiles ?? [], held, folder, estimate);
+      if (!room.ok) {
+        notify(room.message);
+        return;
+      }
+      // Ask once that the browser not evict what we keep (it may say no; we still keep it).
+      if (storage?.persist && !(await storage.persisted?.().catch(() => false))) {
+        void storage.persist().catch(() => false);
+      }
+      await engine.setPinned(vaultId, next);
+      notify(
+        room.needed > 0
+          ? `Keeping the attachments in ${where} offline (${formatBytes(room.needed)} to download).`
+          : `Keeping the attachments in ${where} offline.`,
+      );
+    } else {
+      await engine.setPinned(vaultId, next);
+      notify(`The attachments in ${where} are no longer kept on this device.`);
+    }
+  }
+
+  /** The folder menu's "Keep attachments offline" toggle; undefined without a file list. */
+  const pinFor =
+    engine && treeFiles
+      ? (folder: string): FolderPin => ({
+          state: pinState(pinned, folder),
+          size: filesUnder(treeFiles, folder).reduce((n, f) => n + f.size, 0),
+          onToggle: () =>
+            void toggleOffline(folder).catch((e) =>
+              notify(
+                `Couldn’t change what ${folderLabel(folder)} keeps offline. ${e instanceof Error ? e.message : String(e)}`,
+              ),
+            ),
+        })
+      : undefined;
+
+  return {
+    files,
+    filesError: offline ? null : filesQ.error,
+    extensions,
+    attach,
+    open,
+    remove,
+    move,
+    restored,
+    held,
+    pinFor,
+  };
 }
 
 export type Attachments = ReturnType<typeof useAttachments>;

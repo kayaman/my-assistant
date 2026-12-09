@@ -94,4 +94,32 @@ describe('buildTree', () => {
     const t = buildTree(['A', 'B'], [n('A/one.md', ['work']), n('B/two.md')], 'work');
     expect(t.map((x) => x.name)).toEqual(['A']);
   });
+  it('M11b: lists attachments in their folders, after the notes', () => {
+    const file = (id: string, name: string, folder: string) => ({
+      id,
+      name,
+      folder,
+      size: 1,
+      contentType: 'image/png',
+    });
+    const t = buildTree(['Trip'], [n('Trip/plan.md'), n('a.md')], undefined, [
+      file('f1', 'b.png', 'trip'),
+      file('f2', 'root.png', ''),
+      file('f3', 'x.png', 'New/Deep'),
+    ]);
+    expect(t.map((x) => `${x.kind}:${x.name}`)).toEqual([
+      'folder:New',
+      'folder:Trip',
+      'note:a',
+      'file:root.png',
+    ]);
+    const trip = t[1];
+    if (trip?.kind !== 'folder') throw new Error('folder expected');
+    expect(trip.children.map((x) => `${x.kind}:${x.name}`)).toEqual(['note:plan', 'file:b.png']);
+    expect(trip.children[1]).toMatchObject({ path: 'Trip/b.png', file: { id: 'f1' } });
+    // A tag filter shows notes only.
+    expect(
+      buildTree(['Trip'], [n('Trip/plan.md', ['x'])], 'x', [file('f1', 'b.png', 'Trip')]),
+    ).toHaveLength(1);
+  });
 });

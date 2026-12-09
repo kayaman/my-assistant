@@ -27,6 +27,7 @@ const noop = () => {};
 const f = (id: string, name: string, contentType = 'image/png'): FileMeta => ({
   id,
   name,
+  folder: '',
   contentType,
   status: 'ready',
   size: 1,
@@ -35,11 +36,17 @@ const f = (id: string, name: string, contentType = 'image/png'): FileMeta => ({
 });
 const files = [f('1', 'pic.png'), f('2', 'doc.pdf', 'application/pdf')];
 
-function render(body: string, offline: boolean, fileList: FileMeta[] | undefined = files) {
+function render(
+  body: string,
+  offline: boolean,
+  fileList: FileMeta[] | undefined = files,
+  held?: Set<string>,
+) {
   const items = downloadItems({
     body,
     files: fileList,
     offline,
+    held,
     onMarkdown: noop,
     onZip: noop,
     onPdf: noop,
@@ -80,6 +87,15 @@ describe('note Download menu', () => {
     expect(item(render('![[pic.png]]', true), 'PDF…')).toContain('disabled');
     expect(item(render('![[pic.png]]', true, undefined), 'PDF…')).toContain('disabled');
     expect(item(render('no embeds', true, undefined), 'PDF…')).not.toContain('disabled');
+  });
+
+  it('offline: the zip and PDF work when every embedded file is kept offline (M11b)', () => {
+    const all = render('![[pic.png]] ![[doc.pdf]]', true, files, new Set(['1', '2']));
+    expect(item(all, 'Markdown with attachments \\(\\.zip\\)')).not.toContain('disabled');
+    expect(item(all, 'PDF…')).not.toContain('disabled');
+    const some = render('![[pic.png]] ![[doc.pdf]]', true, files, new Set(['1']));
+    expect(item(some, 'Markdown with attachments \\(\\.zip\\)')).toContain('disabled');
+    expect(item(some, 'PDF…')).not.toContain('disabled');
   });
 });
 
