@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notes_app/api/models.dart';
 import 'package:notes_app/offline/offline_store.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:notes_app/api/api.dart';
 import 'package:notes_app/offline/outbox.dart';
+import 'package:notes_app/offline/sync_engine.dart';
 
 Note note(String id, {int version = 1, String body = 'b', String? path}) => Note(
       id: id,
@@ -17,6 +21,8 @@ Note note(String id, {int version = 1, String body = 'b', String? path}) => Note
       publicToken: id == 'pub' ? 'tok' : null,
       body: body,
     );
+
+class _MockApi extends Mock implements NotesApi {}
 
 int mode(String path) => File(path).statSync().mode & 0x1ff;
 
@@ -264,6 +270,48 @@ void main() {
         expect(await st.readMe(), isNull);
       });
     }
+  });
+
+  group('legacy outbox', () {
+    Future<VaultSync> openWith(LocalTree? tree) async {
+      final s = storage.vault('u1', 'v1');
+      if (tree != null) await s.writeTree(tree);
+      Directory(vaultDir('u1', 'v1')).createSync(recursive: true);
+      File('${vaultDir('u1', 'v1')}/outbox.json').writeAsStringSync(jsonEncode([
+        {'kind': 'save', 'noteId': 'n1', 'baseVersion': 2, 'body': 'x'},
+      ]));
+      final sync = VaultSync(api: _MockApi(), store: storage.vault('u1', 'v1'), vaultId: 'v1');
+      await sync.open();
+      return sync;
+    }
+
+    test('legacy save entry gets basePath on load', () async {
+      const meta = NoteMeta(
+        id: 'n1',
+        path: 'A/x.md',
+        title: 'x',
+        tags: [],
+        version: 2,
+        updatedAt: '',
+        updatedBy: '',
+      );
+      final sync = await openWith(const LocalTree(
+        tree: Tree(folders: ['A'], notes: [meta]),
+        etag: '"e"',
+        have: {},
+      ));
+      final stored = (await storage.vault('u1', 'v1').readOutbox()).single as SaveEntry;
+      expect(stored.basePath, 'A/x.md');
+      expect(stored.body, 'x');
+      sync.dispose();
+    });
+
+    test('a legacy save whose note is not held gets Recovered.md', () async {
+      final sync = await openWith(null);
+      final stored = (await storage.vault('u1', 'v1').readOutbox()).single as SaveEntry;
+      expect(stored.basePath, 'Recovered.md');
+      sync.dispose();
+    });
   });
 
   group('MemoryOfflineStorage', () {

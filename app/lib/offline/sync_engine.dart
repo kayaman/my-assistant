@@ -24,6 +24,7 @@ import '../api/models.dart';
 import '../core/paths.dart';
 import 'offline_store.dart';
 import 'outbox.dart';
+import 'outbox_rules.dart';
 
 /// The request never got an answer: no network, DNS, TLS, a dropped connection, a timeout.
 bool isNetworkError(Object e) => e is IOException || e is TimeoutException || e is http.ClientException;
@@ -197,9 +198,20 @@ class VaultSync {
   Future<void> _load() async {
     _local = await store.readTree();
     _outbox = [...await store.readOutbox()];
+    await _fillBasePaths();
     _emitStatus();
     final t = tree;
     if (t != null) _emitTree(t);
+  }
+
+  /// A save written before M11a has no basePath: take it from the local tree (else
+  /// 'Recovered.md'), and store the outbox back once.
+  Future<void> _fillBasePaths() async {
+    if (!_outbox.any((e) => e is SaveEntry && e.basePath.isEmpty)) return;
+    String pathOf(String id) => _local?.tree.notes.where((n) => n.id == id).firstOrNull?.path ?? 'Recovered.md';
+    await _update((list) => [
+          for (final e in list) e is SaveEntry && e.basePath.isEmpty ? e.copyWith(basePath: pathOf(e.noteId)) : e,
+        ]);
   }
 
   /// Poll while [active] (the app is in the foreground); becoming active syncs at once.
@@ -258,7 +270,10 @@ class VaultSync {
       await _keep([note]);
     }
     final save = _saveFor(id);
-    if (save != null && save.conflict == null) return note.withBody(save.body, version: save.baseVersion);
+    if (save != null && save.conflict == null) {
+      final b = save.body;
+      if (b != null) return note.withBody(b, version: save.baseVersion);
+    }
     return note;
   }
 
@@ -266,7 +281,7 @@ class VaultSync {
   ({String local, Note server})? conflictFor(String noteId) {
     final s = _saveFor(resolveId(noteId));
     final c = s?.conflict;
-    return s == null || c == null ? null : (local: s.body, server: c);
+    return s == null || c == null ? null : (local: s.body ?? '', server: c);
   }
 
   /// The note has text that hasn't reached the server.
@@ -278,8 +293,9 @@ class VaultSync {
     final e = _outbox.where((e) => e.noteId == id && e.failure != null).firstOrNull;
     if (e == null) return null;
     return switch (e) {
-      SaveEntry(:final body) => (failure: e.failure!, body: body, isCreate: false),
+      SaveEntry(:final body) => (failure: e.failure!, body: body ?? '', isCreate: false),
       CreateEntry(:final body) => (failure: e.failure!, body: body, isCreate: true),
+      FolderEntry() => null,
     };
   }
 
@@ -360,7 +376,7 @@ class VaultSync {
         base = s.baseVersion;
         list[si] = s.copyWith(body: body);
       } else {
-        list.add(SaveEntry(noteId: id, baseVersion: version, body: body));
+        list.add(SaveEntry(noteId: id, baseVersion: version, basePath: _metaFor(id, version).path, body: body));
       }
       return list;
     });
@@ -541,7 +557,7 @@ class VaultSync {
     while (!_disposed) {
       final entry = _outbox
           .where((e) =>
-              !skip.contains(e.noteId) && e.failure == null && !(e is SaveEntry && e.conflict != null))
+              !skip.contains(e.noteId) && e.failure == null && (phaseOf(e) == 2 || phaseOf(e) == 5))
           .firstOrNull;
       if (entry == null) break;
       try {
@@ -550,6 +566,8 @@ class VaultSync {
             await _replaySave(entry);
           case CreateEntry():
             await _replayCreate(entry);
+          case FolderEntry():
+            break;
         }
       } catch (e) {
         if (isNetworkError(e) || e is UnauthorizedException) rethrow;
@@ -563,6 +581,7 @@ class VaultSync {
             list[i] = switch (list[i]) {
               final SaveEntry s => s.copyWith(failure: failure),
               final CreateEntry c => c.copyWith(failure: failure),
+              final FolderEntry f => f,
             };
             return list;
           });
@@ -588,9 +607,10 @@ class VaultSync {
       list.indexWhere((e) => e is SaveEntry && e.noteId == noteId);
 
   Future<void> _replaySave(SaveEntry entry) async {
+    final sent = entry.body!; // only entries with text are replayed (phase 2)
     final WriteResult r;
     try {
-      r = await api.saveNote(vaultId, entry.noteId, entry.baseVersion, entry.body);
+      r = await api.saveNote(vaultId, entry.noteId, entry.baseVersion, sent);
       _markOnline();
     } on NotFoundException {
       // Deleted on the server while edited here: keep the text as a new note at its last
@@ -601,7 +621,7 @@ class VaultSync {
         final i = _saveAt(list, entry.noteId);
         if (i < 0) return null;
         final cur = list[i] as SaveEntry;
-        list[i] = CreateEntry(tempId: entry.noteId, path: path.isEmpty ? 'Recovered.md' : path, body: cur.body);
+        list[i] = CreateEntry(tempId: entry.noteId, path: path.isEmpty ? 'Recovered.md' : path, body: cur.body ?? sent);
         return list;
       });
       return;
@@ -620,17 +640,18 @@ class VaultSync {
           }
           return list;
         });
-        await _keepSaved(meta, entry.body);
-        _emit(NoteSaved(entry.noteId, meta, entry.body));
+        await _keepSaved(meta, sent);
+        _emit(NoteSaved(entry.noteId, meta, sent));
       case Conflict(:final current):
-        var local = entry.body;
+        var local = sent;
         await _update((list) {
           final i = _saveAt(list, entry.noteId);
           final cur = i < 0 ? null : list[i] as SaveEntry;
-          local = cur?.body ?? entry.body;
+          local = cur?.body ?? sent;
           final waiting = SaveEntry(
             noteId: entry.noteId,
             baseVersion: cur?.baseVersion ?? entry.baseVersion,
+            basePath: cur?.basePath ?? entry.basePath,
             body: local,
             conflict: current,
           );
