@@ -1132,6 +1132,101 @@ describe('structure replay', () => {
     expect(await t.store.outbox()).toEqual([]);
   });
 
+  /** A rename that meets an edit elsewhere; `during` runs while its retry PUT is out. */
+  async function retriedMove(during: (t: Awaited<ReturnType<typeof offline>>) => Promise<void>) {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    t.server.edit(a.id, 'theirs');
+    const real = t.server.saveNote.bind(t.server);
+    let n = 0;
+    t.server.saveNote = async (v, id, version, req) => {
+      if (++n === 2) await during(t);
+      return real(v, id, version, req);
+    };
+    return { ...t, a, real };
+  }
+
+  it('text typed during a retried move is not rebased over their edit', async () => {
+    const t = await retriedMove((t) => t.store.queueSave('v', t.notes[0]?.id ?? '', 1, 'typed'));
+    await back(t);
+    expect(t.server.notes.get(t.a.id)).toMatchObject({ body: 'theirs', path: 'Mine.md' });
+    expect(t.drafts.get(`v/${t.a.id}`)).toMatchObject({ body: 'typed' });
+    expect(t.events).toContainEqual(expect.objectContaining({ kind: 'conflict', noteId: t.a.id }));
+  });
+
+  it('a delete queued during a retried move meets their edit and keeps the note', async () => {
+    const t = await retriedMove((t) =>
+      t.store.queueDelete('v', t.notes[0]?.id ?? '', { version: 1, path: 'A.md' }),
+    );
+    await back(t);
+    expect(t.server.notes.get(t.a.id)).toMatchObject({ body: 'theirs', path: 'Mine.md' });
+    expect(t.events).toContainEqual(expect.objectContaining({ kind: 'kept' }));
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('text typed during a second conflict on a move is not rebased either', async () => {
+    const t = await retriedMove(async (t) => {
+      const id = t.notes[0]?.id ?? '';
+      t.server.edit(id, 'theirs again');
+      await t.store.queueSave('v', id, 1, 'typed');
+    });
+    await back(t);
+    expect((await t.store.outbox()).map((i) => i.entry)).toEqual([
+      {
+        kind: 'save',
+        noteId: t.a.id,
+        baseVersion: 1,
+        basePath: 'A.md',
+        path: 'Mine.md',
+        body: 'typed',
+      },
+    ]);
+    t.server.saveNote = t.real;
+    await back(t);
+    expect(t.server.notes.get(t.a.id)).toMatchObject({ body: 'theirs again', path: 'Mine.md' });
+    expect(t.drafts.get(`v/${t.a.id}`)).toMatchObject({ body: 'typed' });
+  });
+
+  it('a delete queued during a second conflict on a move keeps their note', async () => {
+    const t = await retriedMove(async (t) => {
+      const id = t.notes[0]?.id ?? '';
+      t.server.edit(id, 'theirs again');
+      await t.store.queueDelete('v', id, { version: 1, path: 'A.md' });
+    });
+    await back(t);
+    t.server.saveNote = t.real;
+    await back(t);
+    expect(t.server.notes.get(t.a.id)).toMatchObject({ body: 'theirs again' });
+    expect(t.events).toContainEqual(expect.objectContaining({ kind: 'kept' }));
+  });
+
+  it('moved carries the path the server stored', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    const real = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async (v, id, version, req) => {
+      const r = await real(v, id, version, req);
+      return r.kind === 'saved' ? { ...r, meta: { ...r.meta, path: 'MINE.md' } } : r;
+    };
+    await back(t);
+    expect(t.events).toContainEqual(
+      expect.objectContaining({ kind: 'moved', path: 'MINE.md', requested: 'Mine.md' }),
+    );
+  });
+
+  it('failedFor gives the held text for a refused move', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    t.server.saveNote = async () => {
+      throw new ForbiddenError(403, 'forbidden');
+    };
+    await back(t);
+    expect((await t.engine.failedFor('v', a.id)).map((f) => f.body)).toEqual(['A.md body']);
+  });
+
   it('a refused folder entry is failed; discarding it removes it without a fetch', async () => {
     const t = await offline();
     await t.store.queueFolder('v', 'mkdir', 'Proj');

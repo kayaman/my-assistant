@@ -692,8 +692,10 @@ export class SyncEngine {
           return true;
         }
         if (attempt >= 1) {
+          // Rebased only while it is a bare move: text or a delete queued meanwhile must
+          // still meet the newer version (phases 2 and 3), never overwrite or trash it.
           const now = await this.latest(item);
-          if (now?.kind === 'save') {
+          if (now?.kind === 'save' && now.body === undefined && !now.deleted) {
             await store.updateEntry(seq, {
               ...now,
               baseVersion: current.version,
@@ -717,11 +719,21 @@ export class SyncEngine {
       return true;
     }
     this.reachable = true;
-    const { r, path, body: sent } = res;
+    const { r, body: sent } = res;
     await store.markWritten(vaultId, [e.noteId], this.now());
-    await store.ackPath(seq, r.meta.version, r.meta.path);
+    const now = await this.latest(item);
+    if (
+      version !== e.baseVersion &&
+      now?.kind === 'save' &&
+      (now.body !== undefined || now.deleted)
+    ) {
+      // Sent on top of an edit from elsewhere: text or a delete queued meanwhile was based
+      // on our older version, so it keeps that base and meets the conflict in its phase.
+      const { path: _p, ...rest } = now;
+      await store.updateEntry(seq, { ...rest, basePath: r.meta.path });
+    } else await store.ackPath(seq, r.meta.version, r.meta.path);
     await store.putNotes(vaultId, [{ ...r.meta, body: sent }]);
-    this.emitNote({ kind: 'moved', vaultId, noteId: e.noteId, path, requested });
+    this.emitNote({ kind: 'moved', vaultId, noteId: e.noteId, path: r.meta.path, requested });
     await this.emitTree(vaultId);
     return true;
   }
@@ -821,9 +833,22 @@ export class SyncEngine {
   ): Promise<{ seq: number; failed: Failure; body: string }[]> {
     const id = this.resolve(vaultId, noteId);
     const ids = new Set([id, noteId]);
-    return (await this.deps.store.outbox(vaultId)).flatMap((i) =>
-      i.failed && [...ids].some((x) => refersTo(i.entry, x))
-        ? [{ seq: i.seq, failed: i.failed, body: 'body' in i.entry ? (i.entry.body ?? '') : '' }]
+    const items = (await this.deps.store.outbox(vaultId)).filter(
+      (i) => i.failed && [...ids].some((x) => refersTo(i.entry, x)),
+    );
+    // A refused move or delete carries no text of its own: the held copy is the note's text.
+    const held = items.some((i) => !('body' in i.entry) || i.entry.body === undefined)
+      ? (await this.deps.store.getNote(vaultId, id))?.body
+      : undefined;
+    return items.flatMap((i) =>
+      i.failed
+        ? [
+            {
+              seq: i.seq,
+              failed: i.failed,
+              body: ('body' in i.entry ? i.entry.body : undefined) ?? held ?? '',
+            },
+          ]
         : [],
     );
   }
