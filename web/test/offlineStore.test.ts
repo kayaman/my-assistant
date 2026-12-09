@@ -3,7 +3,13 @@ import type { Me, Note, Tree } from '@notes/core';
 import { IDBFactory } from 'fake-indexeddb';
 import { openDB } from 'idb';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { loadCachedMe, openLocalStore, saveCachedMe, wipeLocalData } from '../src/offline/store';
+import {
+  loadCachedMe,
+  openLocalStore,
+  saveCachedMe,
+  wipeLocalData,
+  wipeUser,
+} from '../src/offline/store';
 
 const note = (id: string, version: number, body = `body of ${id}`, path = `${id}.md`): Note => ({
   id,
@@ -366,6 +372,101 @@ describe('offline store: structure', () => {
     const out = await entries(s);
     expect(out[0]).toMatchObject({ noteId: 'n1', basePath: 'A/x.md' });
     expect(out[1]).toMatchObject({ noteId: 'gone', basePath: 'Recovered note.md' });
+    s.close();
+  });
+});
+
+describe('offline store: attachments kept offline (M11b)', () => {
+  const blob = (text: string) => new Blob([text], { type: 'text/plain' });
+
+  it('keeps pinned folders per user and vault', async () => {
+    const s = openLocalStore('u1');
+    expect(await s.getPinned('v')).toEqual([]);
+    await s.setPinned('v', ['Trip', '']);
+    expect(await s.getPinned('v')).toEqual(['Trip', '']);
+    expect(await s.getPinned('w')).toEqual([]);
+    const other = openLocalStore('u2');
+    expect(await other.getPinned('v')).toEqual([]);
+    other.close();
+    s.close();
+  });
+
+  it('stores, lists and deletes file blobs per vault', async () => {
+    const s = openLocalStore('u1');
+    await s.putBlob('v', 'f1', blob('one'));
+    await s.putBlob('v', 'f2', blob('two'));
+    await s.putBlob('w', 'f3', blob('three'));
+    expect(await (await s.getBlob('v', 'f1'))?.text()).toBe('one');
+    expect([...(await s.blobIds('v'))].sort()).toEqual(['f1', 'f2']);
+    await s.deleteBlobs('v', ['f1']);
+    expect(await s.getBlob('v', 'f1')).toBeUndefined();
+    expect([...(await s.blobIds('v'))]).toEqual(['f2']);
+    const other = openLocalStore('u2');
+    expect(await other.getBlob('w', 'f3')).toBeUndefined();
+    other.close();
+    s.close();
+  });
+
+  it('sign-out (wipeUser) removes the user’s blobs and pins, not another user’s', async () => {
+    const a = openLocalStore('u1');
+    const b = openLocalStore('u2');
+    await a.putBlob('v', 'f1', blob('a'));
+    await a.setPinned('v', ['']);
+    await b.putBlob('v', 'f1', blob('b'));
+    await b.setPinned('v', ['X']);
+    a.close();
+    b.close();
+    await wipeUser('u1');
+    const a2 = openLocalStore('u1');
+    const b2 = openLocalStore('u2');
+    expect(await a2.getBlob('v', 'f1')).toBeUndefined();
+    expect(await a2.getPinned('v')).toEqual([]);
+    expect(await (await b2.getBlob('v', 'f1'))?.text()).toBe('b');
+    expect(await b2.getPinned('v')).toEqual(['X']);
+    a2.close();
+    b2.close();
+  });
+
+  it('account deletion (wipeLocalData) removes blobs and pins', async () => {
+    const s = openLocalStore('u1');
+    await s.putBlob('v', 'f1', blob('a'));
+    await s.setPinned('v', ['']);
+    await wipeLocalData();
+    const again = openLocalStore('u1');
+    expect(await again.getBlob('v', 'f1')).toBeUndefined();
+    expect(await again.getPinned('v')).toEqual([]);
+    again.close();
+  });
+
+  it('upgrade from v3 keeps every record and adds the new stores', async () => {
+    const raw = await openDB('notes-offline', 3, {
+      upgrade(d) {
+        d.createObjectStore('me', { keyPath: 'account' });
+        d.createObjectStore('trees', { keyPath: ['userId', 'vaultId'] });
+        d.createObjectStore('notes', { keyPath: ['userId', 'vaultId', 'id'] }).createIndex(
+          'byVault',
+          ['userId', 'vaultId'],
+        );
+        d.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true }).createIndex(
+          'byUser',
+          'userId',
+        );
+        d.createObjectStore('writes', { keyPath: ['userId', 'vaultId', 'id'] });
+      },
+    });
+    await raw.put('trees', { userId: 'u1', vaultId: 'v', tree, etag: '"e"' });
+    await raw.put('notes', { userId: 'u1', vaultId: 'v', id: 'n1', note: note('n1', 2) });
+    const entry = { kind: 'save', noteId: 'n1', baseVersion: 2, basePath: 'n1.md', body: 'x' };
+    await raw.add('outbox', { userId: 'u1', vaultId: 'v', entry });
+    await raw.put('writes', { userId: 'u1', vaultId: 'v', id: 'n1', at: 5 });
+    raw.close();
+    const s = openLocalStore('u1');
+    expect(await s.getTree('v')).toEqual({ tree, etag: '"e"' });
+    expect(await s.getNote('v', 'n1')).toEqual(note('n1', 2));
+    expect((await s.outbox()).map((i) => i.entry)).toEqual([entry]);
+    expect([...(await s.recentWrites('v', 0))]).toEqual(['n1']);
+    await s.putBlob('v', 'f1', blob('new'));
+    expect([...(await s.blobIds('v'))]).toEqual(['f1']);
     s.close();
   });
 });
