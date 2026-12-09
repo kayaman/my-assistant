@@ -1,9 +1,14 @@
 // The per-note actions menu, shared by the tree rows and the open note's header. Viewers
 // only get what doesn't write to the vault: pin (pins are per user), share, copy link.
-// Offline (M10) only share, copy link and download stay enabled.
+// Offline (M10) pin and publish are off; rename, move and trash work offline (M11a)
+// unless the note waits on a refused or conflicting change.
 import 'package:flutter/material.dart';
 
 import '../api/models.dart';
+import '../providers.dart' show onlineOnlyHint;
+
+/// Why rename, move and trash are off for a note (M11a).
+const blockedHint = 'Resolve this note’s unsent change first';
 
 enum NoteAction { pin, unpin, share, copyLink, download, rename, publish, unpublish, trash }
 
@@ -15,14 +20,20 @@ class NoteActionsMenu extends StatelessWidget {
     required this.pinned,
     required this.onSelected,
     this.online = true,
+    this.canMove = true,
+    this.canTrash = true,
   });
 
   final NoteMeta note;
   final bool canEdit;
   final bool pinned;
 
-  /// False disables what needs the server (pins, rename/move, publish, trash).
+  /// False disables what needs the server (pins, publish).
   final bool online;
+
+  /// False (the note's unsent change must be resolved first) disables these, with a hint.
+  final bool canMove;
+  final bool canTrash;
   final void Function(NoteAction action) onSelected;
 
   @override
@@ -33,25 +44,39 @@ class NoteActionsMenu extends StatelessWidget {
       onSelected: onSelected,
       itemBuilder: (_) => [
         if (pinned)
-          PopupMenuItem(value: NoteAction.unpin, enabled: online, child: const Text('Unpin'))
+          _item(NoteAction.unpin, 'Unpin', online, onlineOnlyHint)
         else
-          PopupMenuItem(value: NoteAction.pin, enabled: online, child: const Text('Pin')),
+          _item(NoteAction.pin, 'Pin', online, onlineOnlyHint),
         const PopupMenuItem(value: NoteAction.share, child: Text('Share…')),
         if (published) const PopupMenuItem(value: NoteAction.copyLink, child: Text('Copy public link')),
         // The sheet it opens disables what needs the server.
         const PopupMenuItem(value: NoteAction.download, child: Text('Download…')),
         if (canEdit) ...[
           const PopupMenuDivider(),
-          PopupMenuItem(value: NoteAction.rename, enabled: online, child: const Text('Rename or move')),
+          _item(NoteAction.rename, 'Rename or move', canMove, blockedHint),
           if (published)
-            PopupMenuItem(value: NoteAction.unpublish, enabled: online, child: const Text('Stop publishing'))
+            _item(NoteAction.unpublish, 'Stop publishing', online, onlineOnlyHint)
           else
-            PopupMenuItem(value: NoteAction.publish, enabled: online, child: const Text('Publish to the web')),
-          PopupMenuItem(value: NoteAction.trash, enabled: online, child: const Text('Move to trash')),
+            _item(NoteAction.publish, 'Publish to the web', online, onlineOnlyHint),
+          _item(NoteAction.trash, 'Move to trash', canTrash, blockedHint),
         ],
       ],
     );
   }
+
+  /// Disabled items say why ([hint]).
+  static PopupMenuItem<NoteAction> _item(NoteAction value, String label, bool enabled, String hint) => PopupMenuItem(
+        value: value,
+        enabled: enabled,
+        child: enabled
+            ? Text(label)
+            : ListTile(
+                contentPadding: EdgeInsets.zero,
+                enabled: false,
+                title: Text(label),
+                subtitle: Text(hint),
+              ),
+      );
 }
 
 /// Shown next to published notes.

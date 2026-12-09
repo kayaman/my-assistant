@@ -87,8 +87,9 @@ class NoteTreeView extends StatelessWidget {
             itemBuilder: (_) => [
               if (canEdit) ...[
                 const PopupMenuItem(value: _FolderAction.newNote, child: Text('New note here')),
-                PopupMenuItem(value: _FolderAction.newFolder, enabled: online, child: const Text('New folder here')),
-                PopupMenuItem(value: _FolderAction.delete, enabled: online, child: const Text('Delete folder')),
+                // Folders are made and removed offline too (M11a).
+                const PopupMenuItem(value: _FolderAction.newFolder, child: Text('New folder here')),
+                const PopupMenuItem(value: _FolderAction.delete, child: Text('Delete folder')),
                 const PopupMenuDivider(),
               ],
               PopupMenuItem(
