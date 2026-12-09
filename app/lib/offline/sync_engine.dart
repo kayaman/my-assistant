@@ -191,6 +191,9 @@ class VaultSync {
   Object? _error;
   Object? _lastCycleError;
   final _random = Random();
+
+  /// Notes whose replayed DELETE is on the way (too late for [undoTrash]).
+  final _deleting = <String>{};
   int _tempSeq = 0;
 
   SyncStatus get status => SyncStatus(
@@ -541,7 +544,8 @@ class VaultSync {
   /// when the network drops) queued: [Saved] at the new path, at once in [tree]. A path
   /// another note has in the local view is refused (PathTakenException); a case-only
   /// rename of the note itself is a real rename. Throws [InvalidPathException] for a path
-  /// that can't be a note, and a [StateError] while the note is [isBlocked].
+  /// that can't be a note, and a [StateError] while the note is [isBlocked]. A direct move
+  /// passes on the server's NotFoundException.
   Future<WriteResult> move(String noteId, int version, String path) async {
     await open();
     final id = resolveId(noteId);
@@ -555,7 +559,8 @@ class VaultSync {
     if (_online && !isTempId(id) && !hasPending(id)) {
       try {
         var held = await store.readNote(id);
-        if (held == null) {
+        if (held == null || held.version != version) {
+          // The held copy is not the version the caller moves: never send its old text.
           held = await api.getNote(vaultId, id);
           if (held.version != version) {
             await _keep([held]);
@@ -608,7 +613,7 @@ class VaultSync {
           case Conflict(:final current):
             await _putInTree(current);
           case Deleted():
-            await _drop(id);
+            await _gone(id);
           case Saved():
             break;
         }
@@ -625,10 +630,12 @@ class VaultSync {
   }
 
   /// Take back a queued delete: the note returns with its unsent text. False when there
-  /// was none.
+  /// was none, or when its DELETE is being sent.
   Future<bool> undoTrash(String noteId) async {
     await open();
     final id = resolveId(noteId);
+    // Its DELETE is on the way: too late to take back here (restore it from the trash).
+    if (_deleting.contains(id)) return false;
     var found = false;
     await _update((list) {
       final e = list.where((e) => e is! FolderEntry && e.noteId == id).firstOrNull;
@@ -733,20 +740,6 @@ class VaultSync {
   void _emitCurrentTree() {
     final t = tree;
     if (t != null) _emitTree(t);
-  }
-
-  /// A note deleted here online: gone from the local copy and the tree.
-  Future<void> _drop(String id) async {
-    await _forget([id]);
-    final local = _local;
-    if (local == null) return;
-    _local = LocalTree(
-      tree: Tree(folders: local.tree.folders, notes: [for (final n in local.tree.notes) if (n.id != id) n]),
-      etag: local.etag,
-      have: local.have,
-    );
-    await store.writeTree(_local!);
-    _emitCurrentTree();
   }
 
   /// The held tree's folders changed by a folder made or removed here online.
@@ -1064,25 +1057,38 @@ class VaultSync {
   Future<void> _replayDelete(SaveEntry entry) async {
     final id = entry.noteId;
     WriteResult r;
+    _deleting.add(id);
     try {
       r = await api.deleteNote(vaultId, id, version: entry.baseVersion);
       _markOnline();
     } on NotFoundException {
       _markOnline();
       r = const Deleted();
+    } finally {
+      _deleting.remove(id);
     }
+    // Looked up after the await: text typed (or a delete taken back) meanwhile is kept,
+    // no longer deleted, over its own base (a deleted note's text comes back as a new note).
+    var kept = false;
     await _update((list) {
       final i = _saveAt(list, id);
       if (i < 0) return null;
-      list.removeAt(i);
+      final cur = list[i] as SaveEntry;
+      final rest = cur.copyWith(deleted: false);
+      if ((!cur.deleted || cur.body != entry.body) && !_isBare(rest)) {
+        kept = true;
+        list[i] = rest;
+      } else {
+        list.removeAt(i);
+      }
       return list;
     });
     switch (r) {
       case Deleted():
-        await _gone(id);
+        if (!kept) await _gone(id);
       case Conflict(:final current):
         await _putInTree(current);
-        _emit(NoteKept(current));
+        if (!kept) _emit(NoteKept(current));
       case Saved():
         throw StateError('delete answered Saved');
     }

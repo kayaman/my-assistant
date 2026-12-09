@@ -1358,6 +1358,53 @@ void main() {
       });
     });
 
+    group('undo and text while a delete is being sent (F3 fix)', () {
+      test('undo while the DELETE is out returns false; the delete goes through', () {
+        fakeAsync((async) {
+          final events = <SyncEvent>[];
+          final e = started(async, events);
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', deleted: true)]);
+          final out = Completer<WriteResult>();
+          when(() => api.deleteNote('v1', 'a', version: 3)).thenAnswer((_) => out.future);
+          unawaited(e.syncNow());
+          async.flushMicrotasks();
+          verify(() => api.deleteNote('v1', 'a', version: 3)).called(1);
+          bool? undone;
+          e.undoTrash('a').then((x) => undone = x);
+          async.flushMicrotasks();
+          expect(undone, isFalse);
+          out.complete(const Deleted());
+          async.flushMicrotasks();
+          expect(stored(async), isEmpty);
+          expect(events.whereType<NoteGone>().single.noteId, 'a');
+          e.dispose();
+        });
+      });
+
+      test('text typed while the DELETE is out survives (kept as a new note)', () {
+        fakeAsync((async) {
+          final events = <SyncEvent>[];
+          final e = started(async, events);
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', deleted: true)]);
+          final out = Completer<WriteResult>();
+          when(() => api.deleteNote('v1', 'a', version: 3)).thenAnswer((_) => out.future);
+          when(() => api.saveNote('v1', 'a', 3, 'typed')).thenThrow(NotFoundException(404, 'not_found'));
+          final made = note('r1', body: 'typed', path: 'A.md');
+          when(() => api.createNote('v1', 'A.md', body: 'typed')).thenAnswer((_) async => made);
+          unawaited(e.syncNow());
+          async.flushMicrotasks();
+          e.save('a', 3, 'typed');
+          async.flushMicrotasks();
+          out.complete(const Deleted());
+          async.flushMicrotasks();
+          verify(() => api.createNote('v1', 'A.md', body: 'typed')).called(1);
+          expect(events.whereType<NoteGone>(), isEmpty);
+          expect(stored(async), isEmpty);
+          e.dispose();
+        });
+      });
+    });
+
     test('rename to a taken path is numbered and emits moved with requested', () {
       fakeAsync((async) {
         final events = <SyncEvent>[];
@@ -1948,6 +1995,44 @@ void main() {
         expect(run(async, e.deleteFolder('F')), isFalse);
         expect(e.tree!.folders, isNot(contains('F')));
         expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('a direct move over a stale held copy never sends the old text (F3 fix)', () {
+      fakeAsync((async) {
+        final e = engine();
+        open(async, e);
+        run(async, e.syncNow()); // holds a at v1, 'a-body'
+        // The editor knows v5 (saved elsewhere, not polled yet); the server agrees.
+        final fresh = note('a', version: 5, body: 'v5 body', path: 'A.md');
+        when(() => api.getNote('v1', 'a')).thenAnswer((_) async => fresh);
+        when(() => api.saveNote('v1', 'a', 5, 'v5 body', path: 'M.md'))
+            .thenAnswer((_) async => Saved(meta('a', version: 6, path: 'M.md')));
+        final r = run(async, e.move('a', 5, 'M.md'));
+        expect((r as Saved).meta.version, 6);
+        verifyNever(() => api.saveNote('v1', 'a', 5, 'a-body', path: any(named: 'path')));
+        // The server moved on further: a conflict, nothing sent.
+        when(() => api.getNote('v1', 'b')).thenAnswer((_) async => note('b', version: 7, body: 'b7', path: 'B.md'));
+        final c = run(async, e.move('b', 5, 'N.md'));
+        expect((c as Conflict).current.version, 7);
+        verifyNever(() => api.saveNote('v1', 'b', any(), any(), path: any(named: 'path')));
+        e.dispose();
+      });
+    });
+
+    test('a direct trash that goes through says the note is gone', () {
+      fakeAsync((async) {
+        final e = engine();
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        run(async, e.syncNow());
+        when(() => api.deleteNote('v1', 'b', version: 1)).thenAnswer((_) async => const Deleted());
+        run(async, e.trash('b', 1));
+        async.flushMicrotasks();
+        expect(events.whereType<NoteGone>().single.noteId, 'b');
+        expect(paths(e), ['A.md']);
         e.dispose();
       });
     });
