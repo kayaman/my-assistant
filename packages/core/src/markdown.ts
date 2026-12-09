@@ -30,6 +30,24 @@ function unquote(s: string): string {
   return (q === '"' || q === "'") && t.length >= 2 && t.endsWith(q) ? t.slice(1, -1).trim() : t;
 }
 
+/** A note's leading frontmatter lines (empty when it has none) and the text after them. */
+export function splitNoteFrontmatter(text: string): { front: string[]; body: string } {
+  const { front, body } = splitFrontmatter(text.split('\n'));
+  return front.length || body.length !== text.split('\n').length
+    ? { front, body: body.join('\n') }
+    : { front: [], body: text };
+}
+
+/** The scalar value of `key: value` in frontmatter lines (key any case), or undefined. */
+export function frontmatterField(front: string[], key: string): string | undefined {
+  const re = new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*(.*)$`, 'i');
+  for (const line of front) {
+    const m = re.exec(line);
+    if (m) return unquote(m[1] ?? '') || undefined;
+  }
+  return undefined;
+}
+
 function frontmatterTags(front: string[]): string[] {
   const raw: string[] = [];
   for (let i = 0; i < front.length; i++) {

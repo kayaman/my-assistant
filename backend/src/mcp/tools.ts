@@ -24,6 +24,7 @@ import { listVaults } from '../repo/users';
 import { settingsOf } from '../repo/vaults';
 import { MAX_LIMIT, searchVault } from '../search/query';
 import { listTasks } from '../search/tasks';
+import { collectPrompts, pickPrompt, renderPrompt } from './prompts';
 import {
   ACCOUNT_DELETED,
   noteIdAtPath,
@@ -115,7 +116,7 @@ export function appendText(body: string, text: string, sep: string): string {
 }
 
 /** `now` as a local Date whose fields are its UTC fields (Lambda runs in UTC anyway). */
-function utcFields(now: Date): Date {
+export function utcFields(now: Date): Date {
   return new Date(
     now.getUTCFullYear(),
     now.getUTCMonth(),
@@ -160,6 +161,58 @@ const REPLACE = {
 
 export function registerTools(server: McpServer, sub: string): void {
   // ───────────────────────────── reads ─────────────────────────────
+
+  server.registerTool(
+    'list_prompts',
+    {
+      title: 'List saved prompts',
+      description:
+        'The prompts saved as notes in the "Prompts" folder of your vaults: name, vault, path, description and argument names. Run one with run_prompt.',
+      inputSchema: z.object({ vault: vaultArg.optional() }),
+      annotations: READ,
+    },
+    ({ vault }) =>
+      run('list_prompts', async () => {
+        const vr = vault ? await resolveVault(sub, vault, 'viewer') : undefined;
+        const prompts = await collectPrompts(sub, vr?.id);
+        return ok({
+          prompts: prompts.map((p) => ({
+            name: p.name,
+            vault: p.vaultName,
+            path: p.path,
+            description: p.description,
+            arguments: p.args,
+          })),
+        });
+      }),
+  );
+
+  server.registerTool(
+    'run_prompt',
+    {
+      title: 'Run a saved prompt',
+      description:
+        'Returns a saved prompt\'s instructions with its arguments filled in. Follow the returned text as if the user had typed it. Use it when the user asks to run a prompt ("run prompt apply").',
+      inputSchema: z.object({
+        name: z
+          .string()
+          .min(1)
+          .describe("The prompt name from list_prompts, or the note's title or path."),
+        vault: vaultArg.optional().describe('Only look in this vault (id or name).'),
+        arguments: z
+          .record(z.string(), z.string())
+          .optional()
+          .describe("Values for the prompt's {{placeholders}}, by name."),
+      }),
+      annotations: READ,
+    },
+    ({ name, vault, arguments: values }) =>
+      run('run_prompt', async () => {
+        const vr = vault ? await resolveVault(sub, vault, 'viewer') : undefined;
+        const p = pickPrompt(await collectPrompts(sub, vr?.id), name);
+        return { content: [{ type: 'text', text: renderPrompt(p, values ?? {}, mcpHooks.now()) }] };
+      }),
+  );
 
   server.registerTool(
     'list_vaults',
