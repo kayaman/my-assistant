@@ -822,6 +822,7 @@ class VaultSync {
         if (++n > _maxCreateAttempts) rethrow;
         continue;
       } on NotFoundException {
+        _markOnline();
         await _dropMove(id, null);
         return true;
       }
@@ -829,7 +830,8 @@ class VaultSync {
         case Saved(:final meta):
           await _ackMove(entry, meta, body, rebaseText: !retried);
           if (retried && waiting == null) {
-            _emit(NoteChanged(_noteOf(meta, body)));
+            // Text typed here waits to be sent: the editor keeps it, not the server's.
+            if (_saveFor(id)?.body == null) _emit(NoteChanged(_noteOf(meta, body)));
           } else if (waiting == null) {
             _emit(NoteSaved(id, meta, body));
           }
@@ -859,8 +861,9 @@ class VaultSync {
             final cur = list[i] as SaveEntry;
             list[i] = cur.conflict != null
                 ? cur.copyWith(conflict: current)
-                // Text typed meanwhile stays on its own base (it conflicts, as it should).
-                : cur.body != null
+                // Text typed or a delete queued meanwhile stays on its own base (it
+                // conflicts, as it should: never trash or overwrite a newer note).
+                : cur.body != null || cur.deleted
                     ? cur
                     : cur.copyWith(baseVersion: current.version, basePath: current.path);
             return list;
@@ -878,6 +881,7 @@ class VaultSync {
       _markOnline();
       return n;
     } on NotFoundException {
+      _markOnline();
       return null;
     }
   }
@@ -900,8 +904,9 @@ class VaultSync {
   static bool _isBare(SaveEntry s) => s.body == null && s.path == null && !s.deleted && s.conflict == null;
 
   /// The move went through as [meta] with [body]: the record's path is done, its base is the
-  /// new version (text typed meanwhile too, unless [rebaseText] is false: it was typed over
-  /// an older text than the one just sent). A waiting conflict now shows the moved note.
+  /// new version (text typed or a delete queued meanwhile too, unless [rebaseText] is
+  /// false: they were made over an older note than the one just moved). A waiting conflict
+  /// now shows the moved note.
   Future<void> _ackMove(SaveEntry entry, NoteMeta meta, String body, {required bool rebaseText}) async {
     await _update((list) {
       final i = _saveAt(list, entry.noteId);
@@ -913,7 +918,9 @@ class VaultSync {
         rest = cur.copyWith(clearPath: moved, conflict: _noteOf(meta, body));
       } else {
         rest = cur.copyWith(basePath: meta.path, clearPath: moved);
-        if (cur.body == null || rebaseText) rest = rest.copyWith(baseVersion: meta.version);
+        // Text or a delete queued over the old base stays on it after a retry (the
+        // server changed in between: it must conflict, not overwrite or trash).
+        if ((cur.body == null && !cur.deleted) || rebaseText) rest = rest.copyWith(baseVersion: meta.version);
       }
       if (_isBare(rest)) {
         list.removeAt(i);

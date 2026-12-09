@@ -1170,6 +1170,128 @@ void main() {
       return n;
     }
 
+    group('a delete or text queued while a move is sent keeps its base (F2 fix)', () {
+      Future<void> queueDelete() => store.updateOutbox((l) => withDelete(l, 'a', baseVersion: 3, basePath: 'A.md'));
+      Future<void> queueText() => store.updateOutbox(
+          (l) => [for (final x in l) x is SaveEntry && x.noteId == 'a' ? x.copyWith(body: 'mine') : x]);
+      final theirs4 = note('a', version: 4, body: 'theirs', path: 'A.md');
+
+      void firstMoveConflicts(Future<void> Function() queue) {
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md')).thenAnswer((_) async {
+          await queue();
+          return Conflict(theirs4);
+        });
+      }
+
+      test('delete queued meanwhile, retried move goes through: the delete stays on the old base', () {
+        fakeAsync((async) {
+          final events = <SyncEvent>[];
+          final e = started(async, events);
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md')]);
+          firstMoveConflicts(queueDelete);
+          when(() => api.saveNote('v1', 'a', 4, 'theirs', path: 'A2.md'))
+              .thenAnswer((_) async => Saved(meta('a', version: 5, path: 'A2.md')));
+          final kept = note('a', version: 5, body: 'theirs', path: 'A2.md');
+          when(() => api.deleteNote('v1', 'a', version: 3)).thenAnswer((_) async => Conflict(kept));
+          sync(async, e);
+          sync(async, e);
+          verify(() => api.deleteNote('v1', 'a', version: 3)).called(1);
+          verifyNever(() => api.deleteNote('v1', 'a', version: 5));
+          expect(events.whereType<NoteKept>().single.note.version, 5);
+          expect(stored(async), isEmpty);
+          e.dispose();
+        });
+      });
+
+      test('delete queued meanwhile, move conflicts twice: the delete stays on the old base', () {
+        fakeAsync((async) {
+          final events = <SyncEvent>[];
+          final e = started(async, events);
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md')]);
+          firstMoveConflicts(queueDelete);
+          final theirs5 = note('a', version: 5, body: 'theirs 2', path: 'A.md');
+          when(() => api.saveNote('v1', 'a', 4, 'theirs', path: 'A2.md')).thenAnswer((_) async => Conflict(theirs5));
+          sync(async, e);
+          final s = stored(async).single as SaveEntry;
+          expect((s.baseVersion, s.deleted), (3, true));
+          when(() => api.deleteNote('v1', 'a', version: 3)).thenAnswer((_) async => Conflict(theirs5));
+          sync(async, e);
+          verify(() => api.deleteNote('v1', 'a', version: 3)).called(1);
+          verifyNever(() => api.deleteNote('v1', 'a', version: 5));
+          expect(events.whereType<NoteKept>().single.note.version, 5);
+          expect(stored(async), isEmpty);
+          e.dispose();
+        });
+      });
+
+      test('text typed meanwhile, retried move goes through: the text conflicts, never overwrites', () {
+        fakeAsync((async) {
+          final events = <SyncEvent>[];
+          final e = started(async, events);
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md')]);
+          firstMoveConflicts(queueText);
+          when(() => api.saveNote('v1', 'a', 4, 'theirs', path: 'A2.md'))
+              .thenAnswer((_) async => Saved(meta('a', version: 5, path: 'A2.md')));
+          final current = note('a', version: 5, body: 'theirs', path: 'A2.md');
+          when(() => api.saveNote('v1', 'a', 3, 'mine')).thenAnswer((_) async => Conflict(current));
+          sync(async, e);
+          sync(async, e);
+          verify(() => api.saveNote('v1', 'a', 3, 'mine')).called(1);
+          verifyNever(() => api.saveNote('v1', 'a', 5, 'mine'));
+          expect(events.whereType<NoteConflict>().single.local, 'mine');
+          expect(e.conflictFor('a')!.local, 'mine');
+          // The editor holds unsent text: it isn't told the server's text replaced it.
+          expect(events.whereType<NoteChanged>(), isEmpty);
+          e.dispose();
+        });
+      });
+
+      test('text typed meanwhile, move conflicts twice: the text conflicts, never overwrites', () {
+        fakeAsync((async) {
+          final events = <SyncEvent>[];
+          final e = started(async, events);
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md')]);
+          firstMoveConflicts(queueText);
+          final theirs5 = note('a', version: 5, body: 'theirs 2', path: 'A.md');
+          when(() => api.saveNote('v1', 'a', 4, 'theirs', path: 'A2.md')).thenAnswer((_) async => Conflict(theirs5));
+          sync(async, e);
+          final s = stored(async).single as SaveEntry;
+          expect((s.baseVersion, s.body), (3, 'mine'));
+          when(() => api.saveNote('v1', 'a', 3, 'mine')).thenAnswer((_) async => Conflict(theirs5));
+          // Its move then goes on with the text waiting (moving the server's note).
+          when(() => api.saveNote('v1', 'a', 5, 'theirs 2', path: 'A2.md'))
+              .thenAnswer((_) async => Saved(meta('a', version: 6, path: 'A2.md')));
+          sync(async, e);
+          verify(() => api.saveNote('v1', 'a', 3, 'mine')).called(1);
+          verifyNever(() => api.saveNote('v1', 'a', 5, 'mine'));
+          expect(events.whereType<NoteConflict>().single.local, 'mine');
+          expect(e.conflictFor('a')!.local, 'mine');
+          e.dispose();
+        });
+      });
+
+      for (final viaGet in [false, true]) {
+        test('a 404 in phase 4 (${viaGet ? 'fetching the note' : 'the PUT'}) means online', () {
+          fakeAsync((async) {
+            final e = started(async);
+            // A base newer than held makes the move fetch the note first.
+            seed(async, [SaveEntry(noteId: 'a', baseVersion: viaGet ? 9 : 3, basePath: 'A.md', path: 'A2.md')]);
+            when(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).thenThrow(offline);
+            sync(async, e);
+            expect(e.status.online, isFalse);
+            when(() => api.getNote('v1', 'a')).thenThrow(NotFoundException(404, 'not_found'));
+            when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md'))
+                .thenThrow(NotFoundException(404, 'not_found'));
+            unawaited(e.replayNow()); // no pull: only the answered request says online
+            async.flushMicrotasks();
+            expect(e.status.online, isTrue);
+            expect(stored(async), isEmpty);
+            e.dispose();
+          });
+        });
+      }
+    });
+
     test('own rename replays after the text of a note linking to it', () {
       fakeAsync((async) {
         final events = <SyncEvent>[];
