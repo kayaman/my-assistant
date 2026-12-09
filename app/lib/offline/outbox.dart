@@ -62,8 +62,8 @@ sealed class OutboxEntry {
             deleted: j['deleted'] == true,
             failure: failure,
           ),
-        'mkdir' => FolderEntry(op: FolderOp.mkdir, path: j['path'] as String),
-        'rmdir' => FolderEntry(op: FolderOp.rmdir, path: j['path'] as String),
+        'mkdir' => FolderEntry(op: FolderOp.mkdir, path: j['path'] as String, failure: failure),
+        'rmdir' => FolderEntry(op: FolderOp.rmdir, path: j['path'] as String, failure: failure),
         _ => null,
       };
     } catch (_) {
@@ -111,6 +111,7 @@ class SaveEntry extends OutboxEntry {
     String? body,
     String? path,
     bool? deleted,
+    Note? conflict,
     SyncFailure? failure,
     bool clearBody = false,
     bool clearPath = false,
@@ -123,7 +124,7 @@ class SaveEntry extends OutboxEntry {
         body: clearBody ? null : body ?? this.body,
         path: clearPath ? null : path ?? this.path,
         deleted: deleted ?? this.deleted,
-        conflict: clearConflict ? null : conflict,
+        conflict: clearConflict ? null : conflict ?? this.conflict,
         failure: failure ?? this.failure,
       );
 
@@ -177,7 +178,7 @@ class CreateEntry extends OutboxEntry {
 
 /// A folder made or removed offline.
 class FolderEntry extends OutboxEntry {
-  const FolderEntry({required this.op, required this.path});
+  const FolderEntry({required this.op, required this.path, this.failure});
   final FolderOp op;
   final String path;
 
@@ -185,10 +186,16 @@ class FolderEntry extends OutboxEntry {
   String get noteId => '';
 
   @override
-  SyncFailure? get failure => null;
+  final SyncFailure? failure;
+
+  FolderEntry copyWith({SyncFailure? failure}) => FolderEntry(op: op, path: path, failure: failure ?? this.failure);
 
   @override
-  Map<String, dynamic> toJson() => {'kind': op.name, 'path': path};
+  Map<String, dynamic> toJson() => {
+        'kind': op.name,
+        'path': path,
+        if (failure != null) 'failure': failure!.toJson(),
+      };
 }
 
 /// Temp ids look like this; the server never hands out ids with this prefix.

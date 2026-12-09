@@ -6,10 +6,11 @@
 //   for `deferred`); local notes gone from the tree are dropped unless the outbox still has
 //   them. Polls every [VaultSync.pollInterval] while active, at once on activation.
 // - Push: offline writes go to the outbox (saves coalesced per note: first baseVersion,
-//   last body; creates under a temp id). Replayed in order before each pull: a save is a
-//   PUT with If-Match baseVersion, and a 409 leaves the entry waiting for the user (the
-//   conflict flow), never overwriting anything; a create that meets path_taken retries as
-//   "<name> 2.md", "<name> 3.md"..., then the temp id maps to the real one.
+//   last body; creates under a temp id; M11a moves, deletes and folders). Replayed before
+//   each pull in phases (spec "Replay" of M11a): folders made, text, deletes, renames,
+//   creates, folders removed. A text save is a PUT with If-Match baseVersion, and a 409
+//   leaves the text waiting for the user (the conflict flow), never overwriting anything;
+//   a create or move that meets path_taken retries as "<name> 2.md", "<name> 3.md"...
 // - Online/offline comes from request failures (no connectivity plugin): a network error
 //   means offline, and the engine retries with backoff (5 s doubling to a minute) until a
 //   request gets through.
@@ -109,6 +110,29 @@ class NoteRemapped extends SyncEvent {
 class NoteGone extends SyncEvent {
   const NoteGone(this.noteId);
   final String noteId;
+}
+
+/// A replayed delete met a newer version made elsewhere: the note was kept, as [note].
+class NoteKept extends SyncEvent {
+  const NoteKept(this.note);
+  final Note note;
+}
+
+/// A replayed rename or move went through: the note is now at [path] ([requested] unless
+/// that was taken and a numbered name was used).
+class NoteMoved extends SyncEvent {
+  const NoteMoved(this.noteId, this.path, this.requested);
+  final String noteId;
+  final String path;
+  final String requested;
+}
+
+/// Text saved offline for a note deleted on the server meanwhile was kept as a new note
+/// (also reported as [NoteRemapped] for the editors).
+class NoteRecreated extends SyncEvent {
+  const NoteRecreated(this.oldId, this.note);
+  final String oldId;
+  final Note note;
 }
 
 const _retryBase = Duration(seconds: 5);
@@ -294,7 +318,7 @@ class VaultSync {
   /// Text the server refused for good: why, the text, and whether it was a new note.
   ({SyncFailure failure, String body, bool isCreate})? failureFor(String noteId) {
     final id = resolveId(noteId);
-    final e = _outbox.where((e) => e.noteId == id && e.failure != null).firstOrNull;
+    final e = _outbox.where((e) => e is! FolderEntry && e.noteId == id && e.failure != null).firstOrNull;
     if (e == null) return null;
     return switch (e) {
       SaveEntry(:final body) => (failure: e.failure!, body: body ?? '', isCreate: false),
@@ -305,6 +329,7 @@ class VaultSync {
 
   /// Drop text the server refused for good (the user copied it or gave up on it); the
   /// note is the server's copy again (a refused new note is gone).
+  /// `discardFailed('')` drops folder changes the server refused for good.
   Future<void> discardFailed(String noteId) async {
     final id = resolveId(noteId);
     await _update((list) {
@@ -562,43 +587,55 @@ class VaultSync {
 
   /* ── replay ── */
 
-  /// Sends the outbox in order. Network errors end the run (rethrown). A refusal for good
-  /// (see [_finalRefusal]) marks the entry failed, kept but never sent again; other
-  /// refusals (server errors) leave it waiting for the next run. Either way the rest goes,
-  /// and the refusal is returned.
+  /// Sends the outbox in phases ([nextToReplay]): folders made, text of existing notes,
+  /// deletes, renames and moves, notes created, folders removed; queue order within a
+  /// phase. Network errors end the run (rethrown). A refusal for good (see [_finalRefusal])
+  /// marks the entry failed, kept but never sent again; other refusals (server errors)
+  /// leave it waiting for the next run. Either way the rest goes, and the refusal is
+  /// returned.
   Future<Object?> _replay() async {
     // The stored outbox is the truth (another engine may have changed it).
     _outbox = [...await store.readOutbox()];
+    // Notes created and deleted offline: never sent.
+    if (_outbox.any((e) => e is CreateEntry && e.deleted)) {
+      await _update((list) => list..removeWhere((e) => e is CreateEntry && e.deleted));
+      final t = tree;
+      if (t != null) _emitTree(t);
+    }
     Object? refused;
     final skip = <String>{};
+    final skipFolders = <String>{};
     while (!_disposed) {
-      final entry = _outbox
-          .where((e) =>
-              !skip.contains(e.noteId) && e.failure == null && (phaseOf(e) == 2 || phaseOf(e) == 5))
-          .firstOrNull;
+      final entry = nextToReplay(
+          [for (final e in _outbox) if (e is! FolderEntry || !skipFolders.contains(_folderKey(e))) e], skip);
       if (entry == null) break;
       try {
-        switch (entry) {
-          case SaveEntry():
-            await _replaySave(entry);
-          case CreateEntry():
-            await _replayCreate(entry);
-          case FolderEntry():
-            break;
-        }
+        final done = switch (entry) {
+          FolderEntry() => _replayFolder(entry),
+          CreateEntry() => _replayCreate(entry).then((_) => true),
+          SaveEntry(deleted: true) => _replayDelete(entry).then((_) => true),
+          SaveEntry(:final body, :final conflict) when body != null && conflict == null =>
+            _replaySave(entry).then((_) => true),
+          SaveEntry() => _replayMove(entry),
+        };
+        if (!await done) skip.add(entry.noteId);
       } catch (e) {
         if (isNetworkError(e) || e is UnauthorizedException) rethrow;
         refused = e;
-        skip.add(entry.noteId);
+        if (entry is FolderEntry) {
+          skipFolders.add(_folderKey(entry));
+        } else {
+          skip.add(entry.noteId);
+        }
         final failure = _finalRefusal(e, entry);
         if (failure != null) {
           await _update((list) {
-            final i = list.indexWhere((x) => x.runtimeType == entry.runtimeType && x.noteId == entry.noteId);
+            final i = _indexOfEntry(list, entry);
             if (i < 0) return null;
             list[i] = switch (list[i]) {
               final SaveEntry s => s.copyWith(failure: failure),
               final CreateEntry c => c.copyWith(failure: failure),
-              final FolderEntry f => f,
+              final FolderEntry f => f.copyWith(failure: failure),
             };
             return list;
           });
@@ -608,8 +645,18 @@ class VaultSync {
     return refused;
   }
 
+  static String _folderKey(FolderEntry f) => '${f.op.name}:${pathKey(f.path)}';
+
+  /// Where [entry]'s record is in [list] now (by note id, or by op and path for a folder).
+  static int _indexOfEntry(List<OutboxEntry> list, OutboxEntry entry) => switch (entry) {
+        FolderEntry() => list.indexWhere((x) => x is FolderEntry && _folderKey(x) == _folderKey(entry)),
+        _ => list.indexWhere((x) => x.runtimeType == entry.runtimeType && x.noteId == entry.noteId),
+      };
+
   /// A refusal that sending again can't change: invalid (400), not allowed (403), too
-  /// large (413), a new note whose vault is gone (404), no free name left (409).
+  /// large (413), a new note whose vault is gone (404), no free name left (409). For a
+  /// folder, 404 and 409 are not failures (the folder is already as wanted, or someone
+  /// filled it): [_replayFolder] takes them as done.
   static SyncFailure? _finalRefusal(Object e, OutboxEntry entry) {
     if (e is! ApiException) return null;
     final permanent = switch (e.status) {
@@ -700,6 +747,207 @@ class VaultSync {
     }
   }
 
+  /// Phase 3: DELETE over the base version. Gone (or already gone) -> done; changed
+  /// elsewhere since -> not deleted: the server's note is kept and the user told.
+  Future<void> _replayDelete(SaveEntry entry) async {
+    final id = entry.noteId;
+    WriteResult r;
+    try {
+      r = await api.deleteNote(vaultId, id, version: entry.baseVersion);
+      _markOnline();
+    } on NotFoundException {
+      _markOnline();
+      r = const Deleted();
+    }
+    await _update((list) {
+      final i = _saveAt(list, id);
+      if (i < 0) return null;
+      list.removeAt(i);
+      return list;
+    });
+    switch (r) {
+      case Deleted():
+        await _gone(id);
+      case Conflict(:final current):
+        await _putInTree(current);
+        _emit(NoteKept(current));
+      case Saved():
+        throw StateError('delete answered Saved');
+    }
+  }
+
+  /// Phase 4: PUT the note's current text with the new path. Returns false when the note
+  /// is to wait for the next run.
+  ///
+  /// - path_taken -> `<name> 2.md`, `<name> 3.md`...
+  /// - version conflict -> a rename made elsewhere wins (our move is dropped); otherwise
+  ///   one retry over the current note; a second conflict rebases the record for the
+  ///   next run.
+  /// - 404 -> the move is dropped.
+  /// A record whose text waits on a conflict (R2) moves the server's note as its conflict
+  /// shows it, and keeps waiting with that note renamed.
+  Future<bool> _replayMove(SaveEntry entry) async {
+    final id = entry.noteId;
+    final requested = entry.path!;
+    final waiting = entry.conflict;
+    // The fallback base path says nothing about where the note was: never "renamed there".
+    final pathKnown = entry.basePath != recoveredPath;
+    var knownPath = waiting?.path ?? entry.basePath;
+    if (waiting != null && pathKnown && waiting.path != entry.basePath) {
+      await _dropMove(id, waiting);
+      return true;
+    }
+    int version;
+    String body;
+    if (waiting != null) {
+      (version, body) = (waiting.version, waiting.body);
+    } else {
+      var held = await store.readNote(id);
+      if (held == null || held.version < entry.baseVersion) held = await _getNote(id);
+      if (held == null) {
+        await _dropMove(id, null);
+        return true;
+      }
+      (version, body) = (entry.baseVersion, held.body);
+    }
+    var retried = false;
+    var n = 1;
+    while (true) {
+      final path = n == 1 ? requested : numberedPath(requested, n);
+      final WriteResult r;
+      try {
+        r = await api.saveNote(vaultId, id, version, body, path: path);
+        _markOnline();
+      } on PathTakenException {
+        if (++n > _maxCreateAttempts) rethrow;
+        continue;
+      } on NotFoundException {
+        await _dropMove(id, null);
+        return true;
+      }
+      switch (r) {
+        case Saved(:final meta):
+          await _ackMove(entry, meta, body, rebaseText: !retried);
+          if (retried && waiting == null) {
+            _emit(NoteChanged(_noteOf(meta, body)));
+          } else if (waiting == null) {
+            _emit(NoteSaved(id, meta, body));
+          }
+          _emit(NoteMoved(id, meta.path, requested));
+          return true;
+        case Conflict(:final current):
+          if (pathKnown && current.path != knownPath) {
+            // Renamed elsewhere since: the newer intent wins, nothing is lost.
+            await _dropMove(id, waiting == null ? null : current);
+            if (waiting == null) {
+              await _putInTree(current);
+              _emit(NoteChanged(current));
+            }
+            return true;
+          }
+          if (!retried) {
+            // Only the text changed elsewhere: no text is at stake in a move.
+            retried = true;
+            (version, body) = (current.version, current.body);
+            knownPath = current.path;
+            n = 1;
+            continue;
+          }
+          await _update((list) {
+            final i = _saveAt(list, id);
+            if (i < 0) return null;
+            final cur = list[i] as SaveEntry;
+            list[i] = cur.conflict != null
+                ? cur.copyWith(conflict: current)
+                // Text typed meanwhile stays on its own base (it conflicts, as it should).
+                : cur.body != null
+                    ? cur
+                    : cur.copyWith(baseVersion: current.version, basePath: current.path);
+            return list;
+          });
+          return false;
+        case Deleted():
+          throw StateError('save answered Deleted');
+      }
+    }
+  }
+
+  Future<Note?> _getNote(String id) async {
+    try {
+      final n = await api.getNote(vaultId, id);
+      _markOnline();
+      return n;
+    } on NotFoundException {
+      return null;
+    }
+  }
+
+  /// The move of [id] won't happen: its path is cleared (the record goes when nothing else
+  /// is left). A waiting conflict takes [server] as the server's note when given.
+  Future<void> _dropMove(String id, Note? server) => _update((list) {
+        final i = _saveAt(list, id);
+        if (i < 0) return null;
+        final cur = list[i] as SaveEntry;
+        final rest = cur.copyWith(clearPath: true, conflict: cur.conflict == null ? null : server);
+        if (_isBare(rest)) {
+          list.removeAt(i);
+        } else {
+          list[i] = rest;
+        }
+        return list;
+      });
+
+  static bool _isBare(SaveEntry s) => s.body == null && s.path == null && !s.deleted && s.conflict == null;
+
+  /// The move went through as [meta] with [body]: the record's path is done, its base is the
+  /// new version (text typed meanwhile too, unless [rebaseText] is false: it was typed over
+  /// an older text than the one just sent). A waiting conflict now shows the moved note.
+  Future<void> _ackMove(SaveEntry entry, NoteMeta meta, String body, {required bool rebaseText}) async {
+    await _update((list) {
+      final i = _saveAt(list, entry.noteId);
+      if (i < 0) return null;
+      final cur = list[i] as SaveEntry;
+      final moved = cur.path == entry.path || cur.path == meta.path;
+      SaveEntry rest;
+      if (cur.conflict != null) {
+        rest = cur.copyWith(clearPath: moved, conflict: _noteOf(meta, body));
+      } else {
+        rest = cur.copyWith(basePath: meta.path, clearPath: moved);
+        if (cur.body == null || rebaseText) rest = rest.copyWith(baseVersion: meta.version);
+      }
+      if (_isBare(rest)) {
+        list.removeAt(i);
+      } else {
+        list[i] = rest;
+      }
+      return list;
+    });
+    await _keepSaved(meta, body);
+  }
+
+  /// Phases 1 and 6: make or remove a folder. Returns false when it is to wait for the
+  /// next run. 404 and 409 are done: the folder is already as wanted, or (rmdir) someone
+  /// filled it, and the next poll shows the folder as the server has it.
+  Future<bool> _replayFolder(FolderEntry entry) async {
+    try {
+      if (entry.op == FolderOp.mkdir) {
+        await api.createFolder(vaultId, entry.path);
+      } else {
+        await api.deleteFolder(vaultId, entry.path);
+      }
+    } on ApiException catch (e) {
+      if (e.status != 404 && e.status != 409) rethrow;
+    }
+    _markOnline();
+    await _update((list) {
+      final i = _indexOfEntry(list, entry);
+      if (i < 0) return null;
+      list.removeAt(i);
+      return list;
+    });
+    return true;
+  }
+
   Future<void> _replayCreate(CreateEntry entry) async {
     Note? made;
     for (var n = 1; made == null; n++) {
@@ -717,17 +965,27 @@ class VaultSync {
       final i = list.indexWhere((e) => e is CreateEntry && e.tempId == entry.tempId);
       if (i < 0) return null;
       final cur = list[i] as CreateEntry;
-      if (cur.body != entry.body) {
-        // Typed while the POST was out: save the rest over the new note next.
-        list[i] = SaveEntry(noteId: created.id, baseVersion: created.version, basePath: created.path, body: cur.body);
-      } else {
+      // Typed, moved or deleted while the POST was out: that follows over the new note.
+      final rest = SaveEntry(
+        noteId: created.id,
+        baseVersion: created.version,
+        basePath: created.path,
+        body: cur.body != entry.body ? cur.body : null,
+        path: cur.path != entry.path && cur.path != created.path ? cur.path : null,
+        deleted: cur.deleted,
+      );
+      if (_isBare(rest)) {
         list.removeAt(i);
+      } else {
+        list[i] = rest;
       }
       return list;
     });
-    if (!isTempId(entry.tempId)) await _forget([entry.tempId]);
+    final recreated = !isTempId(entry.tempId);
+    if (recreated) await _forget([entry.tempId]);
     await _keepCreated(created);
     _emit(NoteRemapped(entry.tempId, created));
+    if (recreated) _emit(NoteRecreated(entry.tempId, created));
   }
 
   /* ── pull ── */
@@ -871,20 +1129,19 @@ class VaultSync {
 
   /// Our own save went through: hold that text and version, and put the meta in the tree
   /// so the next pull doesn't fetch it back.
-  Future<void> _keepSaved(NoteMeta meta, String body) async {
-    final note = Note(
-      id: meta.id,
-      path: meta.path,
-      title: meta.title,
-      tags: meta.tags,
-      version: meta.version,
-      updatedAt: meta.updatedAt,
-      updatedBy: meta.updatedBy,
-      publicToken: meta.publicToken,
-      body: body,
-    );
-    await _putInTree(note);
-  }
+  Future<void> _keepSaved(NoteMeta meta, String body) => _putInTree(_noteOf(meta, body));
+
+  static Note _noteOf(NoteMeta meta, String body) => Note(
+        id: meta.id,
+        path: meta.path,
+        title: meta.title,
+        tags: meta.tags,
+        version: meta.version,
+        updatedAt: meta.updatedAt,
+        updatedBy: meta.updatedBy,
+        publicToken: meta.publicToken,
+        body: body,
+      );
 
   Future<void> _keepCreated(Note note) => _putInTree(note);
 
