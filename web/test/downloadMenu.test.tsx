@@ -27,6 +27,7 @@ const noop = () => {};
 const f = (id: string, name: string, contentType = 'image/png'): FileMeta => ({
   id,
   name,
+  folder: '',
   contentType,
   status: 'ready',
   size: 1,

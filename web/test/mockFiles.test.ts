@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createApi, ForbiddenError } from '../src/api';
+import { createApi, ForbiddenError, PathTakenError } from '../src/api';
 import { uploadFile } from '../src/files/upload';
 import { mockUploadTransport } from '../src/mock/files';
 import { mockFetch } from '../src/mock/server';
@@ -44,5 +44,98 @@ describe('mock attachments', () => {
     await expect(
       api.createFile('shared', { name: 'x.png', size: 1, contentType: 'image/png' }),
     ).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe('mock attachments in folders (M11b)', () => {
+  const file = (name: string, text = 'hi') => new File([text], name, { type: 'text/plain' });
+
+  it('uploads into a folder; names are unique per folder; folder_not_found', async () => {
+    await api.createFolder('empty', { path: 'Trip/Day 1' });
+    const root = await uploadFile(api, 'empty', file('photo.txt'), { transport });
+    const trip = await uploadFile(api, 'empty', file('photo.txt'), {
+      transport,
+      folder: 'trip/Day 1',
+    });
+    expect(root).toMatchObject({ name: 'photo.txt', folder: '' });
+    // The folder is stored the way the vault spells it.
+    expect(trip).toMatchObject({ name: 'photo.txt', folder: 'Trip/Day 1' });
+    const again = await uploadFile(api, 'empty', file('PHOTO.txt'), {
+      transport,
+      folder: 'Trip/Day 1',
+    });
+    expect(again.name).toBe('PHOTO (1).txt');
+    await expect(
+      api.createFile('empty', { name: 'x.txt', size: 1, contentType: 'text/plain', folder: 'No' }),
+    ).rejects.toMatchObject({ status: 404, code: 'folder_not_found' });
+    for (const f of [root, trip, again]) await api.deleteFile('empty', f.id);
+  });
+
+  it('the tree lists ready files and its ETag changes on upload, move and delete', async () => {
+    await api.createFolder('empty', { path: 'Docs' });
+    const t0 = await api.treeIfChanged('empty');
+    if (t0.kind !== 'tree') throw new Error('expected a tree');
+    expect(t0.tree.files).toEqual([]);
+    const a = await uploadFile(api, 'empty', file('a.txt', 'abc'), { transport });
+    const t1 = await api.treeIfChanged('empty', t0.etag);
+    if (t1.kind !== 'tree') throw new Error('expected a change');
+    expect(t1.tree.files).toEqual([
+      { id: a.id, name: 'a.txt', folder: '', size: 3, contentType: 'text/plain' },
+    ]);
+    const moved = await api.moveFile('empty', a.id, 'docs');
+    expect(moved.folder).toBe('Docs');
+    const t2 = await api.treeIfChanged('empty', t1.etag);
+    if (t2.kind !== 'tree') throw new Error('expected a change');
+    expect(t2.tree.files?.[0]?.folder).toBe('Docs');
+    // Pending uploads are not in the tree.
+    const pending = await api.createFile('empty', {
+      name: 'p.bin',
+      size: 1,
+      contentType: 'application/octet-stream',
+    });
+    expect((await api.treeIfChanged('empty', t2.etag)).kind).toBe('notModified');
+
+    // A folder holding a file can't be deleted.
+    await expect(api.deleteFolder('empty', 'Docs')).rejects.toMatchObject({
+      status: 409,
+      code: 'folder_not_empty',
+    });
+    await api.deleteFile('empty', a.id);
+    await api.deleteFile('empty', pending.file.id);
+    const t3 = await api.treeIfChanged('empty', t2.etag);
+    if (t3.kind !== 'tree') throw new Error('expected a change');
+    expect(t3.tree.files).toEqual([]);
+    await api.deleteFolder('empty', 'Docs');
+  });
+
+  it('move: path_taken in the target folder, folder_not_found, editor only', async () => {
+    await api.createFolder('empty', { path: 'Box' });
+    const a = await uploadFile(api, 'empty', file('same.txt'), { transport });
+    const b = await uploadFile(api, 'empty', file('same.txt'), { transport, folder: 'Box' });
+    await expect(api.moveFile('empty', a.id, 'Box')).rejects.toBeInstanceOf(PathTakenError);
+    await expect(api.moveFile('empty', a.id, 'Missing')).rejects.toMatchObject({
+      status: 404,
+      code: 'folder_not_found',
+    });
+    await api.deleteFile('empty', a.id);
+    expect((await api.moveFile('empty', b.id, '')).folder).toBe('');
+    await api.deleteFile('empty', b.id);
+  });
+
+  it('a viewer cannot move a file', async () => {
+    await expect(api.moveFile('shared', 'nope', '')).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it('restore keeps the folder, or goes to the root when the folder is gone', async () => {
+    await api.createFolder('empty', { path: 'Gone' });
+    await api.createFolder('empty', { path: 'Kept' });
+    const a = await uploadFile(api, 'empty', file('r.txt'), { transport, folder: 'Kept' });
+    const b = await uploadFile(api, 'empty', file('s.txt'), { transport, folder: 'Gone' });
+    await api.deleteFile('empty', a.id);
+    await api.deleteFile('empty', b.id);
+    await api.deleteFolder('empty', 'Gone');
+    expect((await api.restoreTrashedFile('empty', a.id)).folder).toBe('Kept');
+    expect((await api.restoreTrashedFile('empty', b.id)).folder).toBe('');
+    for (const f of [a, b]) await api.deleteFile('empty', f.id);
   });
 });

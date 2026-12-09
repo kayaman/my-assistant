@@ -7,8 +7,11 @@ import {
   type FileMeta,
   MAX_FILE_BYTES,
   MAX_IMPORT_BYTES,
+  normalizePath,
+  resolveEmbed,
   type Role,
   type TrashedFile,
+  type TreeFile,
 } from '@notes/core';
 import type { UploadTransport } from '../files/upload';
 
@@ -39,6 +42,79 @@ const trashOf = (vaultId: string) => {
 };
 const TRASH_DAYS_MS = 30 * 86_400_000;
 
+/** M11b: the vault's folders as the mock server holds them (case-insensitive lookup). */
+export type FolderLookup = (path: string) => string | undefined;
+
+const folderOf = (m: FileMeta) => m.folder ?? '';
+/** The per-folder name lock, like the server's (lowercased folder/name). */
+const lockKey = (folder: string, name: string) =>
+  (folder ? `${folder}/${name}` : name).toLowerCase();
+const taken = (vaultId: string, folder: string, name: string, except?: string) =>
+  [...filesOf(vaultId).values()].some(
+    (f) => f.meta.id !== except && lockKey(folderOf(f.meta), f.meta.name) === lockKey(folder, name),
+  );
+
+/**
+ * The folder a request names, spelled as the vault has it; '' for the root, undefined when
+ * it doesn't exist (or isn't a valid path).
+ */
+function resolveFolder(raw: unknown, folders: FolderLookup): string | undefined {
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw !== 'string') return undefined;
+  if (raw.trim().replace(/^\/+|\/+$/g, '') === '') return '';
+  let p: string;
+  try {
+    p = normalizePath(raw);
+  } catch {
+    return undefined;
+  }
+  return folders(p);
+}
+
+/** A ready file from the mock's seed. */
+export function seedFile(
+  vaultId: string,
+  folder: string,
+  name: string,
+  contentType: string,
+  bytes: Uint8Array<ArrayBuffer>,
+): void {
+  const meta: FileMeta = {
+    id: `f${(++counter).toString(36)}seed`,
+    name,
+    folder,
+    size: bytes.byteLength,
+    contentType,
+    status: 'ready',
+    createdAt: new Date().toISOString(),
+    createdBy: 'u-dev',
+  };
+  filesOf(vaultId).set(meta.id, { meta, blob: new Blob([bytes], { type: contentType }) });
+}
+
+/** M11b: the vault's ready files as the tree lists them. */
+export function treeFiles(vaultId: string): TreeFile[] {
+  return [...filesOf(vaultId).values()]
+    .filter((f) => f.meta.status === 'ready')
+    .map(({ meta: m }) => ({
+      id: m.id,
+      name: m.name,
+      folder: folderOf(m),
+      size: m.size,
+      contentType: m.contentType,
+    }))
+    .sort((a, b) => lockKey(a.folder, a.name).localeCompare(lockKey(b.folder, b.name)));
+}
+
+/** M11b: whether any file (pending ones too) lives in `folder` or below it. */
+export function hasFilesIn(vaultId: string, folder: string): boolean {
+  const k = folder.toLowerCase();
+  return [...filesOf(vaultId).values()].some((f) => {
+    const g = folderOf(f.meta).toLowerCase();
+    return g === k || g.startsWith(`${k}/`);
+  });
+}
+
 /** 'pic.png', 1 -> 'pic (restored).png'; 2 -> 'pic (restored) 2.png' (api.ts M9). */
 export function restoredName(name: string, n: number): string {
   if (n === 0) return name;
@@ -56,16 +132,16 @@ export const fileTrash = {
       deletedBy: t.deletedBy,
       expiresAt: t.expiresAt,
     })),
-  restore(vaultId: string, id: string): FileMeta | undefined {
+  /** Back into its folder, or the root when that folder is gone (M11b). */
+  restore(vaultId: string, id: string, folders: FolderLookup): FileMeta | undefined {
     const t = trashOf(vaultId).get(id);
     if (!t) return undefined;
     const files = filesOf(vaultId);
-    const taken = (name: string) =>
-      [...files.values()].some((f) => f.meta.name.toLowerCase() === name.toLowerCase());
+    const folder = folderOf(t.meta) ? (folders(folderOf(t.meta)) ?? '') : '';
     let n = 0;
-    while (taken(restoredName(t.meta.name, n))) n++;
+    while (taken(vaultId, folder, restoredName(t.meta.name, n))) n++;
     trashOf(vaultId).delete(id);
-    const meta = { ...t.meta, name: restoredName(t.meta.name, n) };
+    const meta = { ...t.meta, folder, name: restoredName(t.meta.name, n) };
     files.set(id, { meta, blob: t.blob, blobUrl: t.blobUrl });
     return meta;
   },
@@ -79,11 +155,19 @@ export const fileTrash = {
   },
 };
 
-/** A ready attachment by name (case-insensitive), for the mock's public file route. */
-export function mockFileUrlByName(vaultId: string, name: string): string | undefined {
-  const f = [...filesOf(vaultId).values()].find(
-    (x) => x.meta.name.toLowerCase() === name.toLowerCase(),
+/** The ready attachment `![[name]]` in a note of `noteFolder` points at, for the public route. */
+export function mockFileUrlByName(
+  vaultId: string,
+  name: string,
+  noteFolder = '',
+): string | undefined {
+  const ready = [...filesOf(vaultId).values()].filter((x) => x.meta.status === 'ready');
+  const hit = resolveEmbed(
+    name,
+    noteFolder,
+    ready.map((x) => x.meta),
   );
+  const f = ready.find((x) => x.meta.id === hit?.id);
   if (!f?.blob || f.meta.status !== 'ready') return undefined;
   const type = ACTIVE.has(f.meta.contentType) ? 'application/octet-stream' : f.meta.contentType;
   f.blobUrl ??= URL.createObjectURL(new Blob([f.blob], { type }));
@@ -115,6 +199,7 @@ export async function handleFiles(
   method: string,
   body: Record<string, unknown>,
   url: URL,
+  folders: FolderLookup,
 ): Promise<Response> {
   const files = filesOf(vaultId);
   const [id, sub] = seg;
@@ -138,13 +223,13 @@ export async function handleFiles(
       return err(400, 'invalid_body');
     }
     if (size > MAX_FILE_BYTES) return err(413, 'too_large');
-    const lower = name.toLowerCase();
-    if ([...files.values()].some((f) => f.meta.name.toLowerCase() === lower)) {
-      return err(409, 'path_taken');
-    }
+    const folder = resolveFolder(body.folder, folders);
+    if (folder === undefined) return err(404, 'folder_not_found');
+    if (taken(vaultId, folder, name)) return err(409, 'path_taken');
     const meta: FileMeta = {
       id: `f${(++counter).toString(36)}${Date.now().toString(36).slice(-3)}`,
       name,
+      folder,
       size,
       contentType: String(body.contentType ?? 'application/octet-stream'),
       status: 'pending',
@@ -167,8 +252,17 @@ export async function handleFiles(
     });
   }
 
+  if (!sub && method === 'PATCH' && !need('editor')) return err(403, 'forbidden');
   const f = files.get(id);
   if (!f) return err(404, 'not_found');
+  if (!sub && method === 'PATCH') {
+    // M11b: move to another folder.
+    const folder = resolveFolder(body.folder ?? '', folders);
+    if (folder === undefined) return err(404, 'folder_not_found');
+    if (taken(vaultId, folder, f.meta.name, id)) return err(409, 'path_taken');
+    f.meta = { ...f.meta, folder };
+    return json(200, f.meta);
+  }
   const key = `vaults/${vaultId}/files/${id}`;
 
   if (!sub && method === 'DELETE') {

@@ -39,6 +39,7 @@ export function publicFileContext(
     // The name is the id: url() receives it back.
     id: name,
     name,
+    folder: '',
     size: 0,
     contentType: contentTypeFor(name),
     status: 'ready',
