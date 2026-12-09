@@ -64,6 +64,19 @@ describe('POST files with a folder', () => {
   });
 });
 
+describe('200 MiB uploads', () => {
+  it('accepts exactly 200 MiB, the presigned POST allows up to it; one byte more is 413', async () => {
+    const max = 200 * 1024 * 1024;
+    const res = await create({ name: 'big.mp4', size: max, contentType: 'video/mp4' });
+    expect(res.status).toBe(201);
+    const policy = JSON.parse(
+      Buffer.from(res.json.upload.fields.Policy, 'base64').toString('utf8'),
+    );
+    expect(policy.conditions).toContainEqual(['content-length-range', 1, max]);
+    expect((await create({ name: 'bigger.mp4', size: max + 1 })).status).toBe(413);
+  });
+});
+
 describe('pre-M11b file items (no folder attribute)', () => {
   it('are found, listed at the root and still block a duplicate root name', async () => {
     mkFile(w, 'old', 'Legacy.png');

@@ -33,4 +33,18 @@ describe('M11b: attachments in folders', () => {
     expect(move?.Properties.AuthorizerId).toEqual(del?.Properties.AuthorizerId);
     expect(JSON.stringify(move?.Properties.Target)).toBe(JSON.stringify(del?.Properties.Target));
   });
+
+  // 200 MiB attachments (MAX_FILE_BYTES): uploads go straight to S3 (presigned POST, 5 GB
+  // limit), export and import stream every file through lib-storage multipart uploads
+  // (5 MiB parts, 2 in flight), so no worker ever holds a whole file in memory or on disk.
+  // Only the import zip (MAX_IMPORT_BYTES, 500 MiB) is copied to /tmp.
+  it('job workers keep room for 200 MiB files: 1 GB memory, ImportFn /tmp above 500 MiB', () => {
+    const fns = Object.entries(t.findResources('AWS::Lambda::Function')) as [string, Res][];
+    const fn = (prefix: string) => fns.find(([id]) => id.startsWith(prefix))?.[1];
+    for (const id of ['ExportFn', 'ImportFn']) {
+      expect(fn(id)?.Properties.MemorySize, id).toBeGreaterThanOrEqual(1024);
+      expect(fn(id)?.Properties.Timeout, id).toBe(900);
+    }
+    expect(fn('ImportFn')?.Properties.EphemeralStorage.Size).toBeGreaterThan(500);
+  });
 });
