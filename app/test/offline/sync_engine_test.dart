@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:mocktail/mocktail.dart';
 import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
+import 'package:notes_app/core/paths.dart';
 import 'package:notes_app/offline/offline_store.dart';
 import 'package:notes_app/offline/outbox.dart';
 import 'package:notes_app/offline/outbox_rules.dart';
@@ -1665,6 +1666,379 @@ void main() {
         verify(() => api.deleteNote('v1', 'r1', version: 1)).called(1);
         expect(events.whereType<NoteGone>().single.noteId, 'r1');
         expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+  });
+
+  group('structure while offline', () {
+    setUp(() {
+      setServer([note('a', body: 'a-body', path: 'A.md'), note('b', body: 'b-body', path: 'B.md')]);
+    });
+
+    /// An engine holding the server's notes, then offline (the next poll found no network).
+    VaultSync offlineEngine(FakeAsync async, [List<Tree>? trees]) {
+      final e = engine();
+      if (trees != null) e.trees.listen(trees.add);
+      open(async, e);
+      unawaited(e.syncNow());
+      async.flushMicrotasks();
+      when(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).thenThrow(offline);
+      unawaited(e.syncNow());
+      async.flushMicrotasks();
+      expect(e.status.online, isFalse);
+      clearInteractions(api);
+      return e;
+    }
+
+    T run<T>(FakeAsync async, Future<T> f) {
+      T? v;
+      Object? err;
+      f.then<void>((x) {
+        v = x;
+      }, onError: (Object x) {
+        err = x;
+      });
+      async.flushMicrotasks();
+      if (err != null) throw err!;
+      return v as T;
+    }
+
+    Object? failure(FakeAsync async, Future<Object?> f) {
+      Object? err;
+      f.then<void>((_) {}, onError: (Object x) => err = x);
+      async.flushMicrotasks();
+      return err;
+    }
+
+    List<String> paths(VaultSync e) => [for (final n in e.tree!.notes) n.path]..sort();
+
+    void verifyNoWrites() {
+      verifyNever(() => api.saveNote(any(), any(), any(), any(), path: any(named: 'path')));
+      verifyNever(() => api.deleteNote(any(), any(), version: any(named: 'version')));
+      verifyNever(() => api.createFolder(any(), any()));
+      verifyNever(() => api.deleteFolder(any(), any()));
+      verifyNever(() => api.createNote(any(), any(), body: any(named: 'body')));
+    }
+
+    test('move offline moves the note in the tree at once', () {
+      fakeAsync((async) {
+        final trees = <Tree>[];
+        final e = offlineEngine(async, trees);
+        trees.clear();
+        final r = run(async, e.move('a', 1, ' Proj//A2.md '));
+        expect(r, isA<Saved>());
+        final m = (r as Saved).meta;
+        expect((m.id, m.path, m.title, m.version), ('a', 'Proj/A2.md', 'A2', 1));
+        verifyNoWrites();
+        expect(paths(e), ['B.md', 'Proj/A2.md']);
+        expect(e.tree!.folders, contains('Proj'));
+        expect(trees, isNotEmpty);
+        final n = run(async, e.readNote('a'));
+        expect((n.path, n.title, n.body), ('Proj/A2.md', 'A2', 'a-body'));
+        // The local copy keeps the server's path: the overlay lives in the reads.
+        expect(run(async, store.readNote('a'))!.path, 'A.md');
+        expect(run(async, store.readTree())!.tree.notes.firstWhere((x) => x.id == 'a').path, 'A.md');
+        final s = stored(async).single as SaveEntry;
+        expect((s.noteId, s.baseVersion, s.basePath, s.path, s.body), ('a', 1, 'A.md', 'Proj/A2.md', null));
+        expect(e.status.pending, 1);
+        e.dispose();
+      });
+    });
+
+    test('move of an open note with queued text keeps one record (Review Focus 1)', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        run(async, e.save('a', 1, 'mine'));
+        run(async, e.move('a', 1, 'A2.md'));
+        run(async, e.save('a', 1, 'mine, more'));
+        final s = stored(async).single as SaveEntry;
+        expect((s.noteId, s.baseVersion, s.basePath, s.body, s.path), ('a', 1, 'A.md', 'mine, more', 'A2.md'));
+        final n = run(async, e.readNote('a'));
+        expect((n.path, n.body), ('A2.md', 'mine, more'));
+        e.dispose();
+      });
+    });
+
+    test('case-only rename is allowed (Review Focus 4)', () {
+      fakeAsync((async) {
+        setServer([note('a', body: 'a-body', path: 'notes.md')]);
+        final e = offlineEngine(async);
+        expect(run(async, e.move('a', 1, 'Notes.md')), isA<Saved>());
+        expect(paths(e), ['Notes.md']);
+        expect((stored(async).single as SaveEntry).path, 'Notes.md');
+        // Back online: it is sent as a real rename.
+        stubServer();
+        when(() => api.saveNote('v1', 'a', 1, 'a-body', path: 'Notes.md'))
+            .thenAnswer((_) async => Saved(meta('a', version: 2, path: 'Notes.md')));
+        run(async, e.syncNow());
+        verify(() => api.saveNote('v1', 'a', 1, 'a-body', path: 'Notes.md')).called(1);
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test("move onto another note's path is refused locally", () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        expect(failure(async, e.move('a', 1, 'b.md')), isA<PathTakenException>());
+        // Also onto a note created offline, or moved there offline.
+        run(async, e.create('C.md', body: 'x'));
+        expect(failure(async, e.move('a', 1, 'c.md')), isA<PathTakenException>());
+        run(async, e.move('b', 1, 'D.md'));
+        expect(failure(async, e.move('a', 1, 'D.md')), isA<PathTakenException>());
+        // B.md is free once b moved away.
+        expect(run(async, e.move('a', 1, 'B.md')), isA<Saved>());
+        expect(failure(async, e.move('a', 1, 'Bad?.md')), isA<InvalidPathException>());
+        expect(failure(async, e.move('a', 1, 'folder')), isA<InvalidPathException>());
+        expect(stored(async), hasLength(3));
+        e.dispose();
+      });
+    });
+
+    test('trash offline hides the note; undoTrash brings it back with its text', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        run(async, e.save('a', 1, 'mine'));
+        expect(e.hasUnsentText('a'), isTrue);
+        expect(run(async, e.trash('a', 1)), isA<Deleted>());
+        expect(paths(e), ['B.md']);
+        expect((stored(async).single as SaveEntry).deleted, isTrue);
+        expect(run(async, e.undoTrash('a')), isTrue);
+        expect(paths(e), ['A.md', 'B.md']);
+        expect(run(async, e.readNote('a')).body, 'mine');
+        expect(run(async, e.undoTrash('a')), isFalse);
+        verifyNoWrites();
+        e.dispose();
+      });
+    });
+
+    test('undo of a queued delete restores text and sends nothing (Review Focus 5)', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        expect(e.hasUnsentText('a'), isFalse);
+        run(async, e.trash('a', 1));
+        expect(run(async, e.undoTrash('a')), isTrue);
+        expect(run(async, e.readNote('a')).body, 'a-body');
+        expect(stored(async), isEmpty);
+        stubServer();
+        run(async, e.syncNow());
+        verifyNoWrites();
+        expect(paths(e), ['A.md', 'B.md']);
+        e.dispose();
+      });
+    });
+
+    test('trash of a note made offline drops it; undo brings it back', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        final c = run(async, e.create('C.md', body: 'c'));
+        expect(e.hasUnsentText(c.id), isTrue);
+        run(async, e.trash(c.id, 0));
+        expect(paths(e), ['A.md', 'B.md']);
+        expect(run(async, e.undoTrash(c.id)), isTrue);
+        expect(paths(e), ['A.md', 'B.md', 'C.md']);
+        e.dispose();
+      });
+    });
+
+    test('deleteFolder offline refuses a folder with a note in the overlay', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        run(async, e.move('a', 1, 'Proj/A.md'));
+        final err = failure(async, e.deleteFolder('proj'));
+        expect(err, isA<ApiException>());
+        expect(((err as ApiException).status, err.code), (409, 'folder_not_empty'));
+        expect(run(async, e.createFolder('Empty/Inner')), isTrue);
+        expect((failure(async, e.deleteFolder('Empty')) as ApiException).code, 'folder_not_empty');
+        expect(run(async, e.deleteFolder(' Empty//Inner ')), isTrue);
+        // The pending mkdir and the rmdir cancel out.
+        expect(stored(async).map((x) => x.runtimeType), [SaveEntry]);
+        expect(e.tree!.folders, isNot(contains('Empty/Inner')));
+        e.dispose();
+      });
+    });
+
+    test('createFolder offline shows the folder and its ancestors', () {
+      fakeAsync((async) {
+        final trees = <Tree>[];
+        final e = offlineEngine(async, trees);
+        trees.clear();
+        expect(run(async, e.createFolder(' a/b//c ')), isTrue);
+        expect(e.tree!.folders, ['a', 'a/b', 'a/b/c']);
+        expect(trees, isNotEmpty);
+        final f = stored(async).single as FolderEntry;
+        expect((f.op, f.path), (FolderOp.mkdir, 'a/b/c'));
+        expect(failure(async, e.createFolder('x.md')), isA<InvalidPathException>());
+        expect(failure(async, e.createFolder('..')), isA<InvalidPathException>());
+        verifyNoWrites();
+        e.dispose();
+      });
+    });
+
+    test('deleteFolder offline hides a folder the server has', () {
+      fakeAsync((async) {
+        serverTree = tree(serverTree.notes, folders: ['Old']);
+        final e = offlineEngine(async);
+        expect(e.tree!.folders, ['Old']);
+        expect(run(async, e.deleteFolder('Old')), isTrue);
+        expect(e.tree!.folders, isEmpty);
+        stubServer();
+        when(() => api.deleteFolder('v1', 'Old')).thenAnswer((_) async {});
+        run(async, e.syncNow());
+        verify(() => api.deleteFolder('v1', 'Old')).called(1);
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('pending count counts folder entries', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        run(async, e.createFolder('P'));
+        run(async, e.move('a', 1, 'P/A.md'));
+        expect(e.status.pending, 2);
+        e.dispose();
+      });
+    });
+
+    test('a poll does not undo a pending move', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        run(async, e.move('a', 1, 'A2.md'));
+        run(async, e.createFolder('P'));
+        // Back online, the replay waits (a server error) and the poll brings a newer copy.
+        stubServer();
+        setServer([note('a', version: 2, body: 'theirs', path: 'A.md'), note('b', body: 'b-body', path: 'B.md')],
+            etag: '"e2"');
+        when(() => api.createFolder('v1', 'P')).thenThrow(ApiException(503, 'unavailable'));
+        when(() => api.saveNote('v1', 'a', 1, any(), path: 'A2.md')).thenThrow(ApiException(503, 'unavailable'));
+        run(async, e.syncNow());
+        verify(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).called(1);
+        expect(paths(e), ['A2.md', 'B.md']);
+        expect(e.tree!.folders, ['P']);
+        expect(run(async, e.readNote('a')).path, 'A2.md');
+        e.dispose();
+      });
+    });
+
+    test('online with nothing queued, moves, trashes and folders go straight to the server', () {
+      fakeAsync((async) {
+        final e = engine();
+        open(async, e);
+        run(async, e.syncNow());
+        when(() => api.saveNote('v1', 'a', 1, 'a-body', path: 'Proj/A.md'))
+            .thenAnswer((_) async => Saved(meta('a', version: 2, path: 'Proj/A.md')));
+        final r = run(async, e.move('a', 1, 'Proj/A.md'));
+        expect(((r as Saved).meta.path, r.meta.version), ('Proj/A.md', 2));
+        expect(paths(e), ['B.md', 'Proj/A.md']);
+        expect(run(async, store.readNote('a'))!.path, 'Proj/A.md');
+        final current = note('a', version: 3, body: 'theirs', path: 'Proj/A.md');
+        when(() => api.saveNote('v1', 'a', 2, 'a-body', path: 'X.md')).thenAnswer((_) async => Conflict(current));
+        final c = run(async, e.move('a', 2, 'X.md'));
+        expect((c as Conflict).current.version, 3);
+        when(() => api.deleteNote('v1', 'b', version: 1)).thenAnswer((_) async => const Deleted());
+        expect(run(async, e.trash('b', 1)), isA<Deleted>());
+        verify(() => api.deleteNote('v1', 'b', version: 1)).called(1);
+        expect(paths(e), ['Proj/A.md']);
+        when(() => api.createFolder('v1', 'F')).thenAnswer((_) async => 'F');
+        expect(run(async, e.createFolder('F')), isFalse);
+        expect(e.tree!.folders, contains('F'));
+        when(() => api.deleteFolder('v1', 'F')).thenAnswer((_) async {});
+        expect(run(async, e.deleteFolder('F')), isFalse);
+        expect(e.tree!.folders, isNot(contains('F')));
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('online trash conflict keeps the note and returns the server copy', () {
+      fakeAsync((async) {
+        final e = engine();
+        open(async, e);
+        run(async, e.syncNow());
+        final current = note('b', version: 2, body: 'theirs', path: 'B.md');
+        when(() => api.deleteNote('v1', 'b', version: 1)).thenAnswer((_) async => Conflict(current));
+        final r = run(async, e.trash('b', 1));
+        expect((r as Conflict).current.body, 'theirs');
+        expect(paths(e), ['A.md', 'B.md']);
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('online, a note with queued text queues its move behind it', () {
+      fakeAsync((async) {
+        final e = engine();
+        open(async, e);
+        run(async, e.syncNow());
+        // Text waiting: it went out while the network dropped, then the server was busy.
+        when(() => api.saveNote('v1', 'a', 1, 'mine')).thenThrow(offline);
+        run(async, e.save('a', 1, 'mine'));
+        when(() => api.saveNote('v1', 'a', 1, 'mine')).thenThrow(ApiException(503, 'unavailable'));
+        run(async, e.syncNow());
+        expect(e.status.online, isTrue);
+        expect(stored(async), hasLength(1));
+        final order = <String>[];
+        when(() => api.saveNote('v1', 'a', 1, 'mine')).thenAnswer((_) async {
+          order.add('text');
+          return Saved(meta('a', version: 2, path: 'A.md'));
+        });
+        when(() => api.saveNote('v1', 'a', 2, 'mine', path: 'A2.md')).thenAnswer((_) async {
+          order.add('move');
+          return Saved(meta('a', version: 3, path: 'A2.md'));
+        });
+        // The move joins the waiting record (one record per note) and is sent after it.
+        final r = run(async, e.move('a', 1, 'A2.md'));
+        expect((r as Saved).meta.path, 'A2.md');
+        run(async, e.syncNow());
+        expect(order, ['text', 'move']);
+        expect(stored(async), isEmpty);
+        expect(paths(e), ['A2.md', 'B.md']);
+        e.dispose();
+      });
+    });
+
+    test('a failed or conflicted note is blocked: no move or trash folds into it (R8)', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        expect(e.isBlocked('a'), isFalse);
+        seed(async, [
+          const SaveEntry(
+              noteId: 'a', baseVersion: 1, basePath: 'A.md', body: 'mine', failure: SyncFailure(403, 'forbidden')),
+          SaveEntry(noteId: 'b', baseVersion: 1, basePath: 'B.md', body: 'mine', conflict: note('b', version: 2)),
+        ]);
+        run(async, e.syncNow()); // re-reads the stored outbox (still offline)
+        expect(e.isBlocked('a'), isTrue);
+        expect(e.isBlocked('b'), isTrue);
+        expect(e.isBlocked('other'), isFalse);
+        final before = stored(async);
+        for (final id in ['a', 'b']) {
+          final m = failure(async, e.move(id, 1, '$id-2.md'));
+          expect(m, isA<StateError>());
+          expect((m as StateError).message, "Resolve this note's unsent change first");
+          expect(failure(async, e.trash(id, 1)), isA<StateError>());
+        }
+        expect(stored(async).map((x) => x.toJson()), before.map((x) => x.toJson()));
+        e.dispose();
+      });
+    });
+
+    test('a failed folder entry is listed and can be discarded', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        seed(async, [
+          const FolderEntry(op: FolderOp.mkdir, path: 'F', failure: SyncFailure(403, 'forbidden')),
+          const FolderEntry(op: FolderOp.mkdir, path: 'G'),
+        ]);
+        when(() => api.createFolder('v1', 'G')).thenThrow(offline);
+        run(async, e.syncNow()); // re-reads the stored outbox (still offline)
+        expect(e.failedFolders().map((f) => (f.op, f.path)), [(FolderOp.mkdir, 'F')]);
+        // A refused folder is not shown.
+        expect(e.tree!.folders, ['G']);
+        run(async, e.discardFailedFolder('f'));
+        expect(e.failedFolders(), isEmpty);
+        expect(stored(async).map((x) => (x as FolderEntry).path), ['G']);
         e.dispose();
       });
     });
