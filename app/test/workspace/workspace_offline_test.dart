@@ -310,7 +310,8 @@ void main() {
     // Offline, the tooltips add a hint.
     IconButton button(String label) => tester.widget<IconButton>(
         find.byWidgetPredicate((w) => w is IconButton && (w.tooltip ?? '').startsWith(label)).first);
-    expect(button('Files').onPressed, isNull);
+    // M11b: Files opens offline (the attachments kept on this device).
+    expect(button('Files').onPressed, isNotNull);
     expect(button('Members').onPressed, isNull);
     expect(button('History').onPressed, isNull);
     expect(button('Search').onPressed, isNotNull);

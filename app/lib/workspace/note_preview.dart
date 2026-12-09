@@ -2,6 +2,8 @@
 // `[[target#heading|alias]]` becomes a tappable link and `![[name.ext]]` embeds an attachment.
 // Markdown images (`![alt](url)`) never load on their own: https ones wait for a tap, any
 // other scheme is not loaded at all (no read receipts, no requests to LAN addresses).
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 // markdown is markdown_widget's parser; it is not re-exported, and pubspec is not ours.
@@ -13,6 +15,7 @@ import '../api/models.dart';
 import '../core/links.dart';
 import '../core/notetext.dart';
 import '../core/safe_href.dart';
+import '../features/files/attachment_open.dart';
 import '../providers.dart';
 import '../theme/app_theme.dart';
 
@@ -61,6 +64,7 @@ class NotePreview extends StatelessWidget {
   const NotePreview({
     super.key,
     required this.vault,
+    this.noteFolder = '',
     required this.body,
     required this.isResolved,
     required this.onWikilink,
@@ -68,6 +72,9 @@ class NotePreview extends StatelessWidget {
   });
 
   final VaultSummary vault;
+
+  /// The folder of the note shown ('' = root): `![[name]]` resolves from there (M11b).
+  final String noteFolder;
   final String body;
 
   /// Whether a raw wikilink (inside the brackets) points at an existing note.
@@ -147,7 +154,11 @@ class NotePreview extends StatelessWidget {
         ),
         SpanNodeGeneratorWithTag(
           tag: _embedTag,
-          generator: (e, _, _) => _WidgetNode(AttachmentEmbed(vault: vault, name: embedTarget(e.attributes['raw'] ?? ''))),
+          generator: (e, _, _) => _WidgetNode(AttachmentEmbed(
+            vault: vault,
+            name: embedTarget(e.attributes['raw'] ?? ''),
+            noteFolder: noteFolder,
+          )),
         ),
       ],
     );
@@ -240,31 +251,27 @@ class WikilinkChip extends StatelessWidget {
   }
 }
 
-FileMeta? _findFile(List<FileMeta> files, String name) {
-  final key = name.toLowerCase();
-  for (final f in files) {
-    if (f.name.toLowerCase() == key) return f;
-  }
-  return null;
-}
-
 bool _isImage(FileMeta f) {
   final t = f.contentType.toLowerCase();
   // SVG is served as an attachment (it can carry script), so it is never shown inline.
   return t.startsWith('image/') && t != 'image/svg+xml';
 }
 
-/// `![[name]]`: an inline image, or a chip that downloads the file.
+/// `![[name]]`: an inline image, or a chip that opens the file. Resolved from the note's
+/// folder (M11b [resolveEmbed]); the copy kept on the device is used first, online or not.
 class AttachmentEmbed extends ConsumerWidget {
-  const AttachmentEmbed({super.key, required this.vault, required this.name});
+  const AttachmentEmbed({super.key, required this.vault, required this.name, this.noteFolder = ''});
   final VaultSummary vault;
   final String name;
+  final String noteFolder;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final files = ref.watch(filesProvider(vault.id));
+    final files = ref.watch(embedFilesProvider(vault.id));
+    final local = ref.watch(attachmentStateProvider(vault.id)).value?.held ?? const {};
+    final online = ref.isOnline(vault.id);
     final file = switch (files) {
-      AsyncData(:final value) => _findFile(value, name),
+      AsyncData(:final value) => resolveEmbed(name, noteFolder, value),
       _ => null,
     };
     if (files is AsyncLoading) {
@@ -279,15 +286,41 @@ class AttachmentEmbed extends ConsumerWidget {
         ),
       );
     }
-    final api = ref.read(apiProvider);
-    if (_isImage(file)) return _EmbeddedImage(key: ValueKey(file.id), vaultId: vault.id, file: file);
+    final path = local[file.id];
+    if (path == null && !online) {
+      return Tooltip(
+        message: '“${file.name}” is $onlineOnlyHint',
+        child: Chip(
+          avatar: const Icon(Icons.cloud_off, size: 16),
+          label: Text(file.name, style: TextStyle(color: Theme.of(context).disabledColor)),
+        ),
+      );
+    }
+    if (_isImage(file)) {
+      if (path != null) {
+        return ConstrainedBox(
+          key: ValueKey('local:${file.id}'),
+          constraints: const BoxConstraints(maxHeight: 480),
+          child: Image.file(
+            File(path),
+            semanticLabel: file.name,
+            errorBuilder: (_, _, _) => const Icon(Icons.broken_image),
+          ),
+        );
+      }
+      return _EmbeddedImage(key: ValueKey(file.id), vaultId: vault.id, file: file);
+    }
     return ActionChip(
-      avatar: const Icon(Icons.download, size: 16),
+      avatar: Icon(path != null ? Icons.offline_pin_outlined : Icons.download, size: 16),
       label: Text(file.name),
-      tooltip: 'Download ${file.name}',
+      tooltip: path != null ? 'Open ${file.name}' : 'Download ${file.name}',
       onPressed: () async {
-        final url = await api.fileUrl(vault.id, file.id, download: true);
-        await launchUrl(url, mode: LaunchMode.externalApplication);
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        try {
+          await openAttachment(ref, vault.id, file, download: true);
+        } catch (e) {
+          messenger?.showSnackBar(SnackBar(content: Text('Couldn’t open “${file.name}”: $e')));
+        }
       },
     );
   }

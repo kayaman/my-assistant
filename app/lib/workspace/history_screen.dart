@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/models.dart';
+import '../core/paths.dart' show parentFolder;
 import '../providers.dart';
 import 'note_preview.dart';
 
@@ -106,6 +107,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                     if (note == null) return const Center(child: CircularProgressIndicator());
                     return NotePreview(
                       vault: widget.vault,
+                      noteFolder: parentFolder(note.path),
                       body: note.body.isEmpty ? '_(empty)_' : note.body,
                       isResolved: (_) => true,
                       onWikilink: (_) {},

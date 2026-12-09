@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -492,7 +491,7 @@ void main() {
         request: const Duration(milliseconds: 100),
         upload: const Duration(seconds: 5),
       );
-      expect((await a.uploadFile('v1', 'a', 'x/y', [1])).ready, isTrue);
+      expect((await a.uploadFile('v1', 'a', 'x/y', 1, () => Stream.value([1]))).ready, isTrue);
     });
 
     test('an S3 upload that never answers times out', () async {
@@ -503,7 +502,7 @@ void main() {
           'upload': {'url': 'https://s3.test/b', 'fields': <String, String>{}},
         }, 201));
       }), request: const Duration(seconds: 5));
-      await expectLater(a.uploadFile('v1', 'a', 'x/y', [1]), throwsA(isA<TimeoutException>()));
+      await expectLater(a.uploadFile('v1', 'a', 'x/y', 1, () => Stream.value([1])), throwsA(isA<TimeoutException>()));
     });
 
     test('defaults: 30 s for API calls, 10 min for uploads', () {
@@ -536,7 +535,7 @@ void main() {
           },
         }, 201);
       });
-      final f = await a.uploadFile('v1', 'a.png', 'image/png', [1, 2, 3]);
+      final f = await a.uploadFile('v1', 'a.png', 'image/png', 3, () => Stream.value([1, 2, 3]));
       expect(f.ready, isTrue);
       expect(requests, hasLength(3));
 
@@ -568,14 +567,14 @@ void main() {
           'upload': {'url': 'https://s3.test/b', 'fields': <String, String>{}},
         }, 201);
       });
-      await expectLater(a.uploadFile('v1', 'a.png', 'image/png', [1]), throwsA(isA<ApiException>()));
+      await expectLater(a.uploadFile('v1', 'a.png', 'image/png', 1, () => Stream.value([1])), throwsA(isA<ApiException>()));
       expect(requests, hasLength(2));
     });
 
     test('upload: >maxFileBytes rejected before any request', () async {
       final a = api((r) async => http.Response('', 200));
       await expectLater(
-        a.uploadFile('v1', 'big', 'application/octet-stream', _FakeLengthList(maxFileBytes + 1)),
+        a.uploadFile('v1', 'big', 'application/octet-stream', maxFileBytes + 1, () => const Stream.empty()),
         throwsA(isA<ApiException>().having((e) => e.status, 's', 413).having((e) => e.code, 'c', 'too_large')),
       );
       expect(requests, isEmpty);
@@ -583,7 +582,7 @@ void main() {
 
     test('upload: 0 bytes rejected before any request', () async {
       final a = api((r) async => http.Response('', 200));
-      await expectLater(a.uploadFile('v1', 'e', 'text/plain', const []), throwsA(isA<ApiException>()));
+      await expectLater(a.uploadFile('v1', 'e', 'text/plain', 0, () => const Stream.empty()), throwsA(isA<ApiException>()));
       expect(requests, isEmpty);
     });
 
@@ -615,18 +614,4 @@ void main() {
       expect(requests[2].method, 'DELETE');
     });
   });
-}
-
-/// A `List<int>` that reports a huge length without allocating it.
-class _FakeLengthList extends ListBase<int> {
-  _FakeLengthList(this._length);
-  final int _length;
-  @override
-  int get length => _length;
-  @override
-  set length(int _) => throw UnsupportedError('fixed');
-  @override
-  int operator [](int i) => 0;
-  @override
-  void operator []=(int i, int v) => throw UnsupportedError('fixed');
 }

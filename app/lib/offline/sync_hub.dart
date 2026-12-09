@@ -11,6 +11,7 @@ import 'dart:async';
 import 'dart:math';
 
 import '../api/api.dart';
+import 'attachment_sync.dart' show OpenDownload;
 import 'offline_store.dart';
 import 'sync_engine.dart';
 
@@ -18,7 +19,10 @@ const _retryBase = Duration(seconds: 5);
 const _retryMax = Duration(minutes: 1);
 
 class SyncHub {
-  SyncHub({required this.api, required this.storage, required this.userId});
+  SyncHub({required this.api, required this.storage, required this.userId, this.openDownload});
+
+  /// How attachments kept offline are fetched (M11b); null = over HTTP.
+  final OpenDownload? openDownload;
 
   final NotesApi api;
   final OfflineStorage storage;
@@ -50,7 +54,12 @@ class SyncHub {
   VaultSync engine(String vaultId) {
     if (_disposed) throw StateError('SyncHub disposed');
     return _engines.putIfAbsent(vaultId, () {
-      final e = VaultSync(api: api, store: storage.vault(userId, vaultId), vaultId: vaultId);
+      final e = VaultSync(
+        api: api,
+        store: storage.vault(userId, vaultId),
+        vaultId: vaultId,
+        openDownload: openDownload,
+      );
       _subs.add(e.statuses.listen((s) => _onStatus(vaultId, s)));
       unawaited(e.open());
       return e;

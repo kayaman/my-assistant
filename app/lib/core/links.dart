@@ -87,3 +87,57 @@ String newNotePathFor(String raw) => '${parseWikilink(raw).target.replaceFirst(_
 
 /// The attachment name an `![[name|...]]` embed points at (web/src/files/upload.ts).
 String embedTarget(String raw) => raw.split('|').first.trim();
+
+/// A file as [resolveEmbed] needs it; `folder` '' = vault root (pre-M11b items).
+abstract interface class EmbedCandidate {
+  String get id;
+  String get name;
+  String get folder;
+}
+
+String _embedPath(EmbedCandidate c) => c.folder.isEmpty ? c.name : '${c.folder}/${c.name}';
+
+/// M11b: the file `![[target]]` in a note inside [noteFolder] ('' = root) points at. Port
+/// of resolveEmbed in packages/core/src/links.ts; keep them in step.
+///
+/// 1. Target with '/': exact vault path (case-insensitive), nothing else.
+/// 2. Same folder as the note, then each ancestor folder up to the root. Every pre-M11b
+///    file lives at the root, so its embeds keep resolving.
+/// 3. Anywhere else: the shortest path (fewest segments), then alphabetical.
+/// `|alias` and `#fragment` are ignored.
+T? resolveEmbed<T extends EmbedCandidate>(String target, String noteFolder, Iterable<T> files) {
+  final t = target
+      .split(RegExp(r'[|#]'))
+      .first
+      .trim()
+      .replaceAll(r'\', '/')
+      .replaceFirst(RegExp(r'^/+'), '')
+      .toLowerCase();
+  if (t.isEmpty) return null;
+
+  if (t.contains('/')) {
+    for (final c in files) {
+      if (_embedPath(c).toLowerCase() == t) return c;
+    }
+    return null;
+  }
+
+  final named = [for (final c in files) if (c.name.toLowerCase() == t) c];
+  if (named.isEmpty) return null;
+
+  final segs = noteFolder.toLowerCase().split('/').where((s) => s.isNotEmpty).toList();
+  for (var n = segs.length; n >= 0; n--) {
+    final folder = segs.take(n).join('/');
+    for (final c in named) {
+      if (c.folder.toLowerCase() == folder) return c;
+    }
+  }
+
+  int depth(T c) => _embedPath(c).split('/').length;
+  named.sort((a, b) {
+    final d = depth(a) - depth(b);
+    if (d != 0) return d;
+    return _embedPath(a).toLowerCase().compareTo(_embedPath(b).toLowerCase());
+  });
+  return named.first;
+}

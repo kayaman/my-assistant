@@ -77,6 +77,16 @@ class GatedStore implements VaultStore {
   Future<List<OutboxEntry>> readOutbox() => inner.readOutbox();
   @override
   Future<void> writeOutbox(List<OutboxEntry> entries) => inner.writeOutbox(entries);
+  @override
+  Future<Set<String>> readOfflineFolders() => inner.readOfflineFolders();
+  @override
+  Future<void> writeOfflineFolders(Set<String> folders) => inner.writeOfflineFolders(folders);
+  @override
+  Future<Map<String, String>> heldFiles() => inner.heldFiles();
+  @override
+  Future<String?> writeFile(String fileId, Stream<List<int>> bytes) => inner.writeFile(fileId, bytes);
+  @override
+  Future<void> deleteFiles(Iterable<String> ids) => inner.deleteFiles(ids);
 }
 
 late MockApi api;

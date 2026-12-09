@@ -265,23 +265,38 @@ class HttpNotesApi implements NotesApi {
       ];
 
   @override
-  Future<FileMeta> uploadFile(String vaultId, String name, String contentType, List<int> bytes) async {
+  Future<FileMeta> uploadFile(
+    String vaultId,
+    String name,
+    String contentType,
+    int size,
+    Stream<List<int>> Function() read, {
+    String folder = '',
+  }) async {
     // Mirrors the S3 policy's content-length-range 1..maxFileBytes, so a doomed upload
     // never creates a pending file record.
-    if (bytes.isEmpty || bytes.length > maxFileBytes) throw ApiException(413, 'too_large');
-    final created = CreateFileRes.fromJson(await _write(
-        'POST', '${_vault(vaultId)}/files', {'name': name, 'size': bytes.length, 'contentType': contentType}));
+    if (size < 1 || size > maxFileBytes) throw ApiException(413, 'too_large');
+    final created = CreateFileRes.fromJson(await _write('POST', '${_vault(vaultId)}/files', {
+      'name': name,
+      'size': size,
+      'contentType': contentType,
+      if (folder.isNotEmpty) 'folder': folder,
+    }));
 
     // Presigned POST straight to S3: no Authorization header (the policy authorizes it),
-    // every policy field first, the file last (S3 ignores fields after it).
+    // every policy field first, the file last (S3 ignores fields after it). Streamed.
     final form = http.MultipartRequest('POST', Uri.parse(created.upload.url))
       ..fields.addAll(created.upload.fields)
-      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: name, contentType: _mediaType(contentType)));
+      ..files.add(http.MultipartFile('file', read(), size, filename: name, contentType: _mediaType(contentType)));
     final s3 = await _fetch(form, uploadTimeout);
     if (!_ok(s3)) throw ApiException(s3.statusCode, 'upload_failed');
 
     return FileMeta.fromJson(_json(await _send('POST', '${_vault(vaultId)}/files/${_enc(created.file.id)}/complete')));
   }
+
+  @override
+  Future<FileMeta> moveFile(String vaultId, String fileId, String folder) async =>
+      FileMeta.fromJson(await _write('PATCH', '${_vault(vaultId)}/files/${_enc(fileId)}', {'folder': folder}));
 
   @override
   Future<Uri> fileUrl(String vaultId, String fileId, {bool download = false}) async {

@@ -26,6 +26,7 @@ NoteMeta meta(String id, {String? title, String? path}) => NoteMeta(
 void registerFallbacks() {
   registerFallbackValue(Role.viewer);
   registerFallbackValue(<int>[]);
+  registerFallbackValue(() => const Stream<List<int>>.empty());
 }
 
 /// Pumps [child] inside a ProviderScope with [api]. With [pushed], [child] is pushed over a
