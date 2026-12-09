@@ -330,4 +330,99 @@ void main() {
       expect(await m.vault('u1', 'v1').readNote('n9'), isNull);
     });
   });
+
+  group('M11b attachments kept offline', () {
+    Stream<List<int>> chunks(List<List<int>> c) => Stream.fromIterable(c);
+
+    for (final (name, make) in [
+      ('file', () => storage as OfflineStorage),
+      ('memory', () => MemoryOfflineStorage() as OfflineStorage),
+    ]) {
+      test('$name: offline folders round-trip per vault', () async {
+        final st = make();
+        expect(await st.vault('u1', 'v1').readOfflineFolders(), isEmpty);
+        await st.vault('u1', 'v1').writeOfflineFolders({'Trip', ''});
+        expect(await st.vault('u1', 'v1').readOfflineFolders(), {'Trip', ''});
+        expect(await st.vault('u1', 'v2').readOfflineFolders(), isEmpty);
+        expect(await st.vault('u2', 'v1').readOfflineFolders(), isEmpty);
+      });
+
+      test('$name: files are streamed in, listed, and deleted', () async {
+        final st = make();
+        final s = st.vault('u1', 'v1');
+        final path = await s.writeFile('f1', chunks([
+          [1, 2],
+          [3],
+        ]));
+        expect(path, isNotNull);
+        expect((await s.heldFiles()).keys, ['f1']);
+        expect((await s.heldFiles())['f1'], path);
+        expect(await st.vault('u1', 'v2').heldFiles(), isEmpty);
+        await s.deleteFiles(['f1', 'nope']);
+        expect(await s.heldFiles(), isEmpty);
+      });
+
+      test('$name: a failed stream keeps nothing', () async {
+        final st = make();
+        final s = st.vault('u1', 'v1');
+        final broken = Stream<List<int>>.fromFutures([
+          Future.value([1]),
+          Future.error(const SocketException('gone')),
+        ]);
+        await expectLater(s.writeFile('f1', broken), throwsA(isA<SocketException>()));
+        expect(await s.heldFiles(), isEmpty);
+      });
+
+      test('$name: sign-out (wipeUser) and wipe drop the files and offline folders', () async {
+        final st = make();
+        await st.vault('u1', 'v1').writeFile('f1', chunks([
+          [1],
+        ]));
+        await st.vault('u1', 'v1').writeOfflineFolders({''});
+        await st.vault('u2', 'v1').writeFile('f2', chunks([
+          [2],
+        ]));
+        await st.wipeUser('u1');
+        expect(await st.vault('u1', 'v1').heldFiles(), isEmpty);
+        expect(await st.vault('u1', 'v1').readOfflineFolders(), isEmpty);
+        expect((await st.vault('u2', 'v1').heldFiles()).keys, ['f2']);
+        await st.wipe();
+        expect(await st.vault('u2', 'v1').heldFiles(), isEmpty);
+      });
+    }
+
+    test('file: under files/<id>, 0600, no temp file left, odd ids stay inside', () async {
+      final s = storage.vault('u1', 'v1');
+      final path = await s.writeFile('../x.png', chunks([
+        [7, 8, 9],
+      ]));
+      expect(path, startsWith('${vaultDir('u1', 'v1')}/files/'));
+      expect(File(path!).readAsBytesSync(), [7, 8, 9]);
+      final all = Directory('${dir.path}/offline').listSync(recursive: true).whereType<File>().map((f) => f.path);
+      expect(all.where((p) => p.endsWith('.part') || p.endsWith('.tmp')), isEmpty);
+      if (Platform.isLinux) expect(mode(path), 0x180);
+      expect((await s.heldFiles()).keys, ['../x.png']);
+    });
+
+    test('file: a download still running when the user is wiped is not kept', () async {
+      final s = storage.vault('u1', 'v1');
+      final bytes = StreamController<List<int>>();
+      final writing = s.writeFile('f1', bytes.stream);
+      bytes.add([1]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await storage.wipeUser('u1');
+      bytes.add([2]);
+      await bytes.close();
+      expect(await writing, isNull);
+      expect(Directory('${dir.path}/offline/u1').existsSync(), isFalse);
+    });
+
+    test('file: prune drops the files of users without unsent edits', () async {
+      await storage.vault('u1', 'v1').writeFile('f1', chunks([
+        [1],
+      ]));
+      await storage.prune();
+      expect(Directory('${dir.path}/offline/u1').existsSync(), isFalse);
+    });
+  });
 }
