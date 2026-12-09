@@ -18,18 +18,25 @@ describe('importedNames', () => {
 });
 
 describe('rewriteEmbeds', () => {
-  const r = new Map([['cat.png', 'cat (imported).png']]);
-  it('rewrites plain, aliased, sized, heading and path-style embeds, case-insensitively', () => {
+  const r = (t: string) =>
+    ['cat.png', 'a/cat.png'].includes(t.toLowerCase()) ? 'Pics/cat (imported).png' : undefined;
+  it('rewrites plain, aliased, sized, heading and path-style embeds the callback maps', () => {
     expect(
       rewriteEmbeds('![[cat.png]] ![[CAT.PNG|x]] ![[ cat.png |200]] ![[a/cat.png#h]]', r),
     ).toBe(
-      '![[cat (imported).png]] ![[cat (imported).png|x]] ![[cat (imported).png|200]] ![[cat (imported).png#h]]',
+      '![[Pics/cat (imported).png]] ![[Pics/cat (imported).png|x]] ![[Pics/cat (imported).png|200]] ![[Pics/cat (imported).png#h]]',
     );
   });
-  it('leaves links, other embeds and unrelated text alone', () => {
-    const body = '[[cat.png]] ![[dog.png]] ![cat](cat.png) ![[cat.png.bak]]';
-    expect(rewriteEmbeds(body, r)).toBe(body);
-    expect(rewriteEmbeds(body, new Map())).toBe(body);
+  it('passes the trimmed target with / separators; leaves links, other embeds and text alone', () => {
+    const seen: string[] = [];
+    const body = '[[cat.png]] ![[dog.png]] ![cat](cat.png) ![[cat.png.bak]] ![[ a\\b.png ]]';
+    expect(
+      rewriteEmbeds(body, (t) => {
+        seen.push(t);
+        return undefined;
+      }),
+    ).toBe(body);
+    expect(seen).toEqual(['dog.png', 'cat.png.bak', 'a/b.png']);
   });
 });
 

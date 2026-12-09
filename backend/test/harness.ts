@@ -162,3 +162,24 @@ export function mkFile(
   });
   w.bucket.put(`vaults/${v}/files/${id}`, 'img');
 }
+
+/** M11b: like mkFile, but in `folder` ('' = root, written WITH the folder attribute). */
+export function mkFileIn(w: World, id: string, folder: string, name: string, size = 3): void {
+  const nameKey = (folder ? `${folder}/${name}` : name).toLowerCase();
+  w.table.put({
+    PK: 'VAULT#v1',
+    SK: `FILE#${id}`,
+    type: 'File',
+    id,
+    name,
+    folder,
+    nameKey,
+    size,
+    contentType: 'image/png',
+    status: 'ready',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    createdBy: 'u1',
+  });
+  w.table.put({ PK: 'VAULT#v1', SK: `FILENAME#${nameKey}`, type: 'FileName', fileId: id });
+  w.bucket.put(`vaults/v1/files/${id}`, 'img');
+}

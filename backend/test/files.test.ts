@@ -257,6 +257,7 @@ describe('GET files (list)', () => {
         {
           id: 'f1',
           name: 'Diagram.png',
+          folder: '',
           size: 1234,
           contentType: 'image/png',
           status: 'ready',

@@ -160,6 +160,9 @@ describe('requireRole', () => {
     ddb
       .on(QueryCommand, { ExpressionAttributeValues: { ':pk': 'VAULT#v1', ':sk': 'FOLDER#' } })
       .resolves({ Items: [{ SK: 'FOLDER#a', path: 'a' }] });
+    ddb
+      .on(QueryCommand, { ExpressionAttributeValues: { ':pk': 'VAULT#v1', ':sk': 'FILE#' } })
+      .resolves({ Items: [] });
     const res = await call('GET /api/vaults/{vaultId}/tree');
     expect(res.status).toBe(200);
     expect(res.json).toEqual({
@@ -175,6 +178,7 @@ describe('requireRole', () => {
           updatedBy: 'u1',
         },
       ],
+      files: [],
     });
   });
 

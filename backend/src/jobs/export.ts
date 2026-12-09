@@ -2,21 +2,25 @@
  * ExportFn: zips a vault into exports/{v}/{job}.zip.
  *
  * Every note (NOTE# items; trashed notes live under TRASH# and are left out) at its path, read
- * at its pinned s3VersionId, plus every ready attachment under 'attachments/<name>'. The zip is
- * streamed: yazl pulls one object at a time (lazy read streams) and lib-storage's Upload sends
- * the output as a multipart upload, so memory stays bounded whatever the vault's size.
+ * at its pinned s3VersionId, plus every ready attachment at '<folder>/<name>' (M11b); files at
+ * the vault root go under 'attachments/<name>' as before. The zip is streamed: yazl pulls one
+ * object at a time (lazy read streams) and lib-storage's Upload sends the output as a
+ * multipart upload, so memory stays bounded whatever the vault's (or a file's) size.
  * Vault liveness is checked before and again after the upload: a vault deleted meanwhile gets
  * no 'done' export, and its zip (every version) is deleted.
  *
  * A folder export (Job.folder) keeps only the notes under that folder (case-insensitive, any
- * depth), at paths relative to it, and only the ready attachments those notes embed: the
- * notes are read once up front (pinned versions, a few at a time) to collect their embeds,
- * then streamed again into the zip, so memory stays bounded here too.
+ * depth), at paths relative to it, the ready attachments in that folder's subtree (relative
+ * paths too), and the ready attachments those notes embed from elsewhere, under
+ * 'attachments/<name>' (each ![[target]] resolved with resolveEmbed from the note's folder).
+ * The notes are read once up front (pinned versions, a few at a time) to collect their embeds,
+ * then streamed again into the zip, so memory stays bounded here too. An entry whose path
+ * (case-insensitive) is already in the zip is skipped (stats.skipped).
  */
 import { Readable } from 'node:stream';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
-import { ATTACHMENTS_DIR, embedNames, pathKey } from '@notes/core';
+import { ATTACHMENTS_DIR, embedNames, parentFolder, pathKey, resolveEmbed } from '@notes/core';
 import type { Context } from 'aws-lambda';
 import { ZipFile } from 'yazl';
 import { queryAll } from '../db/batch';
@@ -41,8 +45,19 @@ function underFolder(notes: Item[], folder: string): Item[] {
     .map((i) => ({ ...i, path: (i.path as string).slice(prefix.length) }));
 }
 
-/** Lowercased names of the attachments the notes embed (each read at its pinned version). */
-async function embeddedNames(v: string, notes: Item[], signal: AbortSignal): Promise<Set<string>> {
+type ReadyFile = { id: string; name: string; folder: string };
+
+/**
+ * Ids of the files the notes embed, each `![[target]]` resolved with resolveEmbed from the
+ * note's folder (`folderOf`: its vault folder). Every note is read at its pinned version.
+ */
+async function embeddedIds(
+  v: string,
+  notes: Item[],
+  folderOf: (i: Item) => string,
+  files: ReadyFile[],
+  signal: AbortSignal,
+): Promise<Set<string>> {
   const out = new Set<string>();
   const queue = notes.filter((i) => typeof i.s3VersionId === 'string');
   const worker = async () => {
@@ -54,7 +69,10 @@ async function embeddedNames(v: string, notes: Item[], signal: AbortSignal): Pro
         versionId: i.s3VersionId as string,
         compress: true,
       });
-      for (const name of embedNames(body)) out.add(name.toLowerCase());
+      for (const target of embedNames(body)) {
+        const hit = resolveEmbed(target, folderOf(i), files);
+        if (hit) out.add(hit.id);
+      }
     }
   };
   await Promise.all(Array.from({ length: READ_CONCURRENCY }, worker));
@@ -66,7 +84,7 @@ async function plan(
   folder: string | undefined,
   signal: AbortSignal,
 ): Promise<{ entries: Entry[]; notes: number; files: number; skipped: number }> {
-  const [allNotes, files] = await Promise.all([
+  const [allNotes, fileItems] = await Promise.all([
     queryAll({
       KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
       ExpressionAttributeValues: { ':pk': `VAULT#${v}`, ':sk': 'NOTE#' },
@@ -76,8 +94,15 @@ async function plan(
       ExpressionAttributeValues: { ':pk': `VAULT#${v}`, ':sk': 'FILE#' },
     }),
   ]);
+  const files: ReadyFile[] = fileItems
+    .filter((i) => i.status === 'ready' && typeof i.name === 'string')
+    .map((i) => ({
+      id: String(i.id),
+      name: i.name as string,
+      folder: typeof i.folder === 'string' ? i.folder : '',
+    }))
+    .sort((a, b) => a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name));
   const notes = folder === undefined ? allNotes : underFolder(allNotes, folder);
-  const wanted = folder === undefined ? undefined : await embeddedNames(v, notes, signal);
   const used = new Set<string>();
   const entries: Entry[] = [];
   let skipped = 0;
@@ -105,18 +130,35 @@ async function plan(
       n++;
   }
   let f = 0;
-  for (const i of files.sort((a, b) => String(a.name).localeCompare(String(b.name)))) {
-    if (i.status !== 'ready' || typeof i.name !== 'string') continue;
-    if (wanted && !wanted.has(i.name.toLowerCase())) continue;
-    // Most attachments (images, pdfs, media) are compressed already.
-    if (
-      add({
-        path: `${ATTACHMENTS_DIR}/${i.name}`,
-        key: fileObjectKey(v, i.id as string),
-        compress: false,
-      })
-    )
-      f++;
+  // Most attachments (images, pdfs, media) are compressed already.
+  const addFile = (file: ReadyFile, path: string) => {
+    if (add({ path, key: fileObjectKey(v, file.id), compress: false })) f++;
+  };
+  if (folder === undefined) {
+    // Vault export: each file at its folder path; root files under attachments/ as before M11b.
+    for (const file of files) addFile(file, `${file.folder || ATTACHMENTS_DIR}/${file.name}`);
+    return { entries, notes: n, files: f, skipped };
+  }
+  // Folder export: the files in the folder's subtree at paths relative to it, then the files
+  // its notes embed from elsewhere under attachments/.
+  const fk = pathKey(folder);
+  const inside = (file: ReadyFile) => {
+    const k = pathKey(file.folder);
+    return k === fk || k.startsWith(`${fk}/`);
+  };
+  for (const file of files.filter(inside)) {
+    const rel = file.folder.slice(folder.length + 1);
+    addFile(file, rel ? `${rel}/${file.name}` : file.name);
+  }
+  const embedded = await embeddedIds(
+    v,
+    notes,
+    (i) => parentFolder(`${folder}/${i.path as string}`),
+    files,
+    signal,
+  );
+  for (const file of files) {
+    if (embedded.has(file.id) && !inside(file)) addFile(file, `${ATTACHMENTS_DIR}/${file.name}`);
   }
   return { entries, notes: n, files: f, skipped };
 }

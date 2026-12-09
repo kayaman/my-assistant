@@ -2,7 +2,7 @@ import type { CreateFileRes, FileMeta, FilesRes, FileUrlRes } from '@notes/core'
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { requireRole } from '../auth';
 import { empty, json, readJson } from '../http';
-import { completeFile, createFile, fileUrl, listFiles } from '../repo/files';
+import { completeFile, createFile, fileUrl, listFiles, moveFile } from '../repo/files';
 import { trashFile } from '../repo/trash';
 
 type Ctx = {
@@ -15,7 +15,7 @@ type Route = (c: Ctx) => Promise<APIGatewayProxyResultV2>;
 const vault = (c: Ctx) => c.params.vaultId ?? '';
 const file = (c: Ctx) => c.params.fileId ?? '';
 
-/** M5 attachment routes, spread into the router in handlers/api.ts. */
+/** M5 attachment routes (+ M11b move), spread into the router in handlers/api.ts. */
 export const fileRoutes: Record<string, Route> = {
   'POST /api/vaults/{vaultId}/files': async (c) => {
     await requireRole(vault(c), c.sub, 'editor');
@@ -24,6 +24,7 @@ export const fileRoutes: Record<string, Route> = {
       name: req.name,
       size: req.size,
       contentType: req.contentType,
+      folder: req.folder,
     });
     return json(201, res);
   },
@@ -44,6 +45,13 @@ export const fileRoutes: Record<string, Route> = {
     await requireRole(vault(c), c.sub, 'viewer');
     const download = c.event.queryStringParameters?.download === '1';
     const res: FileUrlRes = await fileUrl(vault(c), file(c), download);
+    return json(200, res);
+  },
+
+  'PATCH /api/vaults/{vaultId}/files/{fileId}': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    const req = readJson(c.event);
+    const res: FileMeta = await moveFile(vault(c), file(c), req.folder);
     return json(200, res);
   },
 

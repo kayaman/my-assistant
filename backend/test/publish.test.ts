@@ -1,6 +1,6 @@
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { call, mkFile, mkNote, type World, world } from './harness';
+import { call, mkFile, mkFileIn, mkNote, type World, world } from './harness';
 
 const { handler: publicHandler } = await import('../src/handlers/public');
 
@@ -207,6 +207,20 @@ describe('GET /api/public/{token}/files/{name}', () => {
       expect(r.json).toEqual({ error: 'not_found' });
     }
     expect((await getPublicFile('B'.repeat(22), 'a.png')).status).toBe(404);
+  });
+
+  it('M11b: resolves the embed from the note folder (resolveEmbed), path embeds too', async () => {
+    mkFile(w, 'root', 'photo.jpg');
+    mkFileIn(w, 'trip', 'Trip', 'photo.jpg');
+    mkFileIn(w, 'work', 'Work', 'photo.jpg');
+    const n = await mkNote('Trip/Day 1/a.md', '![[photo.jpg]] ![[work/PHOTO.jpg]]');
+    const { token } = (await publish(n.id)).json;
+    const near = await getPublicFile(token, 'photo.jpg');
+    expect(new URL(near.headers.location ?? '').pathname).toContain('vaults/v1/files/trip');
+    const path = await getPublicFile(token, 'Work%2Fphoto.jpg');
+    expect(new URL(path.headers.location ?? '').pathname).toContain('vaults/v1/files/work');
+    // Embedded by name only: a path request for another copy is not embedded.
+    expect((await getPublicFile(token, 'Trip%2Fphoto.jpg')).status).toBe(404);
   });
 
   it('unknown route: 404 not_found', async () => {

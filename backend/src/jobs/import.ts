@@ -11,11 +11,16 @@
  *   3. Skipped (counted in stats.skipped): any path with a segment starting with '.'
  *      (.obsidian/, .trash/, dotfiles), __MACOSX/, notes over MAX_NOTE_BYTES, files over
  *      MAX_FILE_BYTES or empty, and anything the repo refuses (invalid path or name).
- *   4. Attachments first, by basename (attachment names are flat). A taken name becomes
- *      '<name> (imported)[ n].<ext>' and is remembered, so the notes' ![[embeds]] of it are
- *      rewritten before the notes are created.
+ *   4. Attachments first (M11b: attachments live in folders), each into its zip folder,
+ *      created if needed; entries under a top-level 'attachments/' (ATTACHMENTS_DIR, where
+ *      exports put root files) lose that segment, so 'attachments/x.png' lands at the root.
+ *      A name taken in that folder becomes '<name> (imported)[ n].<ext>'.
  *   5. Notes at their normalized paths through createNote; a taken path becomes
- *      '<name> (imported)[ n].md'.
+ *      '<name> (imported)[ n].md'. Before that, each ![[embed]] is resolved (resolveEmbed,
+ *      from the note's folder) against the zip's own layout; when it points at an imported
+ *      file that the vault would now resolve differently (renamed, moved out of
+ *      'attachments/', or shadowed by an existing file nearer the note), it is rewritten to
+ *      that file's name, or its vault path when it is not at the root.
  *   6. The uploaded zip is deleted (that exact version) and the temp file removed.
  */
 import { createWriteStream } from 'node:fs';
@@ -30,14 +35,22 @@ import {
   type GetObjectCommandOutput,
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
-import { MAX_FILE_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES } from '@notes/core';
+import {
+  ATTACHMENTS_DIR,
+  MAX_FILE_BYTES,
+  MAX_IMPORT_BYTES,
+  MAX_NOTE_BYTES,
+  parentFolder,
+  resolveEmbed,
+} from '@notes/core';
 import type { Context } from 'aws-lambda';
 import * as yauzl from 'yauzl';
 import { fileObjectKey } from '../db/keys';
 import { BUCKET, s3 } from '../db/s3';
 import { HttpError } from '../http';
 import { normalizePath } from '../lib/parse';
-import { completeFile, createFile } from '../repo/files';
+import { completeFile, createFile, listFiles } from '../repo/files';
+import { createFolder } from '../repo/folders';
 import { createNote } from '../repo/notes';
 import { baseName, contentTypeOf, importedNames, rewriteEmbeds } from './names';
 import { checkAborted, JobError, type JobEvent, runJob } from './run';
@@ -140,21 +153,54 @@ function stopIfGone(err: unknown): void {
   if (err instanceof HttpError && err.status === 403) throw new JobError('forbidden');
 }
 
+/** The vault folder for a zip folder: a leading 'attachments' segment (any case) is dropped. */
+export function targetFolder(zipFolder: string): string {
+  const segs = zipFolder.split('/').filter(Boolean);
+  if (segs[0]?.toLowerCase() === ATTACHMENTS_DIR) segs.shift();
+  return segs.join('/');
+}
+
+/**
+ * The folder (stored casing) an attachment goes to, created if needed; undefined when the
+ * repo refuses the path. Results are cached per lowercased path.
+ */
+async function ensureFolder(
+  v: string,
+  folder: string,
+  cache: Map<string, string | undefined>,
+): Promise<string | undefined> {
+  if (!folder) return '';
+  const key = folder.toLowerCase();
+  if (cache.has(key)) return cache.get(key);
+  let out: string | undefined;
+  try {
+    out = await retryBusy(() => createFolder(v, folder));
+  } catch (err) {
+    stopIfGone(err);
+    if (!(err instanceof HttpError && err.status < 500)) throw err;
+  }
+  cache.set(key, out);
+  return out;
+}
+
+type Imported = { id: string; name: string; folder: string };
+
 async function importFile(
   v: string,
   sub: string,
   zip: yauzl.ZipFile,
   f: Planned,
-): Promise<{ name: string } | undefined> {
+  folder: string,
+): Promise<Imported | undefined> {
   const original = baseName(f.path);
   const contentType = contentTypeOf(original);
-  let created: { id: string; name: string } | undefined;
+  let created: Imported | undefined;
   for (const name of importedNames(original)) {
     try {
       const res = await retryBusy(() =>
-        createFile(v, sub, { name, size: f.entry.uncompressedSize, contentType }),
+        createFile(v, sub, { name, size: f.entry.uncompressedSize, contentType, folder }),
       );
-      created = { id: res.file.id, name: res.file.name };
+      created = { id: res.file.id, name: res.file.name, folder: res.file.folder };
       break;
     } catch (err) {
       stopIfGone(err);
@@ -181,7 +227,7 @@ async function importFile(
     queueSize: 2,
   }).done();
   await completeFile(v, created.id);
-  return { name: created.name };
+  return created;
 }
 
 async function importNote(
@@ -266,27 +312,39 @@ export async function importVault(job: JobEvent, signal: AbortSignal): Promise<J
     const plan = await readPlan(zip);
     const stats: JobStats = { notes: 0, files: 0, skipped: plan.skipped, renamed: 0 };
 
-    const renames = new Map<string, string>();
+    // Each imported file as the zip has it (name, folder) and where it landed (`to`).
+    type Source = { id: string; name: string; folder: string; to: Imported };
+    const sources: Source[] = [];
+    const folders = new Map<string, string | undefined>();
     for (const f of plan.files) {
       checkAborted(signal);
-      const done = await importFile(v, sub, zip, f);
+      const zipFolder = parentFolder(f.path);
+      const folder = await ensureFolder(v, targetFolder(zipFolder), folders);
+      const done = folder === undefined ? undefined : await importFile(v, sub, zip, f, folder);
       if (!done) {
         stats.skipped++;
         continue;
       }
       stats.files++;
       const original = baseName(f.path);
-      if (done.name !== original) {
-        stats.renamed++;
-        const key = original.toLowerCase();
-        if (!renames.has(key)) renames.set(key, done.name);
-      }
+      if (done.name !== original) stats.renamed++;
+      sources.push({ id: done.id, name: original, folder: zipFolder, to: done });
     }
 
+    // Where every embed points in the vault now (imported and existing ready files).
+    const vaultFiles = sources.length
+      ? (await listFiles(v)).filter((f) => f.status === 'ready')
+      : [];
     for (const n of plan.notes) {
       checkAborted(signal);
-      const raw = (await readEntry(zip, n.entry)).toString('utf8').replace(/^﻿/, '');
-      const done = await importNote(v, sub, n.path, rewriteEmbeds(raw, renames));
+      const raw = (await readEntry(zip, n.entry)).toString('utf8').replace(/^\uFEFF/, '');
+      const noteFolder = parentFolder(n.path);
+      const body = rewriteEmbeds(raw, (target) => {
+        const meant = resolveEmbed(target, noteFolder, sources);
+        if (!meant || resolveEmbed(target, noteFolder, vaultFiles)?.id === meant.id) return;
+        return meant.to.folder ? `${meant.to.folder}/${meant.to.name}` : meant.to.name;
+      });
+      const done = await importNote(v, sub, n.path, body);
       if (!done) {
         stats.skipped++;
         continue;
