@@ -89,6 +89,7 @@ export type ErrorCode =
   | 'version_conflict'
   | 'path_taken'
   | 'folder_not_empty'
+  | 'folder_not_found'
   | 'too_large'
   | 'forbidden'
   | 'not_found'
