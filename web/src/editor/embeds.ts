@@ -136,7 +136,10 @@ class EmbedWidget extends WidgetType {
     const unavailable = this.source === 'unavailable';
     if (this.kind === 'image' && unavailable) {
       const chip = el('span', 'cm-embed-chip cm-embed-offline');
-      chip.append(el('span', 'cm-embed-name', file.name), el('small', '', OFFLINE_HINT));
+      chip.append(
+        el('span', 'cm-embed-name', file.name),
+        el('small', 'cm-embed-hint', OFFLINE_HINT),
+      );
       chip.title = `“${file.name}” isn’t kept on this device`;
       return chip;
     }

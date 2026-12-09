@@ -112,7 +112,7 @@
   border: 1px dashed var(--rule);
   color: var(--muted);
 }
-.editor-host .cm-embed-offline small {
+.editor-host .cm-embed-hint {
   font-size: 0.75rem;
 }
 .editor-host .cm-embed-btn:disabled {
