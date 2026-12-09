@@ -187,11 +187,14 @@ export function NotePane(props: Props) {
           // A rename queued offline went (maybe numbered): follow the stored path and, when
           // the server holds exactly this text, its version.
           setPath(e.path);
-          void sync.loadNote(vaultId, noteId).then(({ note }) => {
-            if (saverRef.current === saver && note.body === saver.text) {
-              saver.setVersion(note.version, note.body);
-            }
-          });
+          void sync
+            .loadNote(vaultId, noteId)
+            .then(({ note }) => {
+              if (saverRef.current === saver && note.body === saver.text) {
+                saver.setVersion(note.version, note.body);
+              }
+            })
+            .catch(() => {});
         } else if (e.kind === 'gone' && e.noteId === id && !saver.hasLocalChanges) {
           latest.current.onMissing();
         }

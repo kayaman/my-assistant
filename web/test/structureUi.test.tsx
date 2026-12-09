@@ -232,6 +232,59 @@ describe('structure changes offline', () => {
     expect(toast()).toContain('Moved “Plan” to the trash.');
   });
 
+  it('own trash never flashes the note-missing message', async () => {
+    const engine = fakeEngine();
+    engine.status.online = true;
+    engine.online = true;
+    engine.trash.mockImplementation(async () => {
+      engine.emit({ kind: 'gone', vaultId: 'v', noteId: 'n1' });
+      await new Promise((r) => setTimeout(r, 0));
+      return { kind: 'deleted' };
+    });
+    await render(engine);
+    const seen: string[] = [];
+    const watch = new MutationObserver(() => seen.push(toast()));
+    watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+    await openNoteMenu();
+    await click(byText('Move to trash'));
+    watch.disconnect();
+    expect(engine.trash).toHaveBeenCalled();
+    expect(seen.some((t) => t.includes('no longer exists'))).toBe(false);
+    expect(toast()).toContain('Moved “Plan” to the trash.');
+  });
+
+  it('a gone note from elsewhere still closes the open note', async () => {
+    const engine = fakeEngine();
+    await render(engine);
+    await act(async () => engine.emit({ kind: 'gone', vaultId: 'v', noteId: 'n1' }));
+    await settle();
+    expect(toast()).toContain('That note no longer exists.');
+    expect(location.pathname).toBe('/v/v');
+  });
+
+  it('undo of a sent delete of a note created offline just clears the toast', async () => {
+    const engine = fakeEngine({ tree: { folders: [], notes: [meta('tmp-1', 'New.md', 0)] } });
+    engine.undoTrash.mockResolvedValue(false);
+    await render(engine, '/v/v/n/tmp-1');
+    await openNoteMenu();
+    await click(byText('Move to trash'));
+    await click(byText('Undo'));
+    expect(engine.undoTrash).toHaveBeenCalledWith('v', 'tmp-1');
+    expect(toast()).toBe('');
+  });
+
+  it('the open note follows a replayed move', async () => {
+    const engine = fakeEngine();
+    await render(engine);
+    const loads = engine.loadNote.mock.calls.length;
+    await act(async () =>
+      engine.emit({ kind: 'moved', vaultId: 'v', noteId: 'n1', path: 'B.md', requested: 'B.md' }),
+    );
+    await settle();
+    expect(document.querySelector<HTMLInputElement>('input.note-title')?.value).toBe('B');
+    expect(engine.loadNote.mock.calls.length).toBeGreaterThan(loads);
+  });
+
   it('blocked note shows the hint', async () => {
     const engine = fakeEngine();
     engine.blocked.mockResolvedValue(true);

@@ -292,6 +292,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               openNote(id);
               return;
             }
+            // A note created offline whose delete went never reached the server's trash.
+            if (id.startsWith('tmp-')) return;
             const meta = await api.restoreTrashedNote(vaultId, id);
             onMeta(meta);
             void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
@@ -339,6 +341,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
    * version guards against trashing unseen changes; `changed` is "anyway" after that 409.
    * Unsent text would be discarded, so that asks first (`confirmed` once answered).
    */
+  const trashingRef = useRef<string>(undefined);
   const trashNote = async (opts: { changed?: Note; confirmed?: boolean } = {}) => {
     if (!vaultId || !noteId || !engine) return;
     let version = opts.changed?.version;
@@ -352,7 +355,14 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         return;
       }
     }
-    const r = await engine.trash(vaultId, noteId, version);
+    // Our own delete emits `gone` before it resolves: not a note that went missing.
+    trashingRef.current = noteId;
+    let r: Awaited<ReturnType<typeof engine.trash>>;
+    try {
+      r = await engine.trash(vaultId, noteId, version);
+    } finally {
+      trashingRef.current = undefined;
+    }
     if (r.kind === 'conflict') {
       setDialog({ kind: 'delete', changed: r.current });
       return;
@@ -372,7 +382,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const [blocked, setBlocked] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a refusal changes the failed count
   useEffect(() => {
-    if (!engine || !vaultId || !noteId) return setBlocked(false);
+    setBlocked(false); // never a stale value for a note just switched to
+    if (!engine || !vaultId || !noteId) return;
     let live = true;
     void engine
       .blocked(vaultId, noteId)
@@ -816,6 +827,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             onOpenNote={openNote}
             editorExtensions={files.extensions}
             onMissing={() => {
+              if (trashingRef.current === noteId) return;
               setToast('That note no longer exists.');
               navigate({ vaultId }, { replace: true });
             }}
