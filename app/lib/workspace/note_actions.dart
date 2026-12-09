@@ -1,9 +1,13 @@
 // The per-note actions menu, shared by the tree rows and the open note's header. Viewers
 // only get what doesn't write to the vault: pin (pins are per user), share, copy link.
-// Offline (M10) only share, copy link and download stay enabled.
+// Offline (M10) pin and publish are off; rename, move and trash work offline (M11a)
+// unless the note waits on a refused or conflicting change.
 import 'package:flutter/material.dart';
 
 import '../api/models.dart';
+
+/// Why rename, move and trash are off for a note (M11a).
+const blockedHint = 'Resolve this note’s unsent change first';
 
 enum NoteAction { pin, unpin, share, copyLink, download, rename, publish, unpublish, trash }
 
@@ -15,14 +19,20 @@ class NoteActionsMenu extends StatelessWidget {
     required this.pinned,
     required this.onSelected,
     this.online = true,
+    this.canMove = true,
+    this.canTrash = true,
   });
 
   final NoteMeta note;
   final bool canEdit;
   final bool pinned;
 
-  /// False disables what needs the server (pins, rename/move, publish, trash).
+  /// False disables what needs the server (pins, publish).
   final bool online;
+
+  /// False (the note's unsent change must be resolved first) disables these, with a hint.
+  final bool canMove;
+  final bool canTrash;
   final void Function(NoteAction action) onSelected;
 
   @override
@@ -42,16 +52,29 @@ class NoteActionsMenu extends StatelessWidget {
         const PopupMenuItem(value: NoteAction.download, child: Text('Download…')),
         if (canEdit) ...[
           const PopupMenuDivider(),
-          PopupMenuItem(value: NoteAction.rename, enabled: online, child: const Text('Rename or move')),
+          _item(NoteAction.rename, 'Rename or move', canMove),
           if (published)
             PopupMenuItem(value: NoteAction.unpublish, enabled: online, child: const Text('Stop publishing'))
           else
             PopupMenuItem(value: NoteAction.publish, enabled: online, child: const Text('Publish to the web')),
-          PopupMenuItem(value: NoteAction.trash, enabled: online, child: const Text('Move to trash')),
+          _item(NoteAction.trash, 'Move to trash', canTrash),
         ],
       ],
     );
   }
+
+  static PopupMenuItem<NoteAction> _item(NoteAction value, String label, bool enabled) => PopupMenuItem(
+        value: value,
+        enabled: enabled,
+        child: enabled
+            ? Text(label)
+            : ListTile(
+                contentPadding: EdgeInsets.zero,
+                enabled: false,
+                title: Text(label),
+                subtitle: const Text(blockedHint),
+              ),
+      );
 }
 
 /// Shown next to published notes.

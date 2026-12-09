@@ -115,7 +115,52 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       prev?.setActive(false);
       next?.setActive(_resumed);
       _engine = next;
+      _syncEvents?.cancel();
+      _syncEvents = next?.events.listen(_onSyncEvent);
     }, fireImmediately: true);
+    ref.listenManual(syncStatusProvider(_vault.id), (_, _) => _tellFailedFolders());
+  }
+
+  StreamSubscription<SyncEvent>? _syncEvents;
+
+  /// M11a: what replaying offline structure changes did, told whichever note is open.
+  void _onSyncEvent(SyncEvent e) {
+    if (!mounted) return;
+    switch (e) {
+      case NoteKept(:final note):
+        _refreshTree();
+        _toast('“${note.title}” was changed on another device, so it was kept.');
+      case NoteMoved(:final path, :final requested) when path != requested:
+        _toast('“${titleFromPath(requested)}” was saved as “${titleFromPath(path)}”, because that name was taken.');
+      case NoteRecreated(:final note):
+        _toast('“${note.title}” was deleted on another device; your changes were saved as a new note.');
+      default:
+        break;
+    }
+  }
+
+  /// Refused folder changes already told (by path key), so each is told once.
+  final _toldFolders = <String>{};
+
+  void _tellFailedFolders() {
+    final sync = _sync;
+    if (sync == null || !mounted) return;
+    final failed = [for (final f in sync.failedFolders()) f.path];
+    final keys = {for (final p in failed) pathKey(p)};
+    _toldFolders.retainAll(keys);
+    final fresh = [for (final p in failed) if (_toldFolders.add(pathKey(p))) p];
+    if (fresh.isEmpty) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+      content: const Text('A folder change couldn’t sync.'),
+      action: SnackBarAction(
+        label: 'Discard',
+        onPressed: () async {
+          for (final p in failed) {
+            await sync.discardFailedFolder(p);
+          }
+        },
+      ),
+    ));
   }
 
   /// The engine this workspace made active; it outlives the workspace (one per vault for
@@ -157,6 +202,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   @override
   void dispose() {
+    _syncEvents?.cancel();
     _engine?.setActive(false);
     _lifecycle.dispose();
     super.dispose();
@@ -242,7 +288,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     if (mounted) ref.invalidate(backlinksProvider);
   }
 
+  /// The note being moved to the trash here: its NoteGone is ours, not news.
+  String? _trashing;
+
   void _onMissing() {
+    if (_openId != null && _openId == _trashing) return;
     _toast('That note no longer exists.');
     _refreshTree();
     _closeNote();
@@ -406,7 +456,17 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         }
         final folders = ref.read(treeProvider(_vault.id)).value?.folders ?? const [];
         if (folders.any((f) => pathKey(f) == pathKey(path))) return '“$path” already exists.';
-        await _api.createFolder(_vault.id, path);
+        final sync = _sync;
+        try {
+          // Through the sync engine: offline it is queued and shown at once (M11a).
+          if (sync != null) {
+            await sync.createFolder(path);
+          } else {
+            await _api.createFolder(_vault.id, path);
+          }
+        } on InvalidPathException {
+          return 'That isn’t a valid folder name.';
+        }
         _refreshTree();
         return null;
       },
@@ -435,7 +495,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         if (meta.id == _openId && pane != null) {
           err = await pane.moveTo(path);
         } else {
-          err = await _moveClosed(meta.id, path);
+          err = await _moveClosed(meta, path);
         }
         if (err == null) _refreshTree();
         return err;
@@ -443,10 +503,17 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     );
   }
 
-  Future<String?> _moveClosed(String noteId, String path) async {
-    final note = await _api.getNote(_vault.id, noteId);
+  Future<String?> _moveClosed(NoteMeta meta, String path) async {
+    final sync = _sync;
     try {
-      final r = await _api.saveNote(_vault.id, noteId, note.version, note.body, path: path);
+      final WriteResult r;
+      if (sync != null) {
+        // Over the version the tree shows (offline: queued and shown at once).
+        r = await sync.move(meta.id, meta.version, path);
+      } else {
+        final note = await _api.getNote(_vault.id, meta.id);
+        r = await _api.saveNote(_vault.id, meta.id, note.version, note.body, path: path);
+      }
       return switch (r) {
         Saved() => null,
         Conflict() => 'This note changed meanwhile. Try again.',
@@ -454,10 +521,18 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       };
     } on PathTakenException {
       return 'That name is taken: there is already a note at “${titleFromPath(path)}”.';
+    } on InvalidPathException {
+      return 'That isn’t a valid name.';
+    } on NotFoundException {
+      return 'This note no longer exists.';
+    } on StateError {
+      return blockedHint;
     }
   }
 
   /// Move a note to the trash (restorable for 30 days), with an Undo on the snack bar.
+  /// Through the sync engine it works offline (M11a: queued, hidden at once); unsent text
+  /// would go with it, so that asks first.
   Future<void> _trash(NoteMeta meta) async {
     _closeDrawers();
     final isOpen = meta.id == _openId;
@@ -468,22 +543,39 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       await pane.flush();
       version = pane.version ?? version;
     }
+    final sync = _sync;
+    if (sync != null && sync.hasUnsentText(meta.id)) {
+      if (!mounted) return;
+      final discard = await showConfirmDialog(
+        context,
+        title: 'Delete this note?',
+        message: 'This note has changes that haven’t synced yet. Deleting it discards them.',
+        confirmLabel: 'Move to trash',
+        danger: true,
+      );
+      if (!discard) return;
+    }
+    _trashing = meta.id;
     try {
-      final r = await _api.deleteNote(_vault.id, meta.id, version: version);
-      if (r is Conflict) {
+      var r = sync != null
+          ? await sync.trash(meta.id, version)
+          : await _api.deleteNote(_vault.id, meta.id, version: version);
+      while (r is Conflict) {
         if (!mounted) return;
+        final current = r.current;
         final anyway = await showConfirmDialog(
           context,
           title: 'This note changed since you opened it',
-          message: 'A newer version (v${r.current.version}) exists. Move “${meta.title}” to the trash anyway? '
+          message: 'A newer version (v${current.version}) exists. Move “${meta.title}” to the trash anyway? '
               'It goes with the newer text, for everyone in this vault.',
           confirmLabel: 'Move to trash anyway',
           danger: true,
         );
         if (!anyway) return;
-        // Only an explicit "anyway" sends no If-Match.
-        await _api.deleteNote(_vault.id, meta.id);
+        // Only an explicit "anyway" goes over the newer version (no If-Match without the engine).
+        r = sync != null ? await sync.trash(meta.id, current.version) : await _api.deleteNote(_vault.id, meta.id);
       }
+      // A trash that went through emits no news for the open note: close it here.
       if (meta.id == _openId) {
         _pane?.discard();
         _closeNote();
@@ -491,23 +583,35 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       ref.read(settingsProvider.notifier).forgetRecent(_vault.id, meta.id);
       _refreshTree();
       if (!mounted) return;
+      final api = _api;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(
           content: Text('Moved “${meta.title}” to the trash.'),
-          action: SnackBarAction(label: 'Undo', onPressed: () => _undoTrash(_api, meta)),
+          // Times out like any notice, so what replay tells later (kept, renamed) shows.
+          persist: false,
+          action: SnackBarAction(label: 'Undo', onPressed: () => _undoTrash(sync, api, meta)),
         ));
     } on NotFoundException {
       _refreshTree();
+    } on StateError {
+      _toast(blockedHint);
     } catch (e) {
       _toast('Couldn’t move the note to the trash: $e');
+    } finally {
+      if (_trashing == meta.id) _trashing = null;
     }
   }
 
-  /// [api] is captured when the snack bar is shown: it may be tapped after this
-  /// workspace is gone.
-  Future<void> _undoTrash(NotesApi api, NoteMeta meta) async {
+  /// [sync] and [api] are captured when the snack bar is shown: it may be tapped after
+  /// this workspace is gone. A delete still queued is taken back on this device; one
+  /// already sent comes back from the trash.
+  Future<void> _undoTrash(VaultSync? sync, NotesApi api, NoteMeta meta) async {
     try {
+      if (sync != null && await sync.undoTrash(meta.id)) {
+        _refreshTree();
+        return;
+      }
       final restored = await api.restoreNote(_vault.id, meta.id);
       _refreshTree();
       if (restored.path != meta.path) _toast('Restored as “${restored.path}”.');
@@ -636,15 +740,21 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     }
   }
 
-  /// Online-only actions are off while offline, and for notes made offline until they
-  /// reach the server.
-  Widget _noteMenu(NoteMeta meta, List<String> pins) => NoteActionsMenu(
-        note: meta,
-        canEdit: _canEdit,
-        pinned: pins.contains(meta.id),
-        online: _online && !isTempId(meta.id),
-        onSelected: (a) => _onNoteAction(meta, a),
-      );
+  /// Pin and publish are off while offline, and for notes made offline until they reach
+  /// the server. Rename, move and trash work offline (M11a), not while the note waits on a
+  /// refused or conflicting change.
+  Widget _noteMenu(NoteMeta meta, List<String> pins) {
+    final free = !(_sync?.isBlocked(meta.id) ?? false);
+    return NoteActionsMenu(
+      note: meta,
+      canEdit: _canEdit,
+      pinned: pins.contains(meta.id),
+      online: _online && !isTempId(meta.id),
+      canMove: free,
+      canTrash: free,
+      onSelected: (a) => _onNoteAction(meta, a),
+    );
+  }
 
   /* ── tasks ── */
 
@@ -732,8 +842,14 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       danger: true,
     );
     if (!ok) return;
+    final sync = _sync;
     try {
-      await _api.deleteFolder(_vault.id, path);
+      // Through the sync engine: offline it is queued and hidden at once (M11a).
+      if (sync != null) {
+        await sync.deleteFolder(path);
+      } else {
+        await _api.deleteFolder(_vault.id, path);
+      }
       _refreshTree();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -877,16 +993,14 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                       title: Text('New from template'),
                     ),
                   ),
-                  PopupMenuItem(
-                    key: const Key('new-folder'),
+                  // Folders are made offline too (M11a).
+                  const PopupMenuItem(
+                    key: Key('new-folder'),
                     value: 'folder',
-                    enabled: online,
                     child: ListTile(
                       contentPadding: EdgeInsets.zero,
-                      enabled: online,
-                      leading: const Icon(Icons.create_new_folder_outlined),
-                      title: const Text('New folder'),
-                      subtitle: online ? null : const Text(onlineOnlyHint),
+                      leading: Icon(Icons.create_new_folder_outlined),
+                      title: Text('New folder'),
                     ),
                   ),
                   const PopupMenuDivider(),
