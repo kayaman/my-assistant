@@ -3,15 +3,24 @@
  *
  * - .md: the body as the editor holds it (the local copy offline), named '<title>.md'.
  * - .zip: the note at the root and the files it embeds under 'attachments/<name>', the layout
- *   of a vault export (ATTACHMENTS_DIR). Obsidian resolves `![[name]]` by file name anywhere in
- *   the vault, so the embeds work unchanged; only an embed spelled in another case than the
- *   stored file name is rewritten to the exact name, in the downloaded copy only, so it also
- *   resolves on case-sensitive file systems and tools. Files come through the signed-URL API.
+ *   of a vault export (ATTACHMENTS_DIR). Embeds resolve with resolveEmbed from the note's
+ *   folder (M11b), as in the editor. Obsidian resolves `![[name]]` by file name anywhere in
+ *   the vault, so most embeds work unchanged; an embed spelled in another case than the stored
+ *   file name, or by a vault path, is rewritten to the exact name, in the downloaded copy
+ *   only, so it also resolves on case-sensitive file systems and tools. Files come through the
+ *   signed-URL API (or the copy kept offline).
  * - PDF: the body rendered with marked, sanitized with DOMPurify, printed from a hidden iframe
  *   (the user picks "Save as PDF"). `[[wikilinks]]` become plain text (the alias if any),
  *   image embeds use signed URLs, any other embed is a filename line.
  */
-import { ATTACHMENTS_DIR, embedNames, type FileMeta, fenceMask, maskInlineCode } from '@notes/core';
+import {
+  ATTACHMENTS_DIR,
+  embedNames,
+  type FileMeta,
+  fenceMask,
+  maskInlineCode,
+  resolveEmbed,
+} from '@notes/core';
 import DOMPurify from 'dompurify';
 import { strToU8, type Zippable, zipSync } from 'fflate';
 import { Marked, type TokenizerAndRendererExtension, type Tokens } from 'marked';
@@ -37,7 +46,9 @@ export function safeFileName(title: string): string {
 
 export type EmbedKind = { kind: 'image' | 'file'; file: FileMeta } | { kind: 'missing' };
 
-const byName = (files: FileMeta[]) => new Map(files.map((f) => [f.name.toLowerCase(), f]));
+/** The file `![[target]]` in a note of `noteFolder` embeds (packages/core resolveEmbed). */
+const lookup = (files: FileMeta[], noteFolder: string) => (target: string) =>
+  resolveEmbed(target, noteFolder, files);
 
 /** SVG is served as an attachment (it can carry script): never an <img>, as in the editor. */
 const isImage = (f: FileMeta) => {
@@ -46,11 +57,15 @@ const isImage = (f: FileMeta) => {
 };
 
 /** What each embed of the body is, keyed by its lowercased name. */
-export function embedKinds(body: string, files: FileMeta[]): Map<string, EmbedKind> {
-  const index = byName(files);
+export function embedKinds(
+  body: string,
+  files: FileMeta[],
+  noteFolder = '',
+): Map<string, EmbedKind> {
+  const find = lookup(files, noteFolder);
   const out = new Map<string, EmbedKind>();
   for (const name of embedNames(body)) {
-    const file = index.get(name.toLowerCase());
+    const file = find(name);
     out.set(
       name.toLowerCase(),
       file ? { kind: isImage(file) ? 'image' : 'file', file } : { kind: 'missing' },
@@ -60,21 +75,23 @@ export function embedKinds(body: string, files: FileMeta[]): Map<string, EmbedKi
 }
 
 /** The ready files the body embeds, once each, in order of first embed. */
-export function noteAttachments(body: string, files: FileMeta[]): FileMeta[] {
-  const index = byName(files);
-  return embedNames(body)
-    .map((n) => index.get(n.toLowerCase()))
+export function noteAttachments(body: string, files: FileMeta[], noteFolder = ''): FileMeta[] {
+  const find = lookup(files, noteFolder);
+  const out = embedNames(body)
+    .map(find)
     .filter((f): f is FileMeta => !!f && f.status === 'ready');
+  return out.filter((f, i) => out.indexOf(f) === i);
 }
 
 const EMBED = /!\[\[([^\][\n]*)\]\]/g;
 
 /**
- * The body for the zip: an embed (outside code) of one of `files` spelled in another case is
- * rewritten to the stored name; alias and '#…' are kept. Everything else is left as is.
+ * The body for the zip: an embed (outside code) of one of `files` spelled in another case, or
+ * by its vault path, is rewritten to the stored name; alias and '#…' are kept. Everything else
+ * is left as is.
  */
-export function zipBody(body: string, files: FileMeta[]): string {
-  const index = byName(files);
+export function zipBody(body: string, files: FileMeta[], noteFolder = ''): string {
+  const find = lookup(files, noteFolder);
   const lines = body.split('\n');
   const inFence = fenceMask(lines.map((l) => l.replace(/\r$/, '')));
   return lines
@@ -86,7 +103,7 @@ export function zipBody(body: string, files: FileMeta[]): string {
         const inner = line.slice(m.index + 3, m.index + m[0].length - 2);
         const cut = inner.search(/[|#]/);
         const target = (cut < 0 ? inner : inner.slice(0, cut)).trim();
-        const file = index.get(target.toLowerCase());
+        const file = target ? find(target) : undefined;
         if (!file || file.name === target) continue;
         const rest = cut < 0 ? '' : inner.slice(cut);
         out += `${line.slice(last, m.index)}![[${file.name}${rest}]]`;
@@ -322,9 +339,10 @@ export async function downloadZip(
   title: string,
   body: string,
   files: FileMeta[],
+  noteFolder: string,
   fileUrl: (fileId: string) => Promise<string>,
 ): Promise<void> {
-  const attachments = noteAttachments(body, files);
+  const attachments = noteAttachments(body, files, noteFolder);
   const data = await Promise.all(
     attachments.map(async (f) => {
       const res = await fetch(await fileUrl(f.id));
@@ -332,7 +350,7 @@ export async function downloadZip(
       return { name: f.name, data: new Uint8Array(await res.arrayBuffer()) };
     }),
   );
-  const zip = noteZip(title, zipBody(body, attachments), data);
+  const zip = noteZip(title, zipBody(body, attachments, noteFolder), data);
   saveBlob(
     new Blob([zip as Uint8Array<ArrayBuffer>], { type: 'application/zip' }),
     `${safeFileName(title)}.zip`,
@@ -344,10 +362,11 @@ export async function printNote(
   title: string,
   body: string,
   files: FileMeta[],
+  noteFolder: string,
   fileUrl: (fileId: string) => Promise<string>,
   fontUrl: string,
 ): Promise<void> {
-  const kinds = embedKinds(body, files);
+  const kinds = embedKinds(body, files, noteFolder);
   const urls: Record<string, string> = {};
   await Promise.all(
     [...kinds.values()].map(async (k) => {
@@ -366,27 +385,42 @@ export async function printNote(
 
 /**
  * The note menu's Download group. '.md' works offline (the local copy); the zip needs the
- * server; the PDF needs it only for images (unknown files offline: assume it does).
+ * server; the PDF needs it only for images (unknown files offline: assume it does). M11b:
+ * files kept offline on this device (`held`) don't need the server.
  */
 export function downloadItems(o: {
   body: string;
   files: FileMeta[] | undefined;
+  noteFolder?: string;
   offline: boolean;
+  held?: ReadonlySet<string>;
   onMarkdown: () => void;
   onZip: () => void;
   onPdf: () => void;
 }): MenuItem[] {
   const embeds = embedNames(o.body);
-  const hasFiles = o.files ? noteAttachments(o.body, o.files).length > 0 : embeds.length > 0;
-  const hasImages = o.files
-    ? [...embedKinds(o.body, o.files).values()].some((k) => k.kind === 'image')
-    : embeds.length > 0;
+  const folder = o.noteFolder ?? '';
+  const attachments = o.files ? noteAttachments(o.body, o.files, folder) : undefined;
+  const hasFiles = attachments ? attachments.length > 0 : embeds.length > 0;
+  const images = o.files
+    ? [...embedKinds(o.body, o.files, folder).values()].flatMap((k) =>
+        k.kind === 'image' ? [k.file] : [],
+      )
+    : undefined;
+  const hasImages = images ? images.length > 0 : embeds.length > 0;
+  const local = (list: FileMeta[] | undefined) =>
+    !!list && list.every((f) => o.held?.has(f.id) ?? false);
   return [
     { heading: 'Download' },
     { label: 'Markdown (.md)', onSelect: o.onMarkdown },
     ...(hasFiles
-      ? [onlineOnly({ label: 'Markdown with attachments (.zip)', onSelect: o.onZip }, o.offline)]
+      ? [
+          onlineOnly(
+            { label: 'Markdown with attachments (.zip)', onSelect: o.onZip },
+            o.offline && !local(attachments),
+          ),
+        ]
       : []),
-    onlineOnly({ label: 'PDF…', onSelect: o.onPdf }, o.offline && hasImages),
+    onlineOnly({ label: 'PDF…', onSelect: o.onPdf }, o.offline && hasImages && !local(images)),
   ];
 }
