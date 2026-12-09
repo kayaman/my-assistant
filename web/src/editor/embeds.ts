@@ -1,8 +1,10 @@
 /**
  * Live-preview embeds for attachments: on lines without the cursor, `![[name]]` renders as an
- * image, a PDF card, a download chip, or a dimmed chip when no such file exists. Names match
- * case-insensitively (packages/core/src/api.ts). DOM is built with createElement/textContent
- * only, never innerHTML.
+ * image, a PDF card, a download chip, or a dimmed chip when no such file exists. The context
+ * resolves names (M11b: resolveEmbed from the note's folder). A file kept on this device is
+ * read from its local copy (an object URL, revoked when the widget goes); offline, one that
+ * isn't kept shows "Not available offline". DOM is built with createElement/textContent only,
+ * never innerHTML.
  */
 import { syntaxTree } from '@codemirror/language';
 import { type Extension, type Range, StateEffect } from '@codemirror/state';
@@ -15,7 +17,9 @@ import {
   WidgetType,
 } from '@codemirror/view';
 import type { FileMeta } from '@notes/core';
+import { inlineType } from '../files/fileList';
 import { embedTarget, formatBytes } from '../files/upload';
+import { OFFLINE_HINT } from '../offline/ui';
 
 export type FileContext = {
   /** The file `![[name]]` points at, or undefined. */
@@ -26,6 +30,12 @@ export type FileContext = {
   invalidate: (fileId: string) => void;
   /** Open inline in a new tab, or download. */
   open: (file: FileMeta, download: boolean) => void;
+  /** M11b: whether this device keeps a copy of the file (read at each rebuild). */
+  held?: (fileId: string) => boolean;
+  /** M11b: that copy's bytes. */
+  local?: (fileId: string) => Promise<Blob | undefined>;
+  /** M10: the server can't be reached. */
+  offline?: () => boolean;
 };
 export type FileContextRef = { current: FileContext };
 
@@ -36,6 +46,11 @@ export const filesChanged = StateEffect.define<null>();
 const EMBED = /!\[\[([^[\]\n]+)\]\]/g;
 
 type Kind = 'image' | 'pdf' | 'file' | 'missing' | 'pending';
+/** Where the bytes come from: this device, the server, or nowhere right now. */
+type Source = 'local' | 'remote' | 'unavailable';
+
+/** Object URLs made for local copies, revoked when their widget is destroyed. */
+const objectUrls = new WeakMap<HTMLElement, string>();
 
 function kindOf(file: FileMeta | undefined): Kind {
   if (!file) return 'missing';
@@ -58,10 +73,19 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return e;
 }
 
-function button(label: string, onClick: () => void, title?: string): HTMLButtonElement {
+function button(
+  label: string,
+  onClick: () => void,
+  title?: string,
+  disabled = false,
+): HTMLButtonElement {
   const b = el('button', 'cm-embed-btn', label);
   b.type = 'button';
   if (title) b.title = title;
+  if (disabled) {
+    b.disabled = true;
+    b.title = OFFLINE_HINT;
+  }
   // Keep CodeMirror from moving the cursor onto the line (which would hide the widget).
   b.addEventListener('mousedown', (e) => e.preventDefault());
   b.addEventListener('click', (e) => {
@@ -76,6 +100,7 @@ class EmbedWidget extends WidgetType {
     readonly name: string,
     readonly file: FileMeta | undefined,
     readonly kind: Kind,
+    readonly source: Source,
     readonly ctx: FileContextRef,
   ) {
     super();
@@ -85,9 +110,16 @@ class EmbedWidget extends WidgetType {
     return (
       o.name === this.name &&
       o.kind === this.kind &&
+      o.source === this.source &&
       o.file?.id === this.file?.id &&
       o.file?.size === this.file?.size
     );
+  }
+
+  destroy(dom: HTMLElement) {
+    const u = objectUrls.get(dom);
+    if (u) URL.revokeObjectURL(u);
+    objectUrls.delete(dom);
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -101,6 +133,14 @@ class EmbedWidget extends WidgetType {
       return chip;
     }
 
+    const unavailable = this.source === 'unavailable';
+    if (this.kind === 'image' && unavailable) {
+      const chip = el('span', 'cm-embed-chip cm-embed-offline');
+      chip.append(el('span', 'cm-embed-name', file.name), el('small', '', OFFLINE_HINT));
+      chip.title = `“${file.name}” isn’t kept on this device`;
+      return chip;
+    }
+
     if (this.kind === 'image') {
       const wrap = el('span', 'cm-embed cm-embed-image');
       const img = el('img', '');
@@ -109,13 +149,25 @@ class EmbedWidget extends WidgetType {
       img.decoding = 'async';
       img.draggable = false;
       let retried = false;
-      const load = () =>
+      const remote = () =>
         ctx.current
           .url(file.id)
           .then((u) => {
             img.src = u;
           })
           .catch(() => wrap.classList.add('cm-embed-broken'));
+      const fromDevice = async () => {
+        const blob = await ctx.current.local?.(file.id).catch(() => undefined);
+        if (!blob) return false;
+        const u = URL.createObjectURL(new Blob([blob], { type: inlineType(file.contentType) }));
+        objectUrls.set(wrap, u);
+        img.src = u;
+        return true;
+      };
+      const load = async () => {
+        if (this.source === 'local' && !retried && (await fromDevice())) return;
+        await remote();
+      };
       img.addEventListener('load', () => view.requestMeasure());
       img.addEventListener('error', () => {
         // Most likely an expired URL: fetch a fresh one once.
@@ -138,15 +190,15 @@ class EmbedWidget extends WidgetType {
         el('span', 'cm-embed-badge', 'PDF'),
         el('span', 'cm-embed-name', file.name),
         el('span', 'cm-embed-size', formatBytes(file.size)),
-        button('Open', () => ctx.current.open(file, false), 'Open in a new tab'),
-        button('Download', () => ctx.current.open(file, true)),
+        button('Open', () => ctx.current.open(file, false), 'Open in a new tab', unavailable),
+        button('Download', () => ctx.current.open(file, true), undefined, unavailable),
       );
       return card;
     }
 
     const chip = el('span', 'cm-embed-chip cm-embed-file');
     chip.append(
-      button(file.name, () => ctx.current.open(file, true), `Download “${file.name}”`),
+      button(file.name, () => ctx.current.open(file, true), `Download “${file.name}”`, unavailable),
       el('span', 'cm-embed-size', formatBytes(file.size)),
     );
     return chip;
@@ -156,6 +208,11 @@ class EmbedWidget extends WidgetType {
     // Button clicks are ours; other clicks (e.g. on an image) move the cursor there.
     return !!(e.target as HTMLElement | null)?.closest?.('button');
   }
+}
+
+function sourceOf(file: FileMeta | undefined, ctx: FileContext): Source {
+  if (file && ctx.held?.(file.id)) return 'local';
+  return ctx.offline?.() ? 'unavailable' : 'remote';
 }
 
 function activeLines(view: EditorView): Set<number> {
@@ -187,7 +244,7 @@ function build(view: EditorView, ctx: FileContextRef): DecorationSet {
           const file = ctx.current.resolve(name);
           out.push(
             Decoration.replace({
-              widget: new EmbedWidget(name, file, kindOf(file), ctx),
+              widget: new EmbedWidget(name, file, kindOf(file), sourceOf(file, ctx.current), ctx),
             }).range(start, start + m[0].length),
           );
         }

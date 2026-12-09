@@ -106,6 +106,19 @@
   text-decoration-thickness: 1px;
   text-underline-offset: 0.2em;
 }
+/* M11b: offline, and the file isn't kept on this device. */
+.editor-host .cm-embed-offline {
+  background: transparent;
+  border: 1px dashed var(--rule);
+  color: var(--muted);
+}
+.editor-host .cm-embed-offline small {
+  font-size: 0.75rem;
+}
+.editor-host .cm-embed-btn:disabled {
+  color: var(--muted);
+  cursor: default;
+}
 .editor-host .cm-embed-uploading {
   color: var(--ink-2);
 }
