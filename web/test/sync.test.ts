@@ -1,8 +1,10 @@
 import 'fake-indexeddb/auto';
+import type { Note } from '@notes/core';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ForbiddenError } from '../src/api';
+import { ForbiddenError, PathTakenError } from '../src/api';
 import type { Draft } from '../src/drafts';
+import { UNDO_GRACE_MS } from '../src/offline/outbox';
 import { type LocalStore, openLocalStore } from '../src/offline/store';
 import {
   type ChannelLike,
@@ -796,5 +798,988 @@ describe('sync engine: several tabs share one outbox', () => {
     expect(b.timers.length).toBe(1);
     a.engine.dispose();
     b.engine.dispose();
+  });
+});
+
+describe('fake server: folders', () => {
+  it('creates every ancestor and adopts the stored casing', async () => {
+    const s = new FakeServer('v');
+    expect(await s.createFolder('v', { path: 'Foo/Bar/Baz' })).toEqual({ path: 'Foo/Bar/Baz' });
+    expect([...s.folders].sort()).toEqual(['Foo', 'Foo/Bar', 'Foo/Bar/Baz']);
+    expect(await s.createFolder('v', { path: 'foo/bar/Qux' })).toEqual({ path: 'Foo/Bar/Qux' });
+    expect(await s.createFolder('v', { path: 'foo' })).toEqual({ path: 'Foo' });
+    expect([...s.folders].sort()).toEqual(['Foo', 'Foo/Bar', 'Foo/Bar/Baz', 'Foo/Bar/Qux']);
+  });
+
+  it('deletes a folder case-insensitively', async () => {
+    const s = new FakeServer('v');
+    await s.createFolder('v', { path: 'Foo' });
+    await s.deleteFolder('v', 'foo');
+    expect([...s.folders]).toEqual([]);
+  });
+});
+
+describe('structure replay', () => {
+  /** Online first sync (notes held locally), then offline. */
+  async function offline(...paths: string[]) {
+    const t = setup();
+    const notes = paths.map((p) => t.server.add(p, `${p} body`));
+    await t.engine.sync();
+    t.net.online = false;
+    return { ...t, notes };
+  }
+  const back = async (t: { net: { online: boolean }; server: FakeServer; engine: SyncEngine }) => {
+    t.net.online = true;
+    t.server.calls = [];
+    await t.engine.sync();
+  };
+  const saves = (s: FakeServer) => s.calls.filter((c) => c.op === 'save').map((c) => c.args);
+
+  it('own rename replays after the text of a note linking to it', async () => {
+    const t = await offline('A.md', 'B.md');
+    const [a, b] = t.notes as [Note, Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'A2.md');
+    await t.engine.save('v', b.id, 1, 'links to [[A2]]');
+    await back(t);
+    expect(saves(t.server)).toEqual([
+      ['v', b.id, 1, 'links to [[A2]]'],
+      ['v', a.id, 1, 'A.md body', 'A2.md'],
+    ]);
+    expect(t.events).toContainEqual({
+      kind: 'moved',
+      vaultId: 'v',
+      noteId: a.id,
+      path: 'A2.md',
+      requested: 'A2.md',
+    });
+    expect(await t.store.outbox()).toEqual([]);
+    expect(t.engine.status).toMatchObject({ pending: 0 });
+  });
+
+  it('delete of a note changed elsewhere keeps it and emits kept', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueDelete('v', a.id, { version: 1, path: 'A.md' });
+    t.server.edit(a.id, 'theirs');
+    await back(t);
+    expect(t.server.notes.get(a.id)?.body).toBe('theirs');
+    expect(t.events).toContainEqual({
+      kind: 'kept',
+      vaultId: 'v',
+      note: expect.objectContaining({ id: a.id, version: 2, body: 'theirs' }),
+    });
+    expect(await t.store.getNote('v', a.id)).toMatchObject({ version: 2, body: 'theirs' });
+    expect(await t.store.outbox()).toEqual([]);
+    expect(t.engine.status).toMatchObject({ pending: 0 });
+  });
+
+  it('delete of a note already gone is done', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueDelete('v', a.id, { version: 1, path: 'A.md' });
+    t.server.trash(a.id);
+    await back(t);
+    expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+    expect(await t.store.getNote('v', a.id)).toBeUndefined();
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('a replayed delete trashes the note and emits gone', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueDelete('v', a.id, { version: 1, path: 'A.md' });
+    await back(t);
+    expect(t.server.calls.find((c) => c.op === 'delete')?.args).toEqual(['v', a.id, 1]);
+    expect(t.server.notes.has(a.id)).toBe(false);
+    expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+    expect(await t.store.getNote('v', a.id)).toBeUndefined();
+  });
+
+  it('rename to a taken path is numbered and emits moved with requested', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'x.md');
+    t.server.add('x.md', 'someone else’s');
+    await back(t);
+    expect(t.server.notes.get(a.id)?.path).toBe('x 2.md');
+    expect(t.events).toContainEqual({
+      kind: 'moved',
+      vaultId: 'v',
+      noteId: a.id,
+      path: 'x 2.md',
+      requested: 'x.md',
+    });
+    expect(await t.store.getNote('v', a.id)).toMatchObject({ path: 'x 2.md', version: 2 });
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('rename conflicting with a rename elsewhere drops ours', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    t.server.rename(a.id, 'Theirs.md');
+    await back(t);
+    expect(t.server.notes.get(a.id)).toMatchObject({ path: 'Theirs.md', version: 2 });
+    expect(saves(t.server)).toHaveLength(1);
+    expect(t.events.filter((e) => e.kind === 'moved')).toEqual([]);
+    expect(await t.store.getNote('v', a.id)).toMatchObject({ path: 'Theirs.md' });
+    expect(await t.store.outbox()).toEqual([]);
+    expect(t.engine.status).toMatchObject({ pending: 0 });
+  });
+
+  it('rename conflicting with an edit elsewhere retries on the current version', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    t.server.edit(a.id, 'theirs');
+    await back(t);
+    expect(t.server.notes.get(a.id)).toMatchObject({ body: 'theirs', path: 'Mine.md' });
+    expect(saves(t.server)).toEqual([
+      ['v', a.id, 1, 'A.md body', 'Mine.md'],
+      ['v', a.id, 2, 'theirs', 'Mine.md'],
+    ]);
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('a rename whose base path is the fallback retries on a conflict instead of dropping', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'Recovered note.md' }, 'Mine.md');
+    t.server.edit(a.id, 'theirs');
+    await back(t);
+    expect(t.server.notes.get(a.id)).toMatchObject({ body: 'theirs', path: 'Mine.md' });
+  });
+
+  it('a second conflict on a rename rebases it and leaves it for the next run', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    t.server.edit(a.id, 'theirs');
+    const real = t.server.saveNote.bind(t.server);
+    let n = 0;
+    t.server.saveNote = async (v, id, version, req) => {
+      if (++n === 2) t.server.edit(a.id, 'theirs again'); // races our retry
+      return real(v, id, version, req);
+    };
+    await back(t);
+    expect(saves(t.server)).toHaveLength(2);
+    expect((await t.store.outbox()).map((i) => i.entry)).toEqual([
+      { kind: 'save', noteId: a.id, baseVersion: 3, basePath: 'A.md', path: 'Mine.md' },
+    ]);
+    expect(t.engine.status).toMatchObject({ pending: 1 });
+    t.server.saveNote = real;
+    await back(t);
+    expect(t.server.notes.get(a.id)).toMatchObject({ body: 'theirs again', path: 'Mine.md' });
+  });
+
+  it('edit + rename of one note sends two PUTs, text first', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.save('v', a.id, 1, 'mine');
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'A2.md');
+    await back(t);
+    expect(saves(t.server)).toEqual([
+      ['v', a.id, 1, 'mine'],
+      ['v', a.id, 2, 'mine', 'A2.md'],
+    ]);
+    expect(t.server.notes.get(a.id)).toMatchObject({ body: 'mine', path: 'A2.md', version: 3 });
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('a text conflict keeps the pending rename, which still goes', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.save('v', a.id, 1, 'mine');
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'A2.md');
+    t.server.edit(a.id, 'theirs');
+    await back(t);
+    expect(t.drafts.get(`v/${a.id}`)).toMatchObject({ body: 'mine' });
+    expect(t.events).toContainEqual(expect.objectContaining({ kind: 'conflict', noteId: a.id }));
+    expect(t.server.notes.get(a.id)).toMatchObject({ body: 'theirs', path: 'A2.md' });
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('a text conflict with a rename elsewhere drops our rename too', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.save('v', a.id, 1, 'mine');
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'A2.md');
+    t.server.rename(a.id, 'Theirs.md');
+    await back(t);
+    expect(t.drafts.get(`v/${a.id}`)).toMatchObject({ body: 'mine' });
+    expect(t.server.notes.get(a.id)).toMatchObject({ path: 'Theirs.md', version: 2 });
+    expect(saves(t.server)).toHaveLength(1);
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('a rename without the base text held starts from the server’s note', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'A2.md');
+    await t.store.deleteNotes('v', [a.id]);
+    await back(t);
+    expect(t.server.ops().slice(0, 2)).toEqual(['get', 'save']);
+    expect(t.server.notes.get(a.id)).toMatchObject({ body: 'A.md body', path: 'A2.md' });
+  });
+
+  it('create renamed offline posts once at the final path', async () => {
+    const t = await offline();
+    await t.engine.create('v', 'New.md', 'x');
+    await t.store.queueMove('v', 'tmp-1', { version: 0, path: 'New.md' }, 'Final.md');
+    await back(t);
+    expect(t.server.calls.filter((c) => c.op === 'create').map((c) => c.args)).toEqual([
+      ['v', 'Final.md', 'x'],
+    ]);
+    expect(saves(t.server)).toEqual([]);
+    expect([...t.server.notes.values()].map((n) => n.path)).toEqual(['Final.md']);
+  });
+
+  it('created then deleted offline sends nothing', async () => {
+    const t = await offline();
+    await t.engine.create('v', 'New.md', 'x');
+    await t.store.queueDelete('v', 'tmp-1', { version: 0, path: 'New.md' });
+    await back(t);
+    expect(t.server.ops().filter((o) => o !== 'tree' && o !== 'batch')).toEqual([]);
+    expect(await t.store.outbox()).toEqual([]);
+    expect(await t.store.getNote('v', 'tmp-1')).toBeUndefined();
+    expect(t.engine.status).toMatchObject({ pending: 0 });
+  });
+
+  it('mkdir then a create inside it: folder POST comes first', async () => {
+    const t = await offline();
+    await t.store.queueFolder('v', 'mkdir', 'Proj');
+    await t.engine.create('v', 'Proj/a.md', 'x');
+    await back(t);
+    expect(t.server.ops().filter((o) => o === 'createFolder' || o === 'create')).toEqual([
+      'createFolder',
+      'create',
+    ]);
+    expect(t.server.folders.has('Proj')).toBe(true);
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('rmdir of a folder someone filled is dropped quietly', async () => {
+    const t = setup();
+    t.server.folders.add('Old');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.store.queueFolder('v', 'rmdir', 'Old');
+    t.server.add('Old/n.md', 'new');
+    await back(t);
+    expect(t.server.ops()).toContain('deleteFolder');
+    expect(t.server.folders.has('Old')).toBe(true);
+    expect(t.events.filter((e) => e.kind === 'failed')).toEqual([]);
+    expect(await t.store.outbox()).toEqual([]);
+    expect(t.engine.status).toMatchObject({ pending: 0, failed: 0 });
+  });
+
+  it('saved text 404 recreates at the desired path and emits recreated', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.save('v', a.id, 1, 'offline text');
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Moved.md');
+    t.server.trash(a.id);
+    await back(t);
+    const made = [...t.server.notes.values()];
+    expect(made.map((n) => [n.path, n.body])).toEqual([['Moved.md', 'offline text']]);
+    expect(t.events).toContainEqual({
+      kind: 'recreated',
+      vaultId: 'v',
+      tempId: a.id,
+      note: made[0],
+    });
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('a delete queued while its create is in flight still deletes the new note', async () => {
+    const t = await offline();
+    await t.engine.create('v', 'New.md', 'x');
+    const create = t.server.createNote.bind(t.server);
+    t.server.createNote = async (v, req) => {
+      await t.store.queueDelete('v', 'tmp-1', { version: 0, path: 'New.md' });
+      return create(v, req);
+    };
+    await back(t);
+    expect(t.server.ops().filter((o) => o === 'create' || o === 'delete')).toEqual([
+      'create',
+      'delete',
+    ]);
+    expect([...t.server.notes.values()]).toEqual([]);
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('a rename queued while its create is in flight is sent after it', async () => {
+    const t = await offline();
+    await t.engine.create('v', 'New.md', 'x');
+    const create = t.server.createNote.bind(t.server);
+    t.server.createNote = async (v, req) => {
+      await t.store.queueMove('v', 'tmp-1', { version: 0, path: 'New.md' }, 'Later.md');
+      await t.store.queueSave('v', 'tmp-1', 0, 'x y');
+      return create(v, req);
+    };
+    await back(t);
+    expect([...t.server.notes.values()].map((n) => [n.path, n.body])).toEqual([
+      ['Later.md', 'x y'],
+    ]);
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('a create numbered on path_taken is not renamed back afterwards', async () => {
+    const t = await offline();
+    await t.engine.create('v', 'Idea.md', 'x');
+    t.server.add('Idea.md', 'theirs');
+    await back(t);
+    expect(saves(t.server)).toEqual([]);
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  /** A rename that meets an edit elsewhere; `during` runs while its retry PUT is out. */
+  async function retriedMove(during: (t: Awaited<ReturnType<typeof offline>>) => Promise<void>) {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    t.server.edit(a.id, 'theirs');
+    const real = t.server.saveNote.bind(t.server);
+    let n = 0;
+    t.server.saveNote = async (v, id, version, req) => {
+      if (++n === 2) await during(t);
+      return real(v, id, version, req);
+    };
+    return { ...t, a, real };
+  }
+
+  it('text typed during a retried move is not rebased over their edit', async () => {
+    const t = await retriedMove((t) => t.store.queueSave('v', t.notes[0]?.id ?? '', 1, 'typed'));
+    await back(t);
+    expect(t.server.notes.get(t.a.id)).toMatchObject({ body: 'theirs', path: 'Mine.md' });
+    expect(t.drafts.get(`v/${t.a.id}`)).toMatchObject({ body: 'typed' });
+    expect(t.events).toContainEqual(expect.objectContaining({ kind: 'conflict', noteId: t.a.id }));
+  });
+
+  it('a delete queued during a retried move meets their edit and keeps the note', async () => {
+    const t = await retriedMove((t) =>
+      t.store.queueDelete('v', t.notes[0]?.id ?? '', { version: 1, path: 'A.md' }),
+    );
+    await back(t);
+    expect(t.server.notes.get(t.a.id)).toMatchObject({ body: 'theirs', path: 'Mine.md' });
+    expect(t.events).toContainEqual(expect.objectContaining({ kind: 'kept' }));
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('text typed during a second conflict on a move is not rebased either', async () => {
+    const t = await retriedMove(async (t) => {
+      const id = t.notes[0]?.id ?? '';
+      t.server.edit(id, 'theirs again');
+      await t.store.queueSave('v', id, 1, 'typed');
+    });
+    await back(t);
+    expect((await t.store.outbox()).map((i) => i.entry)).toEqual([
+      {
+        kind: 'save',
+        noteId: t.a.id,
+        baseVersion: 1,
+        basePath: 'A.md',
+        path: 'Mine.md',
+        body: 'typed',
+      },
+    ]);
+    t.server.saveNote = t.real;
+    await back(t);
+    expect(t.server.notes.get(t.a.id)).toMatchObject({ body: 'theirs again', path: 'Mine.md' });
+    expect(t.drafts.get(`v/${t.a.id}`)).toMatchObject({ body: 'typed' });
+  });
+
+  it('a delete queued during a second conflict on a move keeps their note', async () => {
+    const t = await retriedMove(async (t) => {
+      const id = t.notes[0]?.id ?? '';
+      t.server.edit(id, 'theirs again');
+      await t.store.queueDelete('v', id, { version: 1, path: 'A.md' });
+    });
+    await back(t);
+    t.server.saveNote = t.real;
+    await back(t);
+    expect(t.server.notes.get(t.a.id)).toMatchObject({ body: 'theirs again' });
+    expect(t.events).toContainEqual(expect.objectContaining({ kind: 'kept' }));
+  });
+
+  it('moved carries the path the server stored', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    const real = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async (v, id, version, req) => {
+      const r = await real(v, id, version, req);
+      return r.kind === 'saved' ? { ...r, meta: { ...r.meta, path: 'MINE.md' } } : r;
+    };
+    await back(t);
+    expect(t.events).toContainEqual(
+      expect.objectContaining({ kind: 'moved', path: 'MINE.md', requested: 'Mine.md' }),
+    );
+  });
+
+  it('failedFor gives the held text for a refused move', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    t.server.saveNote = async () => {
+      throw new ForbiddenError(403, 'forbidden');
+    };
+    await back(t);
+    expect((await t.engine.failedFor('v', a.id)).map((f) => f.body)).toEqual(['A.md body']);
+  });
+
+  it('a refused folder entry is failed; discarding it removes it without a fetch', async () => {
+    const t = await offline();
+    await t.store.queueFolder('v', 'mkdir', 'Proj');
+    t.server.createFolder = async () => {
+      throw new ForbiddenError(403, 'forbidden');
+    };
+    await back(t);
+    const [item] = await t.store.outbox();
+    expect(item?.failed).toMatchObject({ status: 403 });
+    expect(t.engine.status).toMatchObject({ pending: 0, failed: 1 });
+    t.server.calls = [];
+    expect(await t.engine.discardFailed('v', item?.seq ?? -1)).toBeUndefined();
+    expect(t.server.ops()).toEqual([]);
+    expect(await t.store.outbox()).toEqual([]);
+    expect(t.engine.status).toMatchObject({ pending: 0, failed: 0 });
+  });
+});
+
+describe('structure while offline', () => {
+  /** Online first sync (notes held locally), then offline. */
+  async function offline(...paths: string[]) {
+    const t = setup();
+    const notes = paths.map((p) => t.server.add(p, `${p} body`));
+    await t.engine.sync();
+    t.net.online = false;
+    return { ...t, notes };
+  }
+  const paths = async (e: SyncEngine) =>
+    ((await e.readTree('v'))?.notes ?? []).map((n) => n.path).sort();
+  const writes = (s: FakeServer) => s.ops().filter((o) => o !== 'tree' && o !== 'batch');
+
+  it('move offline moves the note in readTree at once', async () => {
+    const t = await offline('A.md', 'B.md');
+    const [a] = t.notes as [Note];
+    let trees = 0;
+    t.engine.onTree(() => trees++);
+    t.server.calls = [];
+    expect(await t.engine.move('v', a.id, 1, ' Proj//A2.md ')).toEqual({ kind: 'queued' });
+    expect(t.server.ops()).toEqual([]);
+    expect(await paths(t.engine)).toEqual(['B.md', 'Proj/A2.md']);
+    expect((await t.engine.readTree('v'))?.folders).toContain('Proj');
+    expect((await t.engine.readNote('v', a.id))?.note).toMatchObject({
+      path: 'Proj/A2.md',
+      title: 'A2',
+      body: 'A.md body',
+    });
+    // The local copy keeps the server's path: the overlay lives in the reads.
+    expect((await t.store.getNote('v', a.id))?.path).toBe('A.md');
+    expect(trees).toBeGreaterThan(0);
+    expect(t.engine.status).toMatchObject({ pending: 1 });
+  });
+
+  it('move of an open note with queued text keeps one record', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.save('v', a.id, 1, 'mine');
+    await t.engine.move('v', a.id, 1, 'A2.md');
+    await t.engine.save('v', a.id, 1, 'mine, more');
+    const out = await t.store.outbox();
+    expect(out.map((i) => i.entry)).toEqual([
+      {
+        kind: 'save',
+        noteId: a.id,
+        baseVersion: 1,
+        basePath: 'A.md',
+        body: 'mine, more',
+        path: 'A2.md',
+      },
+    ]);
+    expect((await t.engine.readNote('v', a.id))?.note).toMatchObject({
+      path: 'A2.md',
+      body: 'mine, more',
+    });
+  });
+
+  it('case-only rename is allowed', async () => {
+    const t = await offline('notes.md');
+    const [a] = t.notes as [Note];
+    expect(await t.engine.move('v', a.id, 1, 'Notes.md')).toEqual({ kind: 'queued' });
+    expect(await paths(t.engine)).toEqual(['Notes.md']);
+    t.net.online = true;
+    await t.engine.sync();
+    expect(t.server.notes.get(a.id)?.path).toBe('Notes.md');
+  });
+
+  it('move onto another note’s path is refused locally', async () => {
+    const t = await offline('A.md', 'B.md');
+    const [a] = t.notes as [Note];
+    await expect(t.engine.move('v', a.id, 1, 'b.md')).rejects.toBeInstanceOf(PathTakenError);
+    // Also onto a note created offline, or moved there offline.
+    await t.engine.create('v', 'C.md', 'x');
+    await expect(t.engine.move('v', a.id, 1, 'C.md')).rejects.toBeInstanceOf(PathTakenError);
+    expect(await t.store.outbox()).toHaveLength(1);
+    await expect(t.engine.move('v', a.id, 1, 'Bad?.md')).rejects.toMatchObject({
+      status: 400,
+      code: 'invalid_path',
+    });
+  });
+
+  it('trash offline hides the note; undoTrash brings it back with its text', async () => {
+    const t = await offline('A.md', 'B.md');
+    const [a] = t.notes as [Note];
+    await t.engine.save('v', a.id, 1, 'mine');
+    expect(await t.engine.hasUnsentText('v', a.id)).toBe(true);
+    expect(await t.engine.trash('v', a.id, 1)).toEqual({ kind: 'queued' });
+    expect(await paths(t.engine)).toEqual(['B.md']);
+    expect(await t.engine.undoTrash('v', a.id)).toBe(true);
+    expect(await paths(t.engine)).toEqual(['A.md', 'B.md']);
+    expect((await t.engine.readNote('v', a.id))?.note.body).toBe('mine');
+    expect(await t.engine.undoTrash('v', a.id)).toBe(false);
+  });
+
+  /** Holds the fake server's DELETE until `release`; `sent` resolves once it is out. */
+  function holdDelete(server: FakeServer) {
+    let release = () => {};
+    let sent = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const out = new Promise<void>((r) => {
+      sent = r;
+    });
+    const real = server.deleteNote.bind(server);
+    server.deleteNote = async (...args: Parameters<FakeServer['deleteNote']>) => {
+      sent();
+      await gate;
+      return real(...args);
+    };
+    return { release, out };
+  }
+
+  it('undo never races a delete already being sent', async () => {
+    const t = setup({ shared: tabs() });
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.trash('v', a.id, 1);
+    const held = holdDelete(t.server);
+    t.net.online = true;
+    const run = t.engine.sync();
+    await held.out;
+    const undo = t.engine.undoTrash('v', a.id);
+    held.release();
+    await run;
+    // The DELETE went: nothing to take back locally (the UI restores from the server trash).
+    expect(await undo).toBe(false);
+    expect(t.server.notes.has(a.id)).toBe(false);
+    expect(await t.store.outbox()).toEqual([]);
+    expect(await paths(t.engine)).toEqual([]);
+  });
+
+  it('undo waits for a delete being sent in this tab, without Web Locks', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.trash('v', a.id, 1);
+    const held = holdDelete(t.server);
+    t.net.online = true;
+    const run = t.engine.sync();
+    await held.out;
+    const undo = t.engine.undoTrash('v', a.id);
+    held.release();
+    await run;
+    expect(await undo).toBe(false);
+    expect(t.server.notes.has(a.id)).toBe(false);
+    expect(await t.store.outbox()).toEqual([]);
+    expect(await paths(t.engine)).toEqual([]);
+  });
+
+  it('text typed while a delete is being sent survives as a new note', async () => {
+    const t = setup({ shared: tabs() });
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.trash('v', a.id, 1);
+    const held = holdDelete(t.server);
+    t.net.online = true;
+    const run = t.engine.sync();
+    await held.out;
+    // Another tab still had the note open and typed into it.
+    await t.engine.save('v', a.id, 1, 'typed meanwhile');
+    held.release();
+    await run;
+    await t.engine.sync();
+    expect(t.events).not.toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+    expect(await t.store.outbox()).toEqual([]);
+    expect([...t.server.notes.values()].map((n) => n.body)).toEqual(['typed meanwhile']);
+    expect(t.events).toContainEqual(expect.objectContaining({ kind: 'recreated', tempId: a.id }));
+  });
+
+  it('online move never sends held text older than the version it was given', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.server.edit(a.id, 'theirs'); // v2, not pulled yet
+    const r = await t.engine.move('v', a.id, 2, 'B.md');
+    expect(r).toMatchObject({ kind: 'moved', meta: { path: 'B.md', version: 3 } });
+    expect(t.server.notes.get(a.id)).toMatchObject({ body: 'theirs', path: 'B.md' });
+  });
+
+  it('online trash clears the draft and tells the other tabs the note is gone', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.drafts.set(`v/${a.id}`, { body: 'x', baseVersion: 1, savedAt: '' });
+    expect(await t.engine.trash('v', a.id, 1)).toEqual({ kind: 'deleted' });
+    expect(t.drafts.has(`v/${a.id}`)).toBe(false);
+    expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+  });
+
+  it('undo of a note made offline survives a sync tick (R11)', async () => {
+    const t = await offline();
+    const n = await t.engine.create('v', 'New.md', 'draft');
+    expect(await t.engine.trash('v', n.id, 0)).toEqual({ kind: 'queued' });
+    // A tick inside the Undo window (online it starts at once) keeps the only copy.
+    t.net.online = true;
+    t.clock.now += UNDO_GRACE_MS - 1;
+    await t.engine.sync();
+    expect(writes(t.server)).toEqual([]);
+    expect(await t.engine.undoTrash('v', n.id)).toBe(true);
+    expect((await t.engine.readNote('v', n.id))?.note.body).toBe('draft');
+    // Online, the undo's own tick sends the create.
+    await t.engine.idle();
+    expect([...t.server.notes.values()].map((x) => x.body)).toEqual(['draft']);
+    expect(await paths(t.engine)).toEqual(['New.md']);
+  });
+
+  it('a note made offline and deleted is dropped once the Undo window has passed', async () => {
+    const t = await offline();
+    const n = await t.engine.create('v', 'New.md', 'draft');
+    await t.engine.trash('v', n.id, 0);
+    t.net.online = true;
+    t.clock.now += UNDO_GRACE_MS;
+    await t.engine.sync();
+    expect(await t.store.outbox()).toEqual([]);
+    expect(await t.store.getNote('v', n.id)).toBeUndefined();
+    expect(writes(t.server)).toEqual([]);
+    expect(await t.engine.undoTrash('v', n.id)).toBe(false);
+  });
+
+  it('undo of a queued delete restores text and sends nothing', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    expect(await t.engine.hasUnsentText('v', a.id)).toBe(false);
+    await t.engine.trash('v', a.id, 1);
+    expect(await t.engine.undoTrash('v', a.id)).toBe(true);
+    expect((await t.engine.readNote('v', a.id))?.note.body).toBe('A.md body');
+    expect(await t.store.outbox()).toEqual([]);
+    t.net.online = true;
+    t.server.calls = [];
+    await t.engine.sync();
+    expect(writes(t.server)).toEqual([]);
+    expect(t.server.notes.has(a.id)).toBe(true);
+  });
+
+  it('deleteFolder offline refuses a folder with a note in the overlay', async () => {
+    const t = await offline('A.md', 'Old/B.md');
+    const [a] = t.notes as [Note];
+    await t.engine.move('v', a.id, 1, 'Proj/A.md');
+    await expect(t.engine.deleteFolder('v', 'proj')).rejects.toMatchObject({
+      status: 409,
+      code: 'folder_not_empty',
+    });
+    await t.engine.createFolder('v', 'Empty/Inner');
+    await expect(t.engine.deleteFolder('v', 'Empty')).rejects.toMatchObject({
+      code: 'folder_not_empty',
+    });
+    expect(await t.engine.deleteFolder('v', 'Empty/Inner')).toBe('queued');
+    // The pending mkdir and the rmdir cancel out.
+    expect((await t.store.outbox()).map((i) => i.entry.kind)).toEqual(['save']);
+    expect((await t.engine.readTree('v'))?.folders).not.toContain('Empty/Inner');
+  });
+
+  it('createFolder offline shows the folder and its ancestors', async () => {
+    const t = await offline('A.md');
+    expect(await t.engine.createFolder('v', ' a/b//c ')).toBe('queued');
+    expect((await t.engine.readTree('v'))?.folders).toEqual(['a', 'a/b', 'a/b/c']);
+    expect((await t.store.outbox()).map((i) => i.entry)).toEqual([
+      { kind: 'mkdir', path: 'a/b/c' },
+    ]);
+    await expect(t.engine.createFolder('v', 'x.md')).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('deleteFolder offline hides a folder the server has', async () => {
+    const t = setup();
+    t.server.folders.add('Old');
+    await t.engine.sync();
+    t.net.online = false;
+    expect(await t.engine.deleteFolder('v', 'Old')).toBe('queued');
+    expect((await t.engine.readTree('v'))?.folders).toEqual([]);
+    t.net.online = true;
+    await t.engine.sync();
+    expect(t.server.folders.size).toBe(0);
+  });
+
+  it('pending count counts folder entries', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.createFolder('v', 'P');
+    await t.engine.move('v', a.id, 1, 'P/A.md');
+    expect(t.engine.status).toMatchObject({ pending: 2 });
+  });
+
+  it('a poll does not undo a pending move', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.move('v', a.id, 1, 'A2.md');
+    await t.engine.createFolder('v', 'P');
+    t.server.edit(a.id, 'theirs');
+    t.net.online = true;
+    await t.engine.pullVault('v');
+    expect(await paths(t.engine)).toEqual(['A2.md']);
+    expect((await t.engine.readTree('v'))?.folders).toEqual(['P']);
+  });
+
+  it('online with nothing queued, moves and trashes go straight to the server', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    const b = t.server.add('B.md', 'beta');
+    await t.engine.sync();
+    t.server.calls = [];
+    const r = await t.engine.move('v', a.id, 1, 'Proj/A.md');
+    expect(r).toMatchObject({ kind: 'moved', meta: { path: 'Proj/A.md', version: 2 } });
+    expect(t.server.calls.map((c) => c.args)).toEqual([['v', a.id, 1, 'alpha', 'Proj/A.md']]);
+    expect(await paths(t.engine)).toEqual(['B.md', 'Proj/A.md']);
+    expect(await t.engine.move('v', a.id, 1, 'X.md')).toMatchObject({
+      kind: 'conflict',
+      current: { version: 2 },
+    });
+    expect(await t.engine.trash('v', b.id, 1)).toEqual({ kind: 'deleted' });
+    expect(t.server.notes.has(b.id)).toBe(false);
+    expect(await paths(t.engine)).toEqual(['Proj/A.md']);
+    expect(await t.engine.createFolder('v', 'F')).toBe('created');
+    expect((await t.engine.readTree('v'))?.folders).toContain('F');
+    expect(await t.engine.deleteFolder('v', 'F')).toBe('deleted');
+    expect((await t.engine.readTree('v'))?.folders).not.toContain('F');
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('a note whose change failed is blocked: no move or trash folds into it', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.save('v', a.id, 1, 'mine');
+    t.net.online = true;
+    const realSave = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async () => {
+      throw new ForbiddenError(403, 'forbidden');
+    };
+    await t.engine.sync();
+    t.server.saveNote = realSave;
+    expect(await t.engine.blocked('v', a.id)).toBe(true);
+    const before = await t.store.outbox();
+    await expect(t.engine.move('v', a.id, 1, 'A2.md')).rejects.toThrow(
+      'Resolve this note’s unsent change first',
+    );
+    await expect(t.engine.trash('v', a.id, 1)).rejects.toThrow(
+      'Resolve this note’s unsent change first',
+    );
+    expect(await t.store.outbox()).toEqual(before);
+    // The store itself never folds a move or delete into the failed record either.
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'A2.md');
+    await t.store.queueDelete('v', a.id, { version: 1, path: 'A.md' });
+    const after = await t.store.outbox();
+    expect(after[0]).toEqual(before[0]);
+    expect(after.slice(1).every((i) => !i.failed)).toBe(true);
+    expect(await t.engine.blocked('v', 'other')).toBe(false);
+  });
+});
+
+describe('replay write-backs never lose what was queued meanwhile', () => {
+  /** Online first sync (notes held locally), then offline. */
+  async function offline(...paths: string[]) {
+    const t = setup();
+    const notes = paths.map((p) => t.server.add(p, `${p} body`));
+    await t.engine.sync();
+    t.net.online = false;
+    return { ...t, notes };
+  }
+  const back = async (t: { net: { online: boolean }; server: FakeServer; engine: SyncEngine }) => {
+    t.net.online = true;
+    t.server.calls = [];
+    await t.engine.sync();
+  };
+
+  /**
+   * Once armed, the engine's next call into the store completes and then `during` runs
+   * before the engine sees the result: the worst moment for an autosave to commit (after a
+   * read the engine might act on, before its write-back).
+   */
+  function afterNextStoreCall(store: LocalStore, during: () => Promise<void>) {
+    let armed = false;
+    const s = store as unknown as Record<string, unknown>;
+    for (const [k, real] of Object.entries(s)) {
+      if (typeof real !== 'function' || k === 'close') continue;
+      s[k] = async (...args: unknown[]) => {
+        const r = await (real as (...a: unknown[]) => Promise<unknown>)(...args);
+        if (armed) {
+          armed = false;
+          await during();
+        }
+        return r;
+      };
+    }
+    return () => {
+      armed = true;
+    };
+  }
+
+  /** The text is on the server, still queued, or kept as a draft. */
+  async function kept(t: Awaited<ReturnType<typeof offline>>, text: string): Promise<boolean> {
+    const queued = (await t.store.outbox()).some((i) => 'body' in i.entry && i.entry.body === text);
+    const sent = [...t.server.notes.values()].some((n) => n.body === text);
+    const draft = [...t.drafts.values()].some((d) => d.body === text);
+    return queued || sent || draft;
+  }
+
+  it('a move dropped for a rename elsewhere keeps text typed as it is dropped', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    t.server.rename(a.id, 'Theirs.md');
+    const arm = afterNextStoreCall(t.store, () => t.store.queueSave('v', a.id, 1, 'typed'));
+    const real = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async (...args) => {
+      const r = await real(...args);
+      if (args[3].path !== undefined) arm();
+      return r;
+    };
+    await back(t);
+    expect(t.server.notes.get(a.id)).toMatchObject({ path: 'Theirs.md' });
+    expect(await kept(t, 'typed')).toBe(true);
+  });
+
+  it('a move rebased after a second conflict keeps text typed as it is rebased', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueMove('v', a.id, { version: 1, path: 'A.md' }, 'Mine.md');
+    t.server.edit(a.id, 'theirs');
+    const arm = afterNextStoreCall(t.store, () => t.store.queueSave('v', a.id, 1, 'typed'));
+    const real = t.server.saveNote.bind(t.server);
+    let n = 0;
+    t.server.saveNote = async (...args) => {
+      if (++n === 2) t.server.edit(a.id, 'theirs again'); // races our retry
+      const r = await real(...args);
+      if (n === 2) arm();
+      return r;
+    };
+    await back(t);
+    expect(await kept(t, 'typed')).toBe(true);
+  });
+
+  it('a text conflict keeps text typed as the conflict is written back', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.save('v', a.id, 1, 'mine');
+    t.server.edit(a.id, 'theirs');
+    const arm = afterNextStoreCall(t.store, () => t.store.queueSave('v', a.id, 1, 'typed'));
+    const real = t.server.saveNote.bind(t.server);
+    let n = 0;
+    t.server.saveNote = async (...args) => {
+      const r = await real(...args);
+      if (++n === 1) arm();
+      return r;
+    };
+    await back(t);
+    expect(await kept(t, 'typed')).toBe(true);
+    expect(t.server.notes.get(a.id)).toMatchObject({ body: 'theirs' });
+  });
+
+  it('text for a note trashed elsewhere keeps text typed as it becomes a create', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.save('v', a.id, 1, 'mine');
+    t.server.trash(a.id);
+    const arm = afterNextStoreCall(t.store, () => t.store.queueSave('v', a.id, 1, 'typed'));
+    const real = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async (...args) => {
+      try {
+        return await real(...args);
+      } finally {
+        arm();
+      }
+    };
+    await back(t);
+    expect(await kept(t, 'typed')).toBe(true);
+  });
+
+  it('a delete that went keeps text typed as it is written back', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.store.queueDelete('v', a.id, { version: 1, path: 'A.md' });
+    const arm = afterNextStoreCall(t.store, () => t.store.queueSave('v', a.id, 1, 'typed'));
+    const real = t.server.deleteNote.bind(t.server);
+    t.server.deleteNote = async (...args) => {
+      const r = await real(...args);
+      arm();
+      return r;
+    };
+    await back(t);
+    expect(await kept(t, 'typed')).toBe(true);
+  });
+
+  it('a second rename made while the first is being sent still lands', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.move('v', a.id, 1, 'First.md');
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let out = () => {};
+    const sent = new Promise<void>((r) => {
+      out = r;
+    });
+    const real = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async (...args) => {
+      out();
+      await gate;
+      return real(...args);
+    };
+    t.net.online = true;
+    const run = t.engine.sync();
+    await sent;
+    await t.engine.move('v', a.id, 1, 'Second.md');
+    t.server.saveNote = real;
+    release();
+    await run;
+    await t.engine.idle();
+    expect(t.server.notes.get(a.id)).toMatchObject({ path: 'Second.md' });
+    expect(await t.store.outbox()).toEqual([]);
+  });
+
+  it('text for a note trashed elsewhere and deleted here meanwhile is not recreated', async () => {
+    const t = await offline('A.md');
+    const [a] = t.notes as [Note];
+    await t.engine.save('v', a.id, 1, 'mine');
+    t.server.trash(a.id);
+    const real = t.server.saveNote.bind(t.server);
+    t.server.saveNote = async (...args) => {
+      // Deleted here while the PUT was out.
+      await t.store.queueDelete('v', a.id, { version: 1, path: 'A.md' });
+      return real(...args);
+    };
+    await back(t);
+    expect(t.server.ops()).not.toContain('create');
+    expect([...t.server.notes.values()]).toEqual([]);
+    expect(t.events.filter((e) => e.kind === 'recreated')).toEqual([]);
+    expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+    expect(await t.store.outbox()).toEqual([]);
+    expect(await t.store.getNote('v', a.id)).toBeUndefined();
   });
 });

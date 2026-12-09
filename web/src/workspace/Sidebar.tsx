@@ -162,7 +162,6 @@ export function Sidebar(props: Props) {
             onClick={() => props.onNewFolder(currentFolder)}
             aria-label="New folder"
             title="New folder"
-            {...offlineAttrs}
           >
             <Icon name="folderPlus" />
           </button>
@@ -448,8 +447,7 @@ function TreeItem({
                 type="button"
                 className="icon-btn"
                 aria-label={`Delete empty folder ${node.name}`}
-                title={offline ? OFFLINE_HINT : 'Delete folder'}
-                disabled={offline}
+                title="Delete folder"
                 onClick={() => onDeleteFolder(node.path)}
               >
                 <Icon name="trash" size={14} />

@@ -36,7 +36,11 @@ export function onlineOnly<T extends object>(
   return offline ? { ...item, disabled: true, hint: OFFLINE_HINT } : item;
 }
 
-/** Actions on a note need the server offline, and for a note not created there yet (temp id). */
+/**
+ * Online-only actions on a note (publish, pins, attach, history, share) need the server:
+ * offline, and for a note not created there yet (temp id). M11a: rename, move and trash
+ * don't; they go through the sync engine.
+ */
 export const needsServerFor = (offline: boolean, noteId: string | undefined): boolean =>
   offline || !!noteId?.startsWith('tmp-');
 

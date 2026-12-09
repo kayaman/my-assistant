@@ -8,8 +8,10 @@ import 'package:http/http.dart' as http;
 import 'package:mocktail/mocktail.dart';
 import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
+import 'package:notes_app/core/paths.dart';
 import 'package:notes_app/offline/offline_store.dart';
 import 'package:notes_app/offline/outbox.dart';
+import 'package:notes_app/offline/outbox_rules.dart';
 import 'package:notes_app/offline/sync_engine.dart';
 
 class MockApi extends Mock implements NotesApi {}
@@ -39,6 +41,43 @@ Note note(String id, {int version = 1, String body = 'body', String? path}) {
 }
 
 Tree tree(List<NoteMeta> notes, {List<String> folders = const []}) => Tree(folders: folders, notes: notes);
+
+/// A store whose next [updateOutbox] (once armed) waits for [release]: interleaves an
+/// engine's read-modify-write with what runs meanwhile.
+class GatedStore implements VaultStore {
+  GatedStore(this.inner);
+  final VaultStore inner;
+  Completer<void>? _gate;
+  Completer<void>? _held;
+
+  void arm() => _gate = _held = Completer<void>();
+  void release() => _held?.complete();
+
+  @override
+  Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change) async {
+    final g = _gate;
+    _gate = null;
+    if (g != null) await g.future;
+    return inner.updateOutbox(change);
+  }
+
+  @override
+  Future<LocalTree?> readTree() => inner.readTree();
+  @override
+  Future<void> writeTree(LocalTree tree) => inner.writeTree(tree);
+  @override
+  Future<Note?> readNote(String id) => inner.readNote(id);
+  @override
+  Future<void> writeNotes(List<Note> notes) => inner.writeNotes(notes);
+  @override
+  Future<List<Note>> writeNewerNotes(List<Note> notes) => inner.writeNewerNotes(notes);
+  @override
+  Future<void> deleteNotes(List<String> ids) => inner.deleteNotes(ids);
+  @override
+  Future<List<OutboxEntry>> readOutbox() => inner.readOutbox();
+  @override
+  Future<void> writeOutbox(List<OutboxEntry> entries) => inner.writeOutbox(entries);
+}
 
 late MockApi api;
 late MemoryOfflineStorage storage;
@@ -84,37 +123,18 @@ void open(FakeAsync async, VaultSync e) {
 
 const offline = SocketException('no network');
 
-/// A store whose reads of notes wait for [gate] while one is set (to interleave work with
-/// an engine's awaits).
-class GatedStore implements VaultStore {
-  GatedStore(this.inner);
-  final VaultStore inner;
-  Completer<void>? gate;
+/// The outbox as stored now.
+List<OutboxEntry> stored(FakeAsync async) {
+  List<OutboxEntry>? box;
+  store.readOutbox().then((b) => box = b);
+  async.flushMicrotasks();
+  return box!;
+}
 
-  @override
-  Future<Note?> readNote(String id) async {
-    final g = gate;
-    if (g != null) await g.future;
-    return inner.readNote(id);
-  }
-
-  @override
-  Future<LocalTree?> readTree() => inner.readTree();
-  @override
-  Future<void> writeTree(LocalTree tree) => inner.writeTree(tree);
-  @override
-  Future<void> writeNotes(List<Note> notes) => inner.writeNotes(notes);
-  @override
-  Future<List<Note>> writeNewerNotes(List<Note> notes) => inner.writeNewerNotes(notes);
-  @override
-  Future<void> deleteNotes(List<String> ids) => inner.deleteNotes(ids);
-  @override
-  Future<List<OutboxEntry>> readOutbox() => inner.readOutbox();
-  @override
-  Future<void> writeOutbox(List<OutboxEntry> entries) => inner.writeOutbox(entries);
-  @override
-  Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change) =>
-      inner.updateOutbox(change);
+/// Puts [entries] in the store's outbox (as if queued before this engine started).
+void seed(FakeAsync async, List<OutboxEntry> entries) {
+  store.writeOutbox(entries);
+  async.flushMicrotasks();
 }
 
 void main() {
@@ -710,11 +730,10 @@ void main() {
       });
     });
 
-    test('a deleted-meanwhile save keeps the right entry and the latest text when the outbox moves during the lookup', () {
+    test('a deleted-meanwhile save keeps the right entry and the latest text when the outbox moves during the PUT', () {
       fakeAsync((async) {
-        final gated = GatedStore(store);
         setServer([note('n0'), note('n1', version: 3)]);
-        final e = VaultSync(api: api, store: gated, vaultId: 'v1');
+        final e = engine();
         open(async, e);
         unawaited(e.syncNow());
         async.flushMicrotasks();
@@ -725,20 +744,19 @@ void main() {
         unawaited(e.save('n1', 3, 'mine'));
         async.flushMicrotasks();
         when(() => api.saveNote('v1', 'n0', 1, 'zero')).thenAnswer((_) async => Conflict(note('n0', version: 2)));
-        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(NotFoundException(404, 'not_found'));
+        final put = Completer<WriteResult>();
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenAnswer((_) => put.future);
         when(() => api.createNote('v1', any(), body: any(named: 'body')))
             .thenAnswer((inv) async => note('r1', body: inv.namedArguments[#body] as String));
         setServer([note('n0', version: 2)], etag: '"e2"');
-        gated.gate = Completer<void>();
         unawaited(e.syncNow());
         async.flushMicrotasks();
         expect(e.conflictFor('n0'), isNotNull);
-        // While the engine looks up n1's path: the n0 conflict is dropped and more is typed.
+        // While n1's PUT is out: the n0 conflict is dropped and more is typed.
         unawaited(e.dropConflict('n0'));
         unawaited(e.save('n1', 3, 'mine, more'));
         async.flushMicrotasks();
-        gated.gate!.complete();
-        gated.gate = null;
+        put.completeError(NotFoundException(404, 'not_found'));
         async.flushMicrotasks();
         verify(() => api.createNote('v1', 'n1.md', body: 'mine, more')).called(1);
         expect(e.status.pending, 0);
@@ -997,7 +1015,7 @@ void main() {
       });
     });
 
-    test('the outbox replays in order: a create before a later save', () {
+    test('text of existing notes replays before notes created offline (phases)', () {
       fakeAsync((async) {
         setServer([note('n1', version: 2)]);
         final e = engine();
@@ -1021,7 +1039,1265 @@ void main() {
         });
         unawaited(e.syncNow());
         async.flushMicrotasks();
-        expect(order, ['create', 'save']);
+        expect(order, ['save', 'create']);
+        e.dispose();
+      });
+    });
+  });
+
+  group('records keep basePath, path and deleted (F1 fixes)', () {
+    setUp(() {
+      setServer([note('n1', version: 3, body: 'server')]);
+      // Follow-up sends end the run (no network), so each test sees the state it set up.
+      when(() => api.saveNote('v1', 'n1', any(), any(), path: 'Moved.md')).thenThrow(offline);
+      when(() => api.deleteNote('v1', 'n1', version: any(named: 'version'))).thenThrow(offline);
+    });
+
+    test('a save queued over a create that just posted has the created path as basePath', () {
+      fakeAsync((async) {
+        when(() => api.createNote('v1', 'A.md', body: '')).thenThrow(offline);
+        final e = engine();
+        open(async, e);
+        Note? temp;
+        e.create('A.md', body: '').then((x) => temp = x);
+        async.flushMicrotasks();
+        final post = Completer<Note>();
+        when(() => api.createNote('v1', 'A.md', body: '')).thenAnswer((_) => post.future);
+        when(() => api.saveNote('v1', 'r1', 1, 'typed')).thenThrow(offline);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        unawaited(e.save(temp!.id, 0, 'typed'));
+        async.flushMicrotasks();
+        post.complete(note('r1', path: 'A.md', body: ''));
+        async.flushMicrotasks();
+        final s = stored(async).single as SaveEntry;
+        expect((s.noteId, s.basePath, s.body), ('r1', 'A.md', 'typed'));
+        e.dispose();
+      });
+    });
+
+    test('an offline save of a note not in the tree takes its stored path, else Recovered note.md', () {
+      fakeAsync((async) {
+        store.writeNotes([note('n9', path: 'Q/n9.md')]);
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', any(), any(), any())).thenThrow(offline);
+        final e = engine();
+        open(async, e);
+        unawaited(e.save('n9', 1, 'x'));
+        async.flushMicrotasks();
+        unawaited(e.save('n8', 1, 'y'));
+        async.flushMicrotasks();
+        final box = stored(async).cast<SaveEntry>();
+        expect([for (final s in box) (s.noteId, s.basePath)], [('n9', 'Q/n9.md'), ('n8', 'Recovered note.md')]);
+        e.dispose();
+      });
+    });
+
+    test('a replayed save that conflicts keeps its pending path', () {
+      fakeAsync((async) {
+        seed(async, [const SaveEntry(noteId: 'n1', baseVersion: 3, basePath: 'n1.md', body: 'mine', path: 'Moved.md')]);
+        final theirs = note('n1', version: 6, body: 'theirs');
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenAnswer((_) async => Conflict(theirs));
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        final s = stored(async).single as SaveEntry;
+        expect((s.body, s.path, s.conflict?.version), ('mine', 'Moved.md', 6));
+        e.dispose();
+      });
+    });
+
+    test('a replayed save that conflicts keeps a delete made while it was sent', () {
+      fakeAsync((async) {
+        seed(async, [const SaveEntry(noteId: 'n1', baseVersion: 3, basePath: 'n1.md', body: 'mine')]);
+        final put = Completer<WriteResult>();
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenAnswer((_) => put.future);
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        store.updateOutbox((l) => [for (final x in l) (x as SaveEntry).copyWith(deleted: true)]);
+        async.flushMicrotasks();
+        put.complete(Conflict(note('n1', version: 6, body: 'theirs')));
+        async.flushMicrotasks();
+        final s = stored(async).single as SaveEntry;
+        expect((s.deleted, s.conflict?.version), (true, 6));
+        e.dispose();
+      });
+    });
+
+    test('a replayed save that gets through keeps a pending path, rebased on the new version', () {
+      fakeAsync((async) {
+        seed(async, [const SaveEntry(noteId: 'n1', baseVersion: 3, basePath: 'n1.md', body: 'mine', path: 'Moved.md')]);
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenAnswer((_) async => Saved(meta('n1', version: 4)));
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        final s = stored(async).single as SaveEntry;
+        expect((s.body, s.path, s.baseVersion, s.basePath), (null, 'Moved.md', 4, 'n1.md'));
+        e.dispose();
+      });
+    });
+
+    test('a 404 on a record deleted while it was sent is gone, not recreated', () {
+      fakeAsync((async) {
+        seed(async, [const SaveEntry(noteId: 'n1', baseVersion: 3, basePath: 'n1.md', body: 'mine')]);
+        final put = Completer<WriteResult>();
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenAnswer((_) => put.future);
+        final e = engine();
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        store.updateOutbox((l) => [for (final x in l) (x as SaveEntry).copyWith(deleted: true)]);
+        async.flushMicrotasks();
+        put.completeError(NotFoundException(404, 'not_found'));
+        async.flushMicrotasks();
+        verifyNever(() => api.createNote(any(), any(), body: any(named: 'body')));
+        expect(stored(async), isEmpty);
+        expect(events.whereType<NoteGone>().single.noteId, 'n1');
+        e.dispose();
+      });
+    });
+
+    test('keep mine over a waiting conflict keeps its pending path', () {
+      fakeAsync((async) {
+        final theirs = note('n1', version: 6, body: 'theirs');
+        seed(async, [
+          SaveEntry(noteId: 'n1', baseVersion: 3, basePath: 'n1.md', body: 'mine', path: 'Moved.md', conflict: theirs),
+        ]);
+        when(() => api.saveNote('v1', 'n1', 6, 'mine')).thenThrow(offline);
+        final e = engine();
+        open(async, e);
+        unawaited(e.save('n1', 6, 'mine'));
+        async.flushMicrotasks();
+        final s = stored(async).single as SaveEntry;
+        expect((s.body, s.path, s.baseVersion, s.conflict), ('mine', 'Moved.md', 6, null));
+        e.dispose();
+      });
+    });
+  });
+
+  group('structure replay', () {
+    setUp(() {
+      setServer([note('a', version: 3, body: 'a-body', path: 'A.md'), note('b', version: 2, body: 'b-body', path: 'B.md')]);
+    });
+
+    /// An engine holding the server's notes.
+    VaultSync started(FakeAsync async, [List<SyncEvent>? events]) {
+      final e = engine();
+      if (events != null) e.events.listen(events.add);
+      open(async, e);
+      unawaited(e.syncNow());
+      async.flushMicrotasks();
+      return e;
+    }
+
+    void sync(FakeAsync async, VaultSync e) {
+      unawaited(e.syncNow());
+      async.flushMicrotasks();
+    }
+
+    Note? held(FakeAsync async, VaultSync e, String id) {
+      Note? n;
+      e.readNote(id).then((x) => n = x);
+      async.flushMicrotasks();
+      return n;
+    }
+
+    group('a delete or text queued while a move is sent keeps its base (F2 fix)', () {
+      Future<void> queueDelete() => store.updateOutbox((l) => withDelete(l, 'a', baseVersion: 3, basePath: 'A.md'));
+      Future<void> queueText() => store.updateOutbox(
+          (l) => [for (final x in l) x is SaveEntry && x.noteId == 'a' ? x.copyWith(body: 'mine') : x]);
+      final theirs4 = note('a', version: 4, body: 'theirs', path: 'A.md');
+
+      void firstMoveConflicts(Future<void> Function() queue) {
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md')).thenAnswer((_) async {
+          await queue();
+          return Conflict(theirs4);
+        });
+      }
+
+      test('delete queued meanwhile, retried move goes through: the delete stays on the old base', () {
+        fakeAsync((async) {
+          final events = <SyncEvent>[];
+          final e = started(async, events);
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md')]);
+          firstMoveConflicts(queueDelete);
+          when(() => api.saveNote('v1', 'a', 4, 'theirs', path: 'A2.md'))
+              .thenAnswer((_) async => Saved(meta('a', version: 5, path: 'A2.md')));
+          final kept = note('a', version: 5, body: 'theirs', path: 'A2.md');
+          when(() => api.deleteNote('v1', 'a', version: 3)).thenAnswer((_) async => Conflict(kept));
+          sync(async, e);
+          sync(async, e);
+          verify(() => api.deleteNote('v1', 'a', version: 3)).called(1);
+          verifyNever(() => api.deleteNote('v1', 'a', version: 5));
+          expect(events.whereType<NoteKept>().single.note.version, 5);
+          expect(stored(async), isEmpty);
+          e.dispose();
+        });
+      });
+
+      test('delete queued meanwhile, move conflicts twice: the delete stays on the old base', () {
+        fakeAsync((async) {
+          final events = <SyncEvent>[];
+          final e = started(async, events);
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md')]);
+          firstMoveConflicts(queueDelete);
+          final theirs5 = note('a', version: 5, body: 'theirs 2', path: 'A.md');
+          when(() => api.saveNote('v1', 'a', 4, 'theirs', path: 'A2.md')).thenAnswer((_) async => Conflict(theirs5));
+          sync(async, e);
+          final s = stored(async).single as SaveEntry;
+          expect((s.baseVersion, s.deleted), (3, true));
+          when(() => api.deleteNote('v1', 'a', version: 3)).thenAnswer((_) async => Conflict(theirs5));
+          sync(async, e);
+          verify(() => api.deleteNote('v1', 'a', version: 3)).called(1);
+          verifyNever(() => api.deleteNote('v1', 'a', version: 5));
+          expect(events.whereType<NoteKept>().single.note.version, 5);
+          expect(stored(async), isEmpty);
+          e.dispose();
+        });
+      });
+
+      test('text typed meanwhile, retried move goes through: the text conflicts, never overwrites', () {
+        fakeAsync((async) {
+          final events = <SyncEvent>[];
+          final e = started(async, events);
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md')]);
+          firstMoveConflicts(queueText);
+          when(() => api.saveNote('v1', 'a', 4, 'theirs', path: 'A2.md'))
+              .thenAnswer((_) async => Saved(meta('a', version: 5, path: 'A2.md')));
+          final current = note('a', version: 5, body: 'theirs', path: 'A2.md');
+          when(() => api.saveNote('v1', 'a', 3, 'mine')).thenAnswer((_) async => Conflict(current));
+          sync(async, e);
+          sync(async, e);
+          verify(() => api.saveNote('v1', 'a', 3, 'mine')).called(1);
+          verifyNever(() => api.saveNote('v1', 'a', 5, 'mine'));
+          expect(events.whereType<NoteConflict>().single.local, 'mine');
+          expect(e.conflictFor('a')!.local, 'mine');
+          // The editor holds unsent text: it isn't told the server's text replaced it.
+          expect(events.whereType<NoteChanged>(), isEmpty);
+          e.dispose();
+        });
+      });
+
+      test('text typed meanwhile, move conflicts twice: the text conflicts, never overwrites', () {
+        fakeAsync((async) {
+          final events = <SyncEvent>[];
+          final e = started(async, events);
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md')]);
+          firstMoveConflicts(queueText);
+          final theirs5 = note('a', version: 5, body: 'theirs 2', path: 'A.md');
+          when(() => api.saveNote('v1', 'a', 4, 'theirs', path: 'A2.md')).thenAnswer((_) async => Conflict(theirs5));
+          sync(async, e);
+          final s = stored(async).single as SaveEntry;
+          expect((s.baseVersion, s.body), (3, 'mine'));
+          when(() => api.saveNote('v1', 'a', 3, 'mine')).thenAnswer((_) async => Conflict(theirs5));
+          // Its move then goes on with the text waiting (moving the server's note).
+          when(() => api.saveNote('v1', 'a', 5, 'theirs 2', path: 'A2.md'))
+              .thenAnswer((_) async => Saved(meta('a', version: 6, path: 'A2.md')));
+          sync(async, e);
+          verify(() => api.saveNote('v1', 'a', 3, 'mine')).called(1);
+          verifyNever(() => api.saveNote('v1', 'a', 5, 'mine'));
+          expect(events.whereType<NoteConflict>().single.local, 'mine');
+          expect(e.conflictFor('a')!.local, 'mine');
+          e.dispose();
+        });
+      });
+
+      for (final viaGet in [false, true]) {
+        test('a 404 in phase 4 (${viaGet ? 'fetching the note' : 'the PUT'}) means online', () {
+          fakeAsync((async) {
+            final e = started(async);
+            // A base newer than held makes the move fetch the note first.
+            seed(async, [SaveEntry(noteId: 'a', baseVersion: viaGet ? 9 : 3, basePath: 'A.md', path: 'A2.md')]);
+            when(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).thenThrow(offline);
+            sync(async, e);
+            expect(e.status.online, isFalse);
+            when(() => api.getNote('v1', 'a')).thenThrow(NotFoundException(404, 'not_found'));
+            when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md'))
+                .thenThrow(NotFoundException(404, 'not_found'));
+            unawaited(e.replayNow()); // no pull: only the answered request says online
+            async.flushMicrotasks();
+            expect(e.status.online, isTrue);
+            expect(stored(async), isEmpty);
+            e.dispose();
+          });
+        });
+      }
+    });
+
+    test('own rename replays after the text of a note linking to it', () {
+      fakeAsync((async) {
+        final events = <SyncEvent>[];
+        final e = started(async, events);
+        seed(async, [
+          const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md'),
+          const SaveEntry(noteId: 'b', baseVersion: 2, basePath: 'B.md', body: 'see [[A]]'),
+        ]);
+        final order = <String>[];
+        when(() => api.saveNote('v1', 'b', 2, 'see [[A]]')).thenAnswer((_) async {
+          order.add('b text');
+          return Saved(meta('b', version: 3, path: 'B.md'));
+        });
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md')).thenAnswer((_) async {
+          order.add('a move');
+          return Saved(meta('a', version: 4, path: 'A2.md'));
+        });
+        sync(async, e);
+        expect(order, ['b text', 'a move']);
+        expect(stored(async), isEmpty);
+        final m = events.whereType<NoteMoved>().single;
+        expect((m.noteId, m.path, m.requested), ('a', 'A2.md', 'A2.md'));
+        e.dispose();
+      });
+    });
+
+    test('delete of a note changed elsewhere keeps it and emits kept', () {
+      fakeAsync((async) {
+        final events = <SyncEvent>[];
+        final e = started(async, events);
+        seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', deleted: true)]);
+        final theirs = note('a', version: 5, body: 'theirs', path: 'A.md');
+        when(() => api.deleteNote('v1', 'a', version: 3)).thenAnswer((_) async => Conflict(theirs));
+        sync(async, e);
+        expect(stored(async), isEmpty);
+        expect(events.whereType<NoteKept>().single.note.version, 5);
+        expect(events.whereType<NoteGone>(), isEmpty);
+        expect(held(async, e, 'a')!.body, 'theirs');
+        e.dispose();
+      });
+    });
+
+    test('delete of a note already gone is done', () {
+      fakeAsync((async) {
+        final events = <SyncEvent>[];
+        final e = started(async, events);
+        seed(async, [
+          const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', deleted: true),
+          const SaveEntry(noteId: 'b', baseVersion: 2, basePath: 'B.md', deleted: true, body: 'unsent'),
+        ]);
+        when(() => api.deleteNote('v1', 'a', version: 3)).thenAnswer((_) async => const Deleted());
+        when(() => api.deleteNote('v1', 'b', version: 2)).thenThrow(NotFoundException(404, 'not_found'));
+        setServer([], etag: '"e2"');
+        sync(async, e);
+        expect(stored(async), isEmpty);
+        expect(events.whereType<NoteGone>().map((g) => g.noteId).toSet(), {'a', 'b'});
+        expect(e.tree!.notes, isEmpty);
+        Note? local;
+        store.readNote('a').then((n) => local = n);
+        async.flushMicrotasks();
+        expect(local, isNull);
+        e.dispose();
+      });
+    });
+
+    group('undo and text while a delete is being sent (F3 fix)', () {
+      test('undo while the DELETE is out returns false; the delete goes through', () {
+        fakeAsync((async) {
+          final events = <SyncEvent>[];
+          final e = started(async, events);
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', deleted: true)]);
+          final out = Completer<WriteResult>();
+          when(() => api.deleteNote('v1', 'a', version: 3)).thenAnswer((_) => out.future);
+          unawaited(e.syncNow());
+          async.flushMicrotasks();
+          verify(() => api.deleteNote('v1', 'a', version: 3)).called(1);
+          bool? undone;
+          e.undoTrash('a').then((x) => undone = x);
+          async.flushMicrotasks();
+          expect(undone, isFalse);
+          out.complete(const Deleted());
+          async.flushMicrotasks();
+          expect(stored(async), isEmpty);
+          expect(events.whereType<NoteGone>().single.noteId, 'a');
+          e.dispose();
+        });
+      });
+
+      test('undo can\'t slip between the delete check and the send (round A)', () {
+        fakeAsync((async) {
+          final gated = GatedStore(store);
+          final events = <SyncEvent>[];
+          final e = VaultSync(api: api, store: gated, vaultId: 'v1');
+          e.events.listen(events.add);
+          open(async, e);
+          unawaited(e.syncNow());
+          async.flushMicrotasks();
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', deleted: true)]);
+          final out = Completer<WriteResult>();
+          when(() => api.deleteNote('v1', 'a', version: 3)).thenAnswer((_) => out.future);
+          // Undo checks, then its write waits; the replay runs meanwhile.
+          gated.arm();
+          bool? undone;
+          e.undoTrash('a').then((x) => undone = x);
+          async.flushMicrotasks();
+          unawaited(e.syncNow());
+          async.flushMicrotasks();
+          gated.release();
+          async.flushMicrotasks();
+          out.complete(const Deleted());
+          async.flushMicrotasks();
+          final sent = verify(() => api.deleteNote('v1', 'a', version: 3)).callCount;
+          expect(undone, isNotNull);
+          if (undone!) {
+            // Taken back: nothing was sent, the note stays.
+            expect(sent, 0);
+            expect(events.whereType<NoteGone>(), isEmpty);
+          } else {
+            expect(sent, 1);
+            expect(events.whereType<NoteGone>().single.noteId, 'a');
+          }
+          // Either way, never both "undone" and gone.
+          expect(undone! && events.whereType<NoteGone>().isNotEmpty, isFalse);
+          e.dispose();
+        });
+      });
+
+      test('text typed while the DELETE is out survives (kept as a new note)', () {
+        fakeAsync((async) {
+          final events = <SyncEvent>[];
+          final e = started(async, events);
+          seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', deleted: true)]);
+          final out = Completer<WriteResult>();
+          when(() => api.deleteNote('v1', 'a', version: 3)).thenAnswer((_) => out.future);
+          when(() => api.saveNote('v1', 'a', 3, 'typed')).thenThrow(NotFoundException(404, 'not_found'));
+          final made = note('r1', body: 'typed', path: 'A.md');
+          when(() => api.createNote('v1', 'A.md', body: 'typed')).thenAnswer((_) async => made);
+          unawaited(e.syncNow());
+          async.flushMicrotasks();
+          e.save('a', 3, 'typed');
+          async.flushMicrotasks();
+          out.complete(const Deleted());
+          async.flushMicrotasks();
+          verify(() => api.createNote('v1', 'A.md', body: 'typed')).called(1);
+          expect(events.whereType<NoteGone>(), isEmpty);
+          expect(stored(async), isEmpty);
+          e.dispose();
+        });
+      });
+    });
+
+    test('rename to a taken path is numbered and emits moved with requested', () {
+      fakeAsync((async) {
+        final events = <SyncEvent>[];
+        final e = started(async, events);
+        seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'x.md')]);
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'x.md')).thenThrow(PathTakenException(409, 'path_taken'));
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'x 2.md'))
+            .thenAnswer((_) async => Saved(meta('a', version: 4, path: 'x 2.md')));
+        sync(async, e);
+        final m = events.whereType<NoteMoved>().single;
+        expect((m.path, m.requested), ('x 2.md', 'x.md'));
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('rename conflicting with a rename elsewhere drops ours', () {
+      fakeAsync((async) {
+        final events = <SyncEvent>[];
+        final e = started(async, events);
+        seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md')]);
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md'))
+            .thenAnswer((_) async => Conflict(note('a', version: 4, body: 'a-body', path: 'Other.md')));
+        sync(async, e);
+        expect(stored(async), isEmpty);
+        verify(() => api.saveNote('v1', 'a', any(), any(), path: any(named: 'path'))).called(1);
+        expect(events.whereType<NoteMoved>(), isEmpty);
+        expect(held(async, e, 'a')!.path, 'Other.md');
+        e.dispose();
+      });
+    });
+
+    test('rename conflicting with an edit elsewhere retries on the current version', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md')]);
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md'))
+            .thenAnswer((_) async => Conflict(note('a', version: 4, body: 'theirs', path: 'A.md')));
+        when(() => api.saveNote('v1', 'a', 4, 'theirs', path: 'A2.md'))
+            .thenAnswer((_) async => Saved(meta('a', version: 5, path: 'A2.md')));
+        sync(async, e);
+        expect(stored(async), isEmpty);
+        final n = held(async, e, 'a')!;
+        expect((n.body, n.path, n.version), ('theirs', 'A2.md', 5));
+        e.dispose();
+      });
+    });
+
+    test('a rename conflicting twice is rebased and left for the next run', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md')]);
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md'))
+            .thenAnswer((_) async => Conflict(note('a', version: 4, body: 'theirs', path: 'A.md')));
+        when(() => api.saveNote('v1', 'a', 4, 'theirs', path: 'A2.md'))
+            .thenAnswer((_) async => Conflict(note('a', version: 5, body: 'again', path: 'A.md')));
+        sync(async, e);
+        verify(() => api.saveNote('v1', 'a', any(), any(), path: any(named: 'path'))).called(2);
+        final s = stored(async).single as SaveEntry;
+        expect((s.baseVersion, s.basePath, s.path, s.conflict), (5, 'A.md', 'A2.md', null));
+        e.dispose();
+      });
+    });
+
+    test('a rename whose record has the fallback base path retries on the current version (R6)', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: recoveredPath, path: 'A2.md')]);
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md'))
+            .thenAnswer((_) async => Conflict(note('a', version: 4, body: 'a-body', path: 'A.md')));
+        when(() => api.saveNote('v1', 'a', 4, 'a-body', path: 'A2.md'))
+            .thenAnswer((_) async => Saved(meta('a', version: 5, path: 'A2.md')));
+        sync(async, e);
+        verify(() => api.saveNote('v1', 'a', 4, 'a-body', path: 'A2.md')).called(1);
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('a rename of a note gone from the server is dropped', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md')]);
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md')).thenThrow(NotFoundException(404, 'not_found'));
+        sync(async, e);
+        expect(stored(async), isEmpty);
+        expect(e.status.error, isNull);
+        e.dispose();
+      });
+    });
+
+    test('edit + rename of one note sends two PUTs, text first', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', body: 'mine', path: 'A2.md')]);
+        final order = <String>[];
+        when(() => api.saveNote('v1', 'a', 3, 'mine')).thenAnswer((_) async {
+          order.add('text');
+          return Saved(meta('a', version: 4, path: 'A.md'));
+        });
+        when(() => api.saveNote('v1', 'a', 4, 'mine', path: 'A2.md')).thenAnswer((_) async {
+          order.add('move');
+          return Saved(meta('a', version: 5, path: 'A2.md'));
+        });
+        sync(async, e);
+        expect(order, ['text', 'move']);
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('rename replays while its text waits on a conflict', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', body: 'mine', path: 'A2.md')]);
+        when(() => api.saveNote('v1', 'a', 3, 'mine'))
+            .thenAnswer((_) async => Conflict(note('a', version: 6, body: 'theirs', path: 'A.md')));
+        when(() => api.saveNote('v1', 'a', 6, 'theirs', path: 'A2.md'))
+            .thenAnswer((_) async => Saved(meta('a', version: 7, path: 'A2.md')));
+        sync(async, e);
+        verify(() => api.saveNote('v1', 'a', 6, 'theirs', path: 'A2.md')).called(1);
+        final s = stored(async).single as SaveEntry;
+        expect((s.body, s.path, s.conflict?.version, s.conflict?.path, s.conflict?.body),
+            ('mine', null, 7, 'A2.md', 'theirs'));
+        expect(e.conflictFor('a')!.server.version, 7);
+        // Keep mine over the renamed note: no second conflict.
+        when(() => api.saveNote('v1', 'a', 7, 'mine')).thenAnswer((_) async => Saved(meta('a', version: 8, path: 'A2.md')));
+        unawaited(e.save('a', 7, 'mine'));
+        async.flushMicrotasks();
+        verify(() => api.saveNote('v1', 'a', 7, 'mine')).called(1);
+        expect(e.status.pending, 0);
+        e.dispose();
+      });
+    });
+
+    test('a waiting conflict renamed elsewhere drops our rename and keeps the text waiting', () {
+      fakeAsync((async) {
+        final e = started(async);
+        final theirs = note('a', version: 6, body: 'theirs', path: 'Other.md');
+        seed(async, [
+          SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', body: 'mine', path: 'A2.md', conflict: theirs),
+        ]);
+        sync(async, e);
+        verifyNever(() => api.saveNote('v1', 'a', any(), any(), path: any(named: 'path')));
+        final s = stored(async).single as SaveEntry;
+        expect((s.body, s.path, s.conflict?.version), ('mine', null, 6));
+        e.dispose();
+      });
+    });
+
+    test('create renamed offline posts once at the final path', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async,
+            withMove(const [CreateEntry(tempId: 'local:1', path: 'first.md', body: 'c')], 'local:1',
+                baseVersion: 0, basePath: '', path: 'final.md'));
+        when(() => api.createNote('v1', 'final.md', body: 'c'))
+            .thenAnswer((_) async => note('r1', path: 'final.md', body: 'c'));
+        sync(async, e);
+        verify(() => api.createNote('v1', 'final.md', body: 'c')).called(1);
+        verifyNever(() => api.createNote('v1', 'first.md', body: any(named: 'body')));
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('created then deleted offline sends nothing', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [const CreateEntry(tempId: 'local:1', path: 'c.md', body: 'c', deleted: true)]);
+        sync(async, e);
+        verifyNever(() => api.createNote(any(), any(), body: any(named: 'body')));
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('a note made and deleted offline waits out the undo grace period, then is dropped (R11)', () {
+      fakeAsync((async) {
+        var clock = DateTime.fromMillisecondsSinceEpoch(1000000);
+        final e = VaultSync(api: api, store: store, vaultId: 'v1', now: () => clock);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        seed(async, [CreateEntry(tempId: 'local:1', path: 'c.md', body: 'c', deleted: true, deletedAt: 1000000)]);
+        // A replay inside the grace period: kept, so Undo still finds it.
+        clock = clock.add(const Duration(milliseconds: undoGraceMs - 1));
+        sync(async, e);
+        expect((stored(async).single as CreateEntry).deleted, isTrue);
+        // Past it: dropped, never sent.
+        clock = clock.add(const Duration(milliseconds: 1));
+        sync(async, e);
+        expect(stored(async), isEmpty);
+        verifyNever(() => api.createNote(any(), any(), body: any(named: 'body')));
+        e.dispose();
+      });
+    });
+
+    test('undo of a note made offline after a replay inside the grace period brings it back', () {
+      fakeAsync((async) {
+        var clock = DateTime.fromMillisecondsSinceEpoch(5000000);
+        final e = VaultSync(api: api, store: store, vaultId: 'v1', now: () => clock);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        seed(async, [const CreateEntry(tempId: 'local:1', path: 'c.md', body: 'c')]);
+        // Offline: the create waits.
+        when(() => api.createNote(any(), any(), body: any(named: 'body'))).thenThrow(offline);
+        unawaited(e.trash('local:1', 0));
+        async.flushMicrotasks();
+        expect((stored(async).single as CreateEntry).deletedAt, 5000000);
+        clock = clock.add(const Duration(seconds: 5));
+        sync(async, e);
+        bool? undone;
+        e.undoTrash('local:1').then((x) => undone = x);
+        async.flushMicrotasks();
+        expect(undone, isTrue);
+        final back = stored(async).single as CreateEntry;
+        expect((back.deleted, back.deletedAt, back.body), (false, null, 'c'));
+        e.dispose();
+      });
+    });
+
+    test('mkdir then a create inside it: folder POST comes first', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [
+          const CreateEntry(tempId: 'local:1', path: 'F/n.md', body: 'x'),
+          const FolderEntry(op: FolderOp.mkdir, path: 'F'),
+        ]);
+        final order = <String>[];
+        when(() => api.createFolder('v1', 'F')).thenAnswer((_) async {
+          order.add('mkdir');
+          return 'F';
+        });
+        when(() => api.createNote('v1', 'F/n.md', body: 'x')).thenAnswer((_) async {
+          order.add('post');
+          return note('r1', path: 'F/n.md', body: 'x');
+        });
+        sync(async, e);
+        expect(order, ['mkdir', 'post']);
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('rmdir of a folder someone filled is dropped quietly', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [
+          const FolderEntry(op: FolderOp.rmdir, path: 'F'),
+          const FolderEntry(op: FolderOp.rmdir, path: 'G'),
+          const FolderEntry(op: FolderOp.mkdir, path: 'H'),
+        ]);
+        when(() => api.deleteFolder('v1', 'F')).thenThrow(ApiException(409, 'folder_not_empty'));
+        when(() => api.deleteFolder('v1', 'G')).thenThrow(NotFoundException(404, 'not_found'));
+        when(() => api.createFolder('v1', 'H')).thenThrow(ApiException(409, 'path_taken'));
+        sync(async, e);
+        expect(stored(async), isEmpty);
+        expect((e.status.error, e.status.failed), (null, 0));
+        e.dispose();
+      });
+    });
+
+    test('folder entries refused for good are marked failed; server errors wait for the next run', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [
+          const FolderEntry(op: FolderOp.mkdir, path: 'F'),
+          const FolderEntry(op: FolderOp.rmdir, path: 'G'),
+          const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', body: 'x', failure: SyncFailure(403, 'forbidden')),
+        ]);
+        when(() => api.createFolder('v1', 'F')).thenThrow(ForbiddenException(403, 'forbidden'));
+        when(() => api.deleteFolder('v1', 'G')).thenThrow(ApiException(503, 'unavailable'));
+        sync(async, e);
+        verify(() => api.createFolder('v1', 'F')).called(1);
+        verify(() => api.deleteFolder('v1', 'G')).called(1);
+        var box = stored(async);
+        expect((box[0] as FolderEntry).failure?.status, 403);
+        expect((box[1] as FolderEntry).failure, isNull);
+        expect(e.status.failed, 2);
+        expect(e.failureFor('a')!.body, 'x');
+        expect(e.failureFor(''), isNull);
+        unawaited(e.discardFailed('a'));
+        async.flushMicrotasks();
+        box = stored(async);
+        expect(box.length, 2);
+        sync(async, e);
+        verifyNever(() => api.createFolder('v1', 'F'));
+        verify(() => api.deleteFolder('v1', 'G')).called(1);
+        unawaited(e.discardFailed(''));
+        async.flushMicrotasks();
+        expect(stored(async).single, isA<FolderEntry>().having((f) => f.op, 'op', FolderOp.rmdir));
+        e.dispose();
+      });
+    });
+
+    test('saved text 404 recreates at the desired path and emits recreated', () {
+      fakeAsync((async) {
+        final events = <SyncEvent>[];
+        final e = started(async, events);
+        seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', body: 'mine', path: 'Moved/A.md')]);
+        when(() => api.saveNote('v1', 'a', 3, 'mine')).thenThrow(NotFoundException(404, 'not_found'));
+        when(() => api.createNote('v1', 'Moved/A.md', body: 'mine'))
+            .thenAnswer((_) async => note('r1', path: 'Moved/A.md', body: 'mine'));
+        sync(async, e);
+        verify(() => api.createNote('v1', 'Moved/A.md', body: 'mine')).called(1);
+        final r = events.whereType<NoteRecreated>().single;
+        expect((r.oldId, r.note.id), ('a', 'r1'));
+        expect(events.whereType<NoteRemapped>().single.oldId, 'a');
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('a rename queued on a create while it posts follows it (R5a)', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [const CreateEntry(tempId: 'local:1', path: 'N.md', body: '')]);
+        final post = Completer<Note>();
+        when(() => api.createNote('v1', 'N.md', body: '')).thenAnswer((_) => post.future);
+        sync(async, e);
+        store.updateOutbox((l) => withMove(l, 'local:1', baseVersion: 0, basePath: '', path: 'M.md'));
+        async.flushMicrotasks();
+        unawaited(e.save('local:1', 0, 'more'));
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', 'r1', 1, 'more')).thenAnswer((_) async => Saved(meta('r1', version: 2, path: 'N.md')));
+        when(() => api.saveNote('v1', 'r1', 2, 'more', path: 'M.md'))
+            .thenAnswer((_) async => Saved(meta('r1', version: 3, path: 'M.md')));
+        post.complete(note('r1', path: 'N.md', body: ''));
+        async.flushMicrotasks();
+        verify(() => api.saveNote('v1', 'r1', 1, 'more')).called(1);
+        verify(() => api.saveNote('v1', 'r1', 2, 'more', path: 'M.md')).called(1);
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('a delete queued on a create while it posts follows it (R5a)', () {
+      fakeAsync((async) {
+        final events = <SyncEvent>[];
+        final e = started(async, events);
+        seed(async, [const CreateEntry(tempId: 'local:1', path: 'N.md', body: '')]);
+        final post = Completer<Note>();
+        when(() => api.createNote('v1', 'N.md', body: '')).thenAnswer((_) => post.future);
+        sync(async, e);
+        store.updateOutbox((l) => withDelete(l, 'local:1', baseVersion: 0, basePath: ''));
+        async.flushMicrotasks();
+        when(() => api.deleteNote('v1', 'r1', version: 1)).thenAnswer((_) async => const Deleted());
+        post.complete(note('r1', path: 'N.md', body: ''));
+        async.flushMicrotasks();
+        verify(() => api.deleteNote('v1', 'r1', version: 1)).called(1);
+        expect(events.whereType<NoteGone>().single.noteId, 'r1');
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('a 5xx on a text save stops the run before any rename is sent', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [
+          const SaveEntry(noteId: 'b', baseVersion: 2, basePath: 'B.md', body: 'mine'),
+          const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md'),
+        ]);
+        when(() => api.saveNote('v1', 'b', 2, 'mine')).thenThrow(ApiException(503, 'unavailable'));
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md'))
+            .thenAnswer((_) async => Saved(meta('a', version: 4, path: 'A2.md')));
+        sync(async, e);
+        verify(() => api.saveNote('v1', 'b', 2, 'mine')).called(1);
+        verifyNever(() => api.saveNote('v1', 'a', any(), any(), path: any(named: 'path')));
+        expect(stored(async), hasLength(2));
+        expect(e.status.failed, 0);
+        e.dispose();
+      });
+    });
+
+    test('a 5xx on a rename still lets the rest of its phase and later ones go', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [
+          const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md'),
+          const SaveEntry(noteId: 'b', baseVersion: 2, basePath: 'B.md', path: 'B2.md'),
+        ]);
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md')).thenThrow(ApiException(503, 'unavailable'));
+        when(() => api.saveNote('v1', 'b', 2, 'b-body', path: 'B2.md'))
+            .thenAnswer((_) async => Saved(meta('b', version: 3, path: 'B2.md')));
+        sync(async, e);
+        verify(() => api.saveNote('v1', 'b', 2, 'b-body', path: 'B2.md')).called(1);
+        expect(stored(async).cast<SaveEntry>().single.noteId, 'a');
+        e.dispose();
+      });
+    });
+
+    test('a rename with no free name left is failed, not resent every run', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'x.md')]);
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: any(named: 'path')))
+            .thenThrow(PathTakenException(409, 'path_taken'));
+        sync(async, e);
+        expect(verify(() => api.saveNote('v1', 'a', 3, 'a-body', path: any(named: 'path'))).callCount, greaterThan(1));
+        expect((stored(async).single as SaveEntry).failure?.status, 409);
+        expect(e.status.failed, 1);
+        sync(async, e);
+        verifyNever(() => api.saveNote(any(), any(), any(), any(), path: any(named: 'path')));
+        e.dispose();
+      });
+    });
+  });
+
+  group('structure while offline', () {
+    setUp(() {
+      setServer([note('a', body: 'a-body', path: 'A.md'), note('b', body: 'b-body', path: 'B.md')]);
+    });
+
+    /// An engine holding the server's notes, then offline (the next poll found no network).
+    VaultSync offlineEngine(FakeAsync async, [List<Tree>? trees]) {
+      final e = engine();
+      if (trees != null) e.trees.listen(trees.add);
+      open(async, e);
+      unawaited(e.syncNow());
+      async.flushMicrotasks();
+      when(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).thenThrow(offline);
+      unawaited(e.syncNow());
+      async.flushMicrotasks();
+      expect(e.status.online, isFalse);
+      clearInteractions(api);
+      return e;
+    }
+
+    T run<T>(FakeAsync async, Future<T> f) {
+      T? v;
+      Object? err;
+      f.then<void>((x) {
+        v = x;
+      }, onError: (Object x) {
+        err = x;
+      });
+      async.flushMicrotasks();
+      if (err != null) throw err!;
+      return v as T;
+    }
+
+    Object? failure(FakeAsync async, Future<Object?> f) {
+      Object? err;
+      f.then<void>((_) {}, onError: (Object x) => err = x);
+      async.flushMicrotasks();
+      return err;
+    }
+
+    List<String> paths(VaultSync e) => [for (final n in e.tree!.notes) n.path]..sort();
+
+    void verifyNoWrites() {
+      verifyNever(() => api.saveNote(any(), any(), any(), any(), path: any(named: 'path')));
+      verifyNever(() => api.deleteNote(any(), any(), version: any(named: 'version')));
+      verifyNever(() => api.createFolder(any(), any()));
+      verifyNever(() => api.deleteFolder(any(), any()));
+      verifyNever(() => api.createNote(any(), any(), body: any(named: 'body')));
+    }
+
+    test('move offline moves the note in the tree at once', () {
+      fakeAsync((async) {
+        final trees = <Tree>[];
+        final e = offlineEngine(async, trees);
+        trees.clear();
+        final r = run(async, e.move('a', 1, ' Proj//A2.md '));
+        expect(r, isA<Saved>());
+        final m = (r as Saved).meta;
+        expect((m.id, m.path, m.title, m.version), ('a', 'Proj/A2.md', 'A2', 1));
+        verifyNoWrites();
+        expect(paths(e), ['B.md', 'Proj/A2.md']);
+        expect(e.tree!.folders, contains('Proj'));
+        expect(trees, isNotEmpty);
+        final n = run(async, e.readNote('a'));
+        expect((n.path, n.title, n.body), ('Proj/A2.md', 'A2', 'a-body'));
+        // The local copy keeps the server's path: the overlay lives in the reads.
+        expect(run(async, store.readNote('a'))!.path, 'A.md');
+        expect(run(async, store.readTree())!.tree.notes.firstWhere((x) => x.id == 'a').path, 'A.md');
+        final s = stored(async).single as SaveEntry;
+        expect((s.noteId, s.baseVersion, s.basePath, s.path, s.body), ('a', 1, 'A.md', 'Proj/A2.md', null));
+        expect(e.status.pending, 1);
+        e.dispose();
+      });
+    });
+
+    test('move of an open note with queued text keeps one record (Review Focus 1)', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        run(async, e.save('a', 1, 'mine'));
+        run(async, e.move('a', 1, 'A2.md'));
+        run(async, e.save('a', 1, 'mine, more'));
+        final s = stored(async).single as SaveEntry;
+        expect((s.noteId, s.baseVersion, s.basePath, s.body, s.path), ('a', 1, 'A.md', 'mine, more', 'A2.md'));
+        final n = run(async, e.readNote('a'));
+        expect((n.path, n.body), ('A2.md', 'mine, more'));
+        e.dispose();
+      });
+    });
+
+    test('case-only rename is allowed (Review Focus 4)', () {
+      fakeAsync((async) {
+        setServer([note('a', body: 'a-body', path: 'notes.md')]);
+        final e = offlineEngine(async);
+        expect(run(async, e.move('a', 1, 'Notes.md')), isA<Saved>());
+        expect(paths(e), ['Notes.md']);
+        expect((stored(async).single as SaveEntry).path, 'Notes.md');
+        // Back online: it is sent as a real rename.
+        stubServer();
+        when(() => api.saveNote('v1', 'a', 1, 'a-body', path: 'Notes.md'))
+            .thenAnswer((_) async => Saved(meta('a', version: 2, path: 'Notes.md')));
+        run(async, e.syncNow());
+        verify(() => api.saveNote('v1', 'a', 1, 'a-body', path: 'Notes.md')).called(1);
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test("move onto another note's path is refused locally", () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        expect(failure(async, e.move('a', 1, 'b.md')), isA<PathTakenException>());
+        // Also onto a note created offline, or moved there offline.
+        run(async, e.create('C.md', body: 'x'));
+        expect(failure(async, e.move('a', 1, 'c.md')), isA<PathTakenException>());
+        run(async, e.move('b', 1, 'D.md'));
+        expect(failure(async, e.move('a', 1, 'D.md')), isA<PathTakenException>());
+        // B.md is free once b moved away.
+        expect(run(async, e.move('a', 1, 'B.md')), isA<Saved>());
+        expect(failure(async, e.move('a', 1, 'Bad?.md')), isA<InvalidPathException>());
+        expect(failure(async, e.move('a', 1, 'folder')), isA<InvalidPathException>());
+        expect(stored(async), hasLength(3));
+        e.dispose();
+      });
+    });
+
+    test('trash offline hides the note; undoTrash brings it back with its text', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        run(async, e.save('a', 1, 'mine'));
+        expect(e.hasUnsentText('a'), isTrue);
+        expect(run(async, e.trash('a', 1)), isA<Deleted>());
+        expect(paths(e), ['B.md']);
+        expect((stored(async).single as SaveEntry).deleted, isTrue);
+        expect(run(async, e.undoTrash('a')), isTrue);
+        expect(paths(e), ['A.md', 'B.md']);
+        expect(run(async, e.readNote('a')).body, 'mine');
+        expect(run(async, e.undoTrash('a')), isFalse);
+        verifyNoWrites();
+        e.dispose();
+      });
+    });
+
+    test('undo of a queued delete restores text and sends nothing (Review Focus 5)', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        expect(e.hasUnsentText('a'), isFalse);
+        run(async, e.trash('a', 1));
+        expect(run(async, e.undoTrash('a')), isTrue);
+        expect(run(async, e.readNote('a')).body, 'a-body');
+        expect(stored(async), isEmpty);
+        stubServer();
+        run(async, e.syncNow());
+        verifyNoWrites();
+        expect(paths(e), ['A.md', 'B.md']);
+        e.dispose();
+      });
+    });
+
+    test('trash of a note made offline drops it; undo brings it back', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        final c = run(async, e.create('C.md', body: 'c'));
+        expect(e.hasUnsentText(c.id), isTrue);
+        run(async, e.trash(c.id, 0));
+        expect(paths(e), ['A.md', 'B.md']);
+        expect(run(async, e.undoTrash(c.id)), isTrue);
+        expect(paths(e), ['A.md', 'B.md', 'C.md']);
+        e.dispose();
+      });
+    });
+
+    test('deleteFolder offline refuses a folder with a note in the overlay', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        run(async, e.move('a', 1, 'Proj/A.md'));
+        final err = failure(async, e.deleteFolder('proj'));
+        expect(err, isA<ApiException>());
+        expect(((err as ApiException).status, err.code), (409, 'folder_not_empty'));
+        expect(run(async, e.createFolder('Empty/Inner')), isTrue);
+        expect((failure(async, e.deleteFolder('Empty')) as ApiException).code, 'folder_not_empty');
+        expect(run(async, e.deleteFolder(' Empty//Inner ')), isTrue);
+        // The pending mkdir and the rmdir cancel out.
+        expect(stored(async).map((x) => x.runtimeType), [SaveEntry]);
+        expect(e.tree!.folders, isNot(contains('Empty/Inner')));
+        e.dispose();
+      });
+    });
+
+    test('createFolder offline shows the folder and its ancestors', () {
+      fakeAsync((async) {
+        final trees = <Tree>[];
+        final e = offlineEngine(async, trees);
+        trees.clear();
+        expect(run(async, e.createFolder(' a/b//c ')), isTrue);
+        expect(e.tree!.folders, ['a', 'a/b', 'a/b/c']);
+        expect(trees, isNotEmpty);
+        final f = stored(async).single as FolderEntry;
+        expect((f.op, f.path), (FolderOp.mkdir, 'a/b/c'));
+        expect(failure(async, e.createFolder('x.md')), isA<InvalidPathException>());
+        expect(failure(async, e.createFolder('..')), isA<InvalidPathException>());
+        verifyNoWrites();
+        e.dispose();
+      });
+    });
+
+    test('deleteFolder offline hides a folder the server has', () {
+      fakeAsync((async) {
+        serverTree = tree(serverTree.notes, folders: ['Old']);
+        final e = offlineEngine(async);
+        expect(e.tree!.folders, ['Old']);
+        expect(run(async, e.deleteFolder('Old')), isTrue);
+        expect(e.tree!.folders, isEmpty);
+        stubServer();
+        when(() => api.deleteFolder('v1', 'Old')).thenAnswer((_) async {});
+        run(async, e.syncNow());
+        verify(() => api.deleteFolder('v1', 'Old')).called(1);
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('pending count counts folder entries', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        run(async, e.createFolder('P'));
+        run(async, e.move('a', 1, 'P/A.md'));
+        expect(e.status.pending, 2);
+        e.dispose();
+      });
+    });
+
+    test('a poll does not undo a pending move', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        run(async, e.move('a', 1, 'A2.md'));
+        run(async, e.createFolder('P'));
+        // Back online, the replay waits (a server error) and the poll brings a newer copy.
+        stubServer();
+        setServer([note('a', version: 2, body: 'theirs', path: 'A.md'), note('b', body: 'b-body', path: 'B.md')],
+            etag: '"e2"');
+        when(() => api.createFolder('v1', 'P')).thenThrow(ApiException(503, 'unavailable'));
+        when(() => api.saveNote('v1', 'a', 1, any(), path: 'A2.md')).thenThrow(ApiException(503, 'unavailable'));
+        run(async, e.syncNow());
+        verify(() => api.treeSince('v1', ifNoneMatch: any(named: 'ifNoneMatch'))).called(1);
+        expect(paths(e), ['A2.md', 'B.md']);
+        expect(e.tree!.folders, ['P']);
+        expect(run(async, e.readNote('a')).path, 'A2.md');
+        e.dispose();
+      });
+    });
+
+    test('online with nothing queued, moves, trashes and folders go straight to the server', () {
+      fakeAsync((async) {
+        final e = engine();
+        open(async, e);
+        run(async, e.syncNow());
+        when(() => api.saveNote('v1', 'a', 1, 'a-body', path: 'Proj/A.md'))
+            .thenAnswer((_) async => Saved(meta('a', version: 2, path: 'Proj/A.md')));
+        final r = run(async, e.move('a', 1, 'Proj/A.md'));
+        expect(((r as Saved).meta.path, r.meta.version), ('Proj/A.md', 2));
+        expect(paths(e), ['B.md', 'Proj/A.md']);
+        expect(run(async, store.readNote('a'))!.path, 'Proj/A.md');
+        final current = note('a', version: 3, body: 'theirs', path: 'Proj/A.md');
+        when(() => api.saveNote('v1', 'a', 2, 'a-body', path: 'X.md')).thenAnswer((_) async => Conflict(current));
+        final c = run(async, e.move('a', 2, 'X.md'));
+        expect((c as Conflict).current.version, 3);
+        when(() => api.deleteNote('v1', 'b', version: 1)).thenAnswer((_) async => const Deleted());
+        expect(run(async, e.trash('b', 1)), isA<Deleted>());
+        verify(() => api.deleteNote('v1', 'b', version: 1)).called(1);
+        expect(paths(e), ['Proj/A.md']);
+        when(() => api.createFolder('v1', 'F')).thenAnswer((_) async => 'F');
+        expect(run(async, e.createFolder('F')), isFalse);
+        expect(e.tree!.folders, contains('F'));
+        when(() => api.deleteFolder('v1', 'F')).thenAnswer((_) async {});
+        expect(run(async, e.deleteFolder('F')), isFalse);
+        expect(e.tree!.folders, isNot(contains('F')));
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('a direct move over a stale held copy never sends the old text (F3 fix)', () {
+      fakeAsync((async) {
+        final e = engine();
+        open(async, e);
+        run(async, e.syncNow()); // holds a at v1, 'a-body'
+        // The editor knows v5 (saved elsewhere, not polled yet); the server agrees.
+        final fresh = note('a', version: 5, body: 'v5 body', path: 'A.md');
+        when(() => api.getNote('v1', 'a')).thenAnswer((_) async => fresh);
+        when(() => api.saveNote('v1', 'a', 5, 'v5 body', path: 'M.md'))
+            .thenAnswer((_) async => Saved(meta('a', version: 6, path: 'M.md')));
+        final r = run(async, e.move('a', 5, 'M.md'));
+        expect((r as Saved).meta.version, 6);
+        verifyNever(() => api.saveNote('v1', 'a', 5, 'a-body', path: any(named: 'path')));
+        // The server moved on further: a conflict, nothing sent.
+        when(() => api.getNote('v1', 'b')).thenAnswer((_) async => note('b', version: 7, body: 'b7', path: 'B.md'));
+        final c = run(async, e.move('b', 5, 'N.md'));
+        expect((c as Conflict).current.version, 7);
+        verifyNever(() => api.saveNote('v1', 'b', any(), any(), path: any(named: 'path')));
+        e.dispose();
+      });
+    });
+
+    test('a direct trash that goes through says the note is gone', () {
+      fakeAsync((async) {
+        final e = engine();
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        run(async, e.syncNow());
+        when(() => api.deleteNote('v1', 'b', version: 1)).thenAnswer((_) async => const Deleted());
+        run(async, e.trash('b', 1));
+        async.flushMicrotasks();
+        expect(events.whereType<NoteGone>().single.noteId, 'b');
+        expect(paths(e), ['A.md']);
+        e.dispose();
+      });
+    });
+
+    test('online trash conflict keeps the note and returns the server copy', () {
+      fakeAsync((async) {
+        final e = engine();
+        open(async, e);
+        run(async, e.syncNow());
+        final current = note('b', version: 2, body: 'theirs', path: 'B.md');
+        when(() => api.deleteNote('v1', 'b', version: 1)).thenAnswer((_) async => Conflict(current));
+        final r = run(async, e.trash('b', 1));
+        expect((r as Conflict).current.body, 'theirs');
+        expect(paths(e), ['A.md', 'B.md']);
+        expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('online, a note with queued text queues its move behind it', () {
+      fakeAsync((async) {
+        final e = engine();
+        open(async, e);
+        run(async, e.syncNow());
+        // Text waiting: it went out while the network dropped, then the server was busy.
+        when(() => api.saveNote('v1', 'a', 1, 'mine')).thenThrow(offline);
+        run(async, e.save('a', 1, 'mine'));
+        when(() => api.saveNote('v1', 'a', 1, 'mine')).thenThrow(ApiException(503, 'unavailable'));
+        run(async, e.syncNow());
+        expect(e.status.online, isTrue);
+        expect(stored(async), hasLength(1));
+        final order = <String>[];
+        when(() => api.saveNote('v1', 'a', 1, 'mine')).thenAnswer((_) async {
+          order.add('text');
+          return Saved(meta('a', version: 2, path: 'A.md'));
+        });
+        when(() => api.saveNote('v1', 'a', 2, 'mine', path: 'A2.md')).thenAnswer((_) async {
+          order.add('move');
+          return Saved(meta('a', version: 3, path: 'A2.md'));
+        });
+        // The move joins the waiting record (one record per note) and is sent after it.
+        final r = run(async, e.move('a', 1, 'A2.md'));
+        expect((r as Saved).meta.path, 'A2.md');
+        run(async, e.syncNow());
+        expect(order, ['text', 'move']);
+        expect(stored(async), isEmpty);
+        expect(paths(e), ['A2.md', 'B.md']);
+        e.dispose();
+      });
+    });
+
+    test('a failed or conflicted note is blocked: no move or trash folds into it (R8)', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        expect(e.isBlocked('a'), isFalse);
+        seed(async, [
+          const SaveEntry(
+              noteId: 'a', baseVersion: 1, basePath: 'A.md', body: 'mine', failure: SyncFailure(403, 'forbidden')),
+          SaveEntry(noteId: 'b', baseVersion: 1, basePath: 'B.md', body: 'mine', conflict: note('b', version: 2)),
+        ]);
+        run(async, e.syncNow()); // re-reads the stored outbox (still offline)
+        expect(e.isBlocked('a'), isTrue);
+        expect(e.isBlocked('b'), isTrue);
+        expect(e.isBlocked('other'), isFalse);
+        final before = stored(async);
+        for (final id in ['a', 'b']) {
+          final m = failure(async, e.move(id, 1, '$id-2.md'));
+          expect(m, isA<StateError>());
+          expect((m as StateError).message, "Resolve this note's unsent change first");
+          expect(failure(async, e.trash(id, 1)), isA<StateError>());
+        }
+        expect(stored(async).map((x) => x.toJson()), before.map((x) => x.toJson()));
+        e.dispose();
+      });
+    });
+
+    test('a failed folder entry is listed and can be discarded', () {
+      fakeAsync((async) {
+        final e = offlineEngine(async);
+        seed(async, [
+          const FolderEntry(op: FolderOp.mkdir, path: 'F', failure: SyncFailure(403, 'forbidden')),
+          const FolderEntry(op: FolderOp.mkdir, path: 'G'),
+        ]);
+        when(() => api.createFolder('v1', 'G')).thenThrow(offline);
+        run(async, e.syncNow()); // re-reads the stored outbox (still offline)
+        expect(e.failedFolders().map((f) => (f.op, f.path)), [(FolderOp.mkdir, 'F')]);
+        // A refused folder is not shown.
+        expect(e.tree!.folders, ['G']);
+        run(async, e.discardFailedFolder('f'));
+        expect(e.failedFolders(), isEmpty);
+        expect(stored(async).map((x) => (x as FolderEntry).path), ['G']);
         e.dispose();
       });
     });

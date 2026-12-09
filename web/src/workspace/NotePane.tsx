@@ -9,8 +9,8 @@ import { clearDraft, type Draft, draftOnOpen, stashDraft, takeDraft } from '../d
 import { Editor, type EditorHandle } from '../editor/Editor';
 import type { LinkContext } from '../editor/livePreview';
 import type { Failure } from '../offline/store';
-import { NotAvailableOffline, type SyncEngine } from '../offline/sync';
-import { OFFLINE_HINT, remoteUpdate } from '../offline/ui';
+import { BLOCKED_MESSAGE, NotAvailableOffline, type SyncEngine } from '../offline/sync';
+import { remoteUpdate } from '../offline/ui';
 import { dirname } from '../tree';
 import { Modal } from '../ui/Modal';
 
@@ -29,10 +29,8 @@ type Props = {
   vaultId: string;
   noteId: string;
   readOnly: boolean;
-  /** M10: reads local-first, saves through the outbox when offline. */
+  /** M10: reads local-first, saves through the outbox when offline (M11a: renames too). */
   sync: SyncEngine;
-  /** M10: renaming needs the server. */
-  offline: boolean;
   links: LinkContext;
   linksKey: unknown;
   focusTitle: boolean;
@@ -180,11 +178,30 @@ export function NotePane(props: Props) {
           );
           if (action === 'ignore') return;
           saver.setVersion(e.note.version, e.note.body);
-          setPath(e.note.path);
+          // The path shown is the local view's: a rename still queued keeps showing, so a
+          // pull never flashes the old name.
+          void sync
+            .readNote(vaultId, noteId)
+            .then((r) => {
+              if (saverRef.current === saver) setPath(r?.note.path ?? e.note.path);
+            })
+            .catch(() => {});
           if (action === 'replace') {
             editorRef.current?.replaceDoc(e.note.body);
             latest.current.onText(e.note.body);
           }
+        } else if (e.kind === 'moved' && e.noteId === id) {
+          // A rename queued offline went (maybe numbered): follow the stored path and, when
+          // the server holds exactly this text, its version.
+          setPath(e.path);
+          void sync
+            .loadNote(vaultId, noteId)
+            .then(({ note }) => {
+              if (saverRef.current === saver && note.body === saver.text) {
+                saver.setVersion(note.version, note.body);
+              }
+            })
+            .catch(() => {});
         } else if (e.kind === 'gone' && e.noteId === id && !saver.hasLocalChanges) {
           latest.current.onMissing();
         }
@@ -243,25 +260,26 @@ export function NotePane(props: Props) {
   async function moveTo(newPath: string): Promise<string | undefined> {
     const saver = saverRef.current;
     if (!saver) return 'The note is still loading.';
-    if (latest.current.offline) return `${OFFLINE_HINT}: renaming needs a connection.`;
     await saver.flush();
     if (saver.state.status === 'conflict') return 'Resolve the save conflict first.';
-    if (saver.state.status === 'queued') {
-      return 'Your offline changes haven’t synced yet. Try again in a moment.';
-    }
     const body = saver.text;
     try {
-      const r = await api.saveNote(vaultId, noteId, saver.state.version, { body, path: newPath });
+      // M11a: through the sync engine; offline (or with text still queued) it's queued and
+      // the tree shows the new path at once.
+      const r = await sync.move(vaultId, noteId, saver.state.version, newPath);
       if (r.kind === 'conflict') {
         return 'This note was changed on another device. Reopen it, then try again.';
       }
-      saver.setVersion(r.meta.version, body);
-      setPath(r.meta.path);
-      latest.current.onMeta(r.meta);
+      if (r.kind === 'moved') {
+        saver.setVersion(r.meta.version, body);
+        setPath(r.meta.path);
+        latest.current.onMeta(r.meta);
+      } else setPath(newPath);
       return undefined;
     } catch (e) {
       if (e instanceof PathTakenError)
         return `There’s already a note at “${newPath.replace(/\.md$/, '')}”.`;
+      if (e instanceof Error && e.message === BLOCKED_MESSAGE) return BLOCKED_MESSAGE;
       return e instanceof Error ? `Couldn't rename: ${e.message}` : String(e);
     }
   }
@@ -358,7 +376,7 @@ export function NotePane(props: Props) {
         key={`${session.key}:${path}`}
         path={path}
         readOnly={readOnly}
-        locked={props.offline ? OFFLINE_HINT : undefined}
+        locked={failures.length > 0 ? BLOCKED_MESSAGE : undefined}
         autoFocus={props.focusTitle}
         onCommit={(title) => moveTo(dirname(path) ? `${dirname(path)}/${title}.md` : `${title}.md`)}
       />
@@ -444,7 +462,7 @@ function TitleField({
 }: {
   path: string;
   readOnly: boolean;
-  /** Shown as a tooltip; the title can't be edited meanwhile (M10: offline). */
+  /** Shown as a tooltip; the title can't be edited meanwhile (M11a: a refused change). */
   locked?: string | undefined;
   autoFocus: boolean;
   onCommit: (title: string) => Promise<string | undefined>;

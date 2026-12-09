@@ -23,6 +23,7 @@ import 'autosave.dart';
 import 'conflict_dialog.dart';
 import 'conflict_policy.dart';
 import 'dialogs.dart';
+import 'note_actions.dart' show blockedHint;
 import 'note_preview.dart';
 
 /// How long leaving a note (or closing the app) waits for pending text to reach the server
@@ -310,7 +311,7 @@ class NotePaneState extends ConsumerState<NotePane> {
 
   /// M10: what the sync engine reports about this note.
   void _onSyncEvent(SyncEvent e) {
-    if (!mounted || _disposing) return;
+    if (!mounted || _disposing || _discarded) return;
     final saver = _saver;
     switch (e) {
       case NoteRemapped(:final oldId, :final note) when oldId == _noteId:
@@ -336,6 +337,14 @@ class NotePaneState extends ConsumerState<NotePane> {
         }
       case NoteGone(:final noteId) when noteId == _noteId:
         if (!hasUnsavedChanges) widget.onMissing?.call();
+      case NoteMoved(:final noteId, :final path) when noteId == _noteId:
+        if (path != _path) setState(() => _path = path);
+      case NoteKept(:final note) when note.id == _noteId:
+        // A delete that met a newer version took its waiting record (and any conflict on
+        // it) along: show the kept note unless text here still waits to be sent.
+        final waiting = _sync?.hasPending(_noteId) ?? false;
+        final inConflict = saver?.state.status == AutosaveStatus.conflict;
+        if (!waiting && (inConflict || !hasUnsavedChanges)) _start(note);
       default:
         break;
     }
@@ -344,8 +353,12 @@ class NotePaneState extends ConsumerState<NotePane> {
   /// Save pending text now (note switch, app pause, before structural changes).
   Future<void> flush() => _saver?.flush() ?? Future.value();
 
+  /// Set by [discard]: the note is being closed, its sync events no longer apply.
+  bool _discarded = false;
+
   /// Stop autosaving (the note was deleted).
   void discard() {
+    _discarded = true;
     _saver?.dispose();
     _saver = null;
   }
@@ -381,8 +394,12 @@ class NotePaneState extends ConsumerState<NotePane> {
     await saver.flush();
     if (saver.state.status == AutosaveStatus.conflict) return 'Resolve the save conflict first.';
     final body = saver.text;
+    final sync = _sync;
     try {
-      final r = await _api.saveNote(widget.vault.id, _noteId, saver.state.version, body, path: newPath);
+      // Through the sync engine: offline the move is queued and shown at once (M11a).
+      final r = sync != null
+          ? await sync.move(_noteId, saver.state.version, newPath)
+          : await _api.saveNote(widget.vault.id, _noteId, saver.state.version, body, path: newPath);
       switch (r) {
         case Saved(:final meta):
           saver.setVersion(meta.version, body);
@@ -396,6 +413,12 @@ class NotePaneState extends ConsumerState<NotePane> {
       }
     } on PathTakenException {
       return 'That name is taken: there is already a note at “${titleFromPath(newPath)}”.';
+    } on InvalidPathException {
+      return 'That isn’t a valid name.';
+    } on NotFoundException {
+      return 'This note no longer exists.';
+    } on StateError {
+      return blockedHint;
     }
   }
 

@@ -1,5 +1,7 @@
 // M10 in the workspace: local-first reads, the outbox while offline, replay conflicts,
-// offline creation, online-only actions disabled, the status chip, live updates.
+// offline creation, rename/move/trash/folders offline (M11a), online-only actions
+// disabled, the status chip, live updates.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -62,6 +64,9 @@ void goOffline() {
   when(() => api.saveNote(any(), any(), any(), any(), path: any(named: 'path'))).thenThrow(offline);
   when(() => api.createNote(any(), any(), body: any(named: 'body'))).thenThrow(offline);
   when(() => api.search(any(), any(), limit: any(named: 'limit'))).thenThrow(offline);
+  when(() => api.deleteNote(any(), any(), version: any(named: 'version'))).thenThrow(offline);
+  when(() => api.createFolder(any(), any())).thenThrow(offline);
+  when(() => api.deleteFolder(any(), any())).thenThrow(offline);
 }
 
 void goOnline() {
@@ -280,7 +285,22 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('online-only actions are disabled offline', (tester) async {
+  PopupMenuItem<Object?> menuItem(WidgetTester tester, String label) => tester.widget<PopupMenuItem<Object?>>(
+      find.ancestor(of: find.text(label), matching: find.byWidgetPredicate((w) => w is PopupMenuItem)));
+
+  Future<void> closeMenu(WidgetTester tester) async {
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> noteAction(WidgetTester tester, String id, String label) async {
+    await tester.tap(find.byKey(ValueKey('note-menu:$id')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(label));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('offline: rename, trash and new folder are enabled; pin and publish are not', (tester) async {
     await pump(tester);
     goOffline();
     await poll(tester);
@@ -294,36 +314,375 @@ void main() {
     expect(button('Members').onPressed, isNull);
     expect(button('History').onPressed, isNull);
     expect(button('Search').onPressed, isNotNull);
-    // The tree header: New note works offline, New folder does not.
+    // The tree header: New note and New folder both work offline.
     expect(tester.widget<ButtonStyleButton>(find.byKey(const Key('new-note'))).onPressed, isNotNull);
     await tester.tap(find.byKey(const Key('tree-more')));
     await tester.pumpAndSettle();
-    expect(tester.widget<PopupMenuItem<String>>(find.byKey(const Key('new-folder'))).enabled, isFalse);
-    await tester.tapAt(Offset.zero); // close the menu
-    await tester.pumpAndSettle();
+    expect(tester.widget<PopupMenuItem<String>>(find.byKey(const Key('new-folder'))).enabled, isTrue);
+    await closeMenu(tester);
 
     await tester.tap(find.byTooltip('Vault menu'));
     await tester.pumpAndSettle();
     for (final label in ['Tasks', 'Trash', 'Export vault', 'Import zip…']) {
-      final item = tester.widget<PopupMenuItem<Object?>>(
-          find.ancestor(of: find.text(label), matching: find.byWidgetPredicate((w) => w is PopupMenuItem)));
-      expect(item.enabled, isFalse, reason: label);
+      expect(menuItem(tester, label).enabled, isFalse, reason: label);
     }
-    await tester.tapAt(const Offset(5, 5));
-    await tester.pumpAndSettle();
+    await closeMenu(tester);
 
     await tester.tap(find.byKey(const ValueKey('note-menu:n3')));
     await tester.pumpAndSettle();
-    for (final label in ['Pin', 'Rename or move', 'Publish to the web', 'Move to trash']) {
-      final item = tester.widget<PopupMenuItem<Object?>>(
-          find.ancestor(of: find.text(label), matching: find.byWidgetPredicate((w) => w is PopupMenuItem)));
-      expect(item.enabled, isFalse, reason: label);
+    for (final label in ['Pin', 'Publish to the web']) {
+      expect(menuItem(tester, label).enabled, isFalse, reason: label);
     }
-    final share = tester.widget<PopupMenuItem<Object?>>(
-        find.ancestor(of: find.text('Share…'), matching: find.byWidgetPredicate((w) => w is PopupMenuItem)));
-    expect(share.enabled, isTrue);
-    await tester.tapAt(const Offset(5, 5));
+    expect(find.text(onlineOnlyHint), findsNWidgets(2)); // pin and publish say why
+    for (final label in ['Share…', 'Rename or move', 'Move to trash']) {
+      expect(menuItem(tester, label).enabled, isTrue, reason: label);
+    }
+    await closeMenu(tester);
+
+    // A folder made offline shows at once.
+    await tester.tap(find.byKey(const Key('tree-more')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('new-folder')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Projects');
+    await tester.tap(find.text('Create folder'));
+    await tester.pumpAndSettle();
+    expect(find.text('Projects'), findsOneWidget);
+    expect(find.text('Offline · 1 waiting'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('a viewer gets no rename or trash, online or offline', (tester) async {
+    const viewerVault = VaultSummary(id: 'v1', name: 'Work', role: Role.viewer);
+    await pump(tester, vault: viewerVault);
+    goOffline();
+    await poll(tester);
+    await tester.tap(find.byKey(const ValueKey('note-menu:n3')));
+    await tester.pumpAndSettle();
+    expect(find.text('Rename or move'), findsNothing);
+    expect(find.text('Move to trash'), findsNothing);
+    await closeMenu(tester);
+    expect(find.byKey(const Key('new-folder')), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('a note with a refused change can’t be renamed or trashed until it is resolved', (tester) async {
+    await pump(tester);
+    await unmount(tester);
+    await storage.vault('u1', 'v1').writeOutbox(const [
+      SaveEntry(noteId: 'n3', baseVersion: 1, body: 'Too big', failure: SyncFailure(413, 'too_large')),
+    ]);
+    await pump(tester);
+    await tester.tap(find.byKey(const ValueKey('note-menu:n3')));
+    await tester.pumpAndSettle();
+    expect(menuItem(tester, 'Rename or move').enabled, isFalse);
+    expect(menuItem(tester, 'Move to trash').enabled, isFalse);
+    expect(find.text('Resolve this note’s unsent change first'), findsNWidgets(2));
+    await closeMenu(tester);
+    await unmount(tester);
+  });
+
+  testWidgets('offline rename shows the new path in the tree', (tester) async {
+    await pump(tester);
+    goOffline();
+    await poll(tester);
+    await noteAction(tester, 'n3', 'Rename or move');
+    await tester.enterText(find.byType(TextField).last, 'Later');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Later'), findsOneWidget);
+    expect(find.text('Todo'), findsNothing);
+    expect(find.text('Offline · 1 waiting'), findsOneWidget);
+
+    // Back online, the move is sent; the name was taken there, so a numbered one is used.
+    goOnline();
+    when(() => api.saveNote('v1', 'n3', 1, 'todo body', path: 'Later.md')).thenThrow(PathTakenException(409, 'path_taken'));
+    when(() => api.saveNote('v1', 'n3', 1, 'todo body', path: 'Later 2.md')).thenAnswer((_) async {
+      setServer([note(ideas, 'Ideas body'), note(meta('n3', 'Later 2.md', version: 2), 'todo body')]);
+      return Saved(meta('n3', 'Later 2.md', version: 2));
+    });
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('“Later” was saved as “Later 2”, because that name was taken.'), findsOneWidget);
+    expect(find.text('Later 2'), findsOneWidget);
+    expect(chip, findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('offline rename of the open note updates its header', (tester) async {
+    await pump(tester);
+    await openNote(tester, 'Todo');
+    goOffline();
+    await poll(tester);
+    await tester.tap(find.descendant(of: find.byKey(const Key('open-note-menu')), matching: find.byTooltip('Note actions')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rename or move'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Archive/Done');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Archive/Done.md'), findsOneWidget); // the header's path line
+    expect(find.text('Archive'), findsOneWidget); // the folder in the tree
+    await unmount(tester);
+  });
+
+  testWidgets('offline trash with unsent text asks first', (tester) async {
+    await pump(tester);
+    await openNote(tester, 'Ideas');
+    goOffline();
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Written offline');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    await noteAction(tester, 'n1', 'Move to trash');
+    expect(find.text('Delete this note?'), findsOneWidget);
+    expect(find.text('This note has changes that haven’t synced yet. Deleting it discards them.'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Written offline'), findsOneWidget); // still open, nothing lost
+
+    await noteAction(tester, 'n1', 'Move to trash');
+    await tester.tap(find.widgetWithText(FilledButton, 'Move to trash'));
+    await tester.pumpAndSettle();
+    expect(find.text('Moved “Ideas” to the trash.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('note:n1')), findsNothing);
+    expect(find.byKey(const Key('note-editor')), findsNothing); // closed
+    expect(find.text('That note no longer exists.'), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('trash undo restores the note', (tester) async {
+    await pump(tester);
+    goOffline();
+    await poll(tester);
+    await noteAction(tester, 'n3', 'Move to trash');
+    expect(find.text('Delete this note?'), findsNothing); // nothing unsent: no question
+    expect(find.byKey(const ValueKey('note:n3')), findsNothing);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('note:n3')), findsOneWidget);
+    expect(find.text('Offline'), findsOneWidget); // nothing waiting
+    verifyNever(() => api.restoreNote(any(), any()));
+    await unmount(tester);
+  });
+
+  testWidgets('online trash of the open note closes it without a missing-note message', (tester) async {
+    await pump(tester);
+    await openNote(tester, 'Todo');
+    when(() => api.deleteNote('v1', 'n3', version: 1)).thenAnswer((_) async {
+      setServer([note(ideas, 'Ideas body')]);
+      return const Deleted();
+    });
+    await noteAction(tester, 'n3', 'Move to trash');
+    expect(find.text('Moved “Todo” to the trash.'), findsOneWidget);
+    expect(find.text('That note no longer exists.'), findsNothing);
+    expect(find.byKey(const Key('note-editor')), findsNothing);
+    // Its DELETE was sent: Undo restores it from the server's trash.
+    when(() => api.restoreNote('v1', 'n3')).thenAnswer((_) async {
+      setServer([note(ideas, 'Ideas body'), note(todo, 'todo body')]);
+      return todo;
+    });
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    verify(() => api.restoreNote('v1', 'n3')).called(1);
+    await unmount(tester);
+  });
+
+  testWidgets('kept snackbar after reconnect', (tester) async {
+    await pump(tester);
+    goOffline();
+    await poll(tester);
+    await noteAction(tester, 'n3', 'Move to trash');
+    expect(find.byKey(const ValueKey('note:n3')), findsNothing);
+    await tester.pump(const Duration(seconds: 10)); // the trash snack bar goes
+    await tester.pumpAndSettle();
+
+    goOnline();
+    final theirs = note(meta('n3', 'Todo.md', version: 2), 'edited elsewhere');
+    setServer([note(ideas, 'Ideas body'), theirs]);
+    when(() => api.deleteNote('v1', 'n3', version: 1)).thenAnswer((_) async => Conflict(theirs));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('“Todo” was changed on another device, so it was kept.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('note:n3')), findsOneWidget);
+    expect(chip, findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('text for a note deleted elsewhere comes back as a new note, and says so', (tester) async {
+    await pump(tester);
+    await openNote(tester, 'Ideas');
+    goOffline();
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Written offline');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    goOnline();
+    setServer([note(todo, 'todo body')]);
+    when(() => api.saveNote('v1', 'n1', 3, 'Written offline')).thenThrow(NotFoundException(404, 'not_found'));
+    final made = meta('r9', 'Ideas.md');
+    when(() => api.createNote('v1', 'Ideas.md', body: 'Written offline')).thenAnswer((_) async {
+      setServer([note(todo, 'todo body'), note(made, 'Written offline')]);
+      return note(made, 'Written offline');
+    });
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('“Ideas” was deleted on another device; your changes were saved as a new note.'), findsOneWidget);
+    expect(find.text('Written offline'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('a folder change the server refused is told, with Discard', (tester) async {
+    await pump(tester);
+    goOffline();
+    await poll(tester);
+    await tester.tap(find.byKey(const Key('tree-more')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('new-folder')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Bad');
+    await tester.tap(find.text('Create folder'));
+    await tester.pumpAndSettle();
+    goOnline();
+    when(() => api.createFolder('v1', 'Bad')).thenThrow(ApiException(400, 'invalid_path'));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('A folder change couldn’t sync.'), findsOneWidget);
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+    expect(await storage.vault('u1', 'v1').readOutbox(), isEmpty);
+    expect(chip, findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('a refused folder change can always be discarded from the sync chip', (tester) async {
+    await pump(tester);
+    await unmount(tester);
+    await storage.vault('u1', 'v1').writeOutbox(const [
+      FolderEntry(op: FolderOp.mkdir, path: 'Bad', failure: SyncFailure(400, 'invalid_path')),
+    ]);
+    await pump(tester);
+    // The notice times out like any other.
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.text('A folder change couldn’t sync.'), findsNothing);
+    expect(tester.widget<Tooltip>(find.ancestor(of: chip, matching: find.byType(Tooltip)).first).message,
+        contains('folder'));
+    await tester.tap(chip);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('failed-folders')), findsOneWidget);
+    expect(find.text('Bad'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('discard-folder:Bad')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('failed-folders')), findsNothing);
+    expect(await storage.vault('u1', 'v1').readOutbox(), isEmpty);
+    expect(chip, findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('undo of a note made offline and trashed brings it back after a retry tick (R11)', (tester) async {
+    await pump(tester);
+    goOffline();
+    await poll(tester);
+    await tester.tap(find.byKey(const Key('new-note')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Fresh');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('note-editor')), 'made offline');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    final id = (await storage.vault('u1', 'v1').readOutbox()).whereType<CreateEntry>().single.tempId;
+    await noteAction(tester, id, 'Move to trash');
+    await tester.tap(find.widgetWithText(FilledButton, 'Move to trash'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('note:$id')), findsNothing);
+    await tester.pump(const Duration(seconds: 5)); // a retry tick replays meanwhile
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('note:$id')), findsOneWidget);
+    verifyNever(() => api.restoreNote(any(), any()));
+    await openNote(tester, 'Fresh');
+    expect(find.text('made offline'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('undo of a note made offline that is already gone says so (no restore)', (tester) async {
+    await pump(tester);
+    goOffline();
+    await poll(tester);
+    await tester.tap(find.byKey(const Key('new-note')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Fresh');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    final id = (await storage.vault('u1', 'v1').readOutbox()).whereType<CreateEntry>().single.tempId;
+    await noteAction(tester, id, 'Move to trash');
+    // Dropped meanwhile (another engine, or past the grace period).
+    await storage.vault('u1', 'v1').writeOutbox(const []);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Couldn’t undo; the note was already removed.'), findsOneWidget);
+    verifyNever(() => api.restoreNote(any(), any()));
+    await unmount(tester);
+  });
+
+  testWidgets('undo of a note made offline whose create then went restores it by its real id', (tester) async {
+    await pump(tester);
+    goOffline();
+    await poll(tester);
+    await tester.tap(find.byKey(const Key('new-note')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Fresh');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    final id = (await storage.vault('u1', 'v1').readOutbox()).whereType<CreateEntry>().single.tempId;
+
+    // Back online: the create is being sent when the note is trashed.
+    goOnline();
+    final post = Completer<Note>();
+    when(() => api.createNote('v1', 'Fresh.md', body: any(named: 'body'))).thenAnswer((_) => post.future);
+    await tester.pump(const Duration(seconds: 5));
+    verify(() => api.createNote('v1', 'Fresh.md', body: any(named: 'body'))).called(1);
+    await noteAction(tester, id, 'Move to trash');
+    if (find.text('Delete this note?').evaluate().isNotEmpty) {
+      await tester.tap(find.widgetWithText(FilledButton, 'Move to trash'));
+      await tester.pumpAndSettle();
+    }
+    final made = meta('r1', 'Fresh.md');
+    when(() => api.deleteNote('v1', 'r1', version: any(named: 'version'))).thenAnswer((_) async => const Deleted());
+    post.complete(note(made, ''));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    verify(() => api.deleteNote('v1', 'r1', version: any(named: 'version'))).called(1);
+
+    // The delete went: the note is in the server's trash, under its real id.
+    when(() => api.restoreNote('v1', 'r1')).thenAnswer((_) async {
+      setServer([...server, note(made, '')]);
+      return made;
+    });
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    verify(() => api.restoreNote('v1', 'r1')).called(1);
+    expect(find.text('Couldn’t undo; the note was already removed.'), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('undo of a trash with unsent text brings the text back', (tester) async {
+    await pump(tester);
+    await openNote(tester, 'Ideas');
+    goOffline();
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Written offline');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    await noteAction(tester, 'n1', 'Move to trash');
+    await tester.tap(find.widgetWithText(FilledButton, 'Move to trash'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('note:n1')), findsNothing);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    await openNote(tester, 'Ideas');
+    expect(find.text('Written offline'), findsOneWidget);
+    expect(find.text('Offline · 1 waiting'), findsOneWidget);
     await unmount(tester);
   });
 
