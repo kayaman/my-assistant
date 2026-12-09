@@ -1,0 +1,94 @@
+/** M11b: attachments live in folders (docs/superpowers/specs/2026-12-09-m11b-folder-attachments-design.md). */
+import { beforeEach, describe, expect, it } from 'vitest';
+import { call, mkFile, mkFileIn, type World, world } from './harness';
+
+let w: World;
+beforeEach(() => {
+  w = world();
+});
+
+const CREATE = 'POST /api/vaults/{vaultId}/files';
+const LIST = 'GET /api/vaults/{vaultId}/files';
+
+const create = (body: Record<string, unknown>, sub = 'u1') =>
+  call(CREATE, { body: { size: 10, contentType: 'image/png', ...body }, sub });
+const mkFolder = (path: string) => call('POST /api/vaults/{vaultId}/folders', { body: { path } });
+const fileSks = () =>
+  w.table
+    .all()
+    .map((i) => String(i.SK))
+    .filter((s) => s.startsWith('FILE'));
+
+describe('POST files with a folder', () => {
+  it('stores the folder (canonical casing) and locks the name per folder', async () => {
+    await mkFolder('Trip/Day 1');
+    const res = await create({ name: 'Photo.jpg', folder: 'trip/day 1/' });
+    expect(res.status).toBe(201);
+    expect(res.json.file).toMatchObject({ name: 'Photo.jpg', folder: 'Trip/Day 1' });
+    const id = res.json.file.id;
+    expect(w.table.get('VAULT#v1', `FILE#${id}`)).toMatchObject({
+      folder: 'Trip/Day 1',
+      nameKey: 'trip/day 1/photo.jpg',
+    });
+    expect(w.table.get('VAULT#v1', 'FILENAME#trip/day 1/photo.jpg')).toMatchObject({
+      fileId: id,
+    });
+  });
+
+  it('defaults to the root and keeps the pre-M11b root key', async () => {
+    const res = await create({ name: 'A.png' });
+    expect(res.status).toBe(201);
+    expect(res.json.file.folder).toBe('');
+    expect(w.table.get('VAULT#v1', 'FILENAME#a.png')).toMatchObject({ fileId: res.json.file.id });
+    expect((await create({ name: 'a.PNG', folder: '' })).json).toEqual({ error: 'path_taken' });
+  });
+
+  it('allows the same name in different folders, refuses it twice in one folder', async () => {
+    await mkFolder('Trip');
+    await mkFolder('Work');
+    expect((await create({ name: 'photo.jpg' })).status).toBe(201);
+    expect((await create({ name: 'photo.jpg', folder: 'Trip' })).status).toBe(201);
+    expect((await create({ name: 'photo.jpg', folder: 'Work' })).status).toBe(201);
+    const dup = await create({ name: 'PHOTO.jpg', folder: 'trip' });
+    expect(dup.status).toBe(409);
+    expect(dup.json).toEqual({ error: 'path_taken' });
+  });
+
+  it('404 folder_not_found for a folder that does not exist; 400 for an invalid one', async () => {
+    const res = await create({ name: 'x.png', folder: 'Nope' });
+    expect(res.status).toBe(404);
+    expect(res.json).toEqual({ error: 'folder_not_found' });
+    expect((await create({ name: 'x.png', folder: '../x' })).status).toBe(400);
+    expect((await create({ name: 'x.png', folder: 7 })).status).toBe(400);
+    expect(fileSks()).toEqual([]);
+  });
+});
+
+describe('pre-M11b file items (no folder attribute)', () => {
+  it('are found, listed at the root and still block a duplicate root name', async () => {
+    mkFile(w, 'old', 'Legacy.png');
+    const list = await call(LIST);
+    expect(list.json.files).toEqual([expect.objectContaining({ id: 'old', folder: '' })]);
+    const url = await call('GET /api/vaults/{vaultId}/files/{fileId}/url', {
+      params: { fileId: 'old' },
+    });
+    expect(url.status).toBe(200);
+    expect((await create({ name: 'legacy.PNG' })).json).toEqual({ error: 'path_taken' });
+    await mkFolder('Sub');
+    expect((await create({ name: 'legacy.png', folder: 'Sub' })).status).toBe(201);
+  });
+});
+
+describe('GET files', () => {
+  it('lists files with their folder, sorted by folder then name', async () => {
+    mkFileIn(w, 'f1', 'b', 'z.png');
+    mkFileIn(w, 'f2', '', 'y.png');
+    mkFileIn(w, 'f3', 'a', 'x.png');
+    mkFile(w, 'f4', 'A.png');
+    const list = await call(LIST);
+    const got = list.json.files.map(
+      (f: { folder: string; name: string }) => `${f.folder}|${f.name}`,
+    );
+    expect(got).toEqual(['|A.png', '|y.png', 'a|x.png', 'b|z.png']);
+  });
+});

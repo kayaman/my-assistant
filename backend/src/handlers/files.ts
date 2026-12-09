@@ -24,6 +24,7 @@ export const fileRoutes: Record<string, Route> = {
       name: req.name,
       size: req.size,
       contentType: req.contentType,
+      folder: req.folder,
     });
     return json(201, res);
   },

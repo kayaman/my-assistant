@@ -18,8 +18,10 @@ import { ddb, TABLE } from '../db/client';
 import { vaultLive } from '../db/guards';
 import { fileObjectKey, keys } from '../db/keys';
 import { BUCKET, s3 } from '../db/s3';
+import type { TxItem } from '../db/tx';
 import { canceledAt, isTxConflict, transact } from '../db/tx';
 import { HttpError } from '../http';
+import { validFolderPath } from './folders';
 
 export const MAX_FILE_NAME = 200;
 /** Presigned POST lifetime (s). */
@@ -27,12 +29,21 @@ export const UPLOAD_TTL = 600;
 /** Presigned GET lifetime (s); the contract says 5 min. */
 export const URL_TTL = 300;
 
-export type FileItem = FileMeta & { nameKey: string };
+/**
+ * `folder` is missing on items written before M11b (= root). `nameKey` is the lowercased
+ * vault path ('trip/photo.jpg'; just the name at the root), the suffix of the FILENAME# lock.
+ */
+export type FileItem = Omit<FileMeta, 'folder'> & { folder?: string; nameKey: string };
+
+/** The FILENAME# lock suffix of `name` in `folder`: root keeps the pre-M11b `<name>` key. */
+export const fileNameKey = (folder: string, name: string) =>
+  (folder ? `${folder}/${name}` : name).toLowerCase();
 
 export function toFileMeta(i: Record<string, unknown>): FileMeta {
   return {
     id: i.id as string,
     name: i.name as string,
+    folder: typeof i.folder === 'string' ? i.folder : '',
     size: i.size as number,
     contentType: i.contentType as string,
     status: i.status as FileMeta['status'],
@@ -123,6 +134,36 @@ export function downloadHeaders(
   };
 }
 
+// ---- folders ----
+
+/**
+ * The folder a file goes to: '' (root) or an existing folder in its stored casing, plus the
+ * transaction item that keeps it existing until the write commits. 400 'invalid_path' for a
+ * malformed path, 404 'folder_not_found' when there is no such folder.
+ */
+export async function fileFolder(
+  v: string,
+  input: unknown,
+): Promise<{ folder: string; check?: TxItem }> {
+  if (input === undefined || input === '') return { folder: '' };
+  const requested = validFolderPath(input);
+  if (requested === '') return { folder: '' };
+  const { Item } = await ddb.send(
+    new GetCommand({ TableName: TABLE, Key: keys.folder(v, requested), ConsistentRead: true }),
+  );
+  if (!Item) throw new HttpError(404, 'folder_not_found');
+  return {
+    folder: String(Item.path),
+    check: {
+      ConditionCheck: {
+        TableName: TABLE,
+        Key: keys.folder(v, requested),
+        ConditionExpression: 'attribute_exists(PK)',
+      },
+    },
+  };
+}
+
 // ---- data access ----
 
 export async function getFileItem(v: string, id: string): Promise<FileItem> {
@@ -164,16 +205,18 @@ async function purgeQuietly(key: string): Promise<void> {
 export async function createFile(
   v: string,
   sub: string,
-  input: { name: unknown; size: unknown; contentType: unknown },
+  input: { name: unknown; size: unknown; contentType: unknown; folder?: unknown },
 ): Promise<CreateFileRes> {
   const name = validFileName(input.name);
   const size = validSize(input.size);
   const contentType = validContentType(input.contentType);
+  const { folder, check } = await fileFolder(v, input.folder);
   const id = crypto.randomUUID();
-  const nameKey = name.toLowerCase();
+  const nameKey = fileNameKey(folder, name);
   const item: FileItem = {
     id,
     name,
+    folder,
     nameKey,
     size,
     contentType,
@@ -199,9 +242,11 @@ export async function createFile(
       },
       // No new file (and so no presigned upload) in a vault that is being purged.
       vaultLive(v),
+      ...(check ? [check] : []),
     ]);
   } catch (err) {
     if (canceledAt(err, 2)) throw new HttpError(403, 'forbidden');
+    if (canceledAt(err, 3)) throw new HttpError(404, 'folder_not_found');
     if (canceledAt(err, 0)) throw new HttpError(409, 'path_taken');
     if (isTxConflict(err)) throw new HttpError(503, 'busy');
     throw err;
@@ -254,12 +299,20 @@ export async function completeFile(v: string, id: string): Promise<FileMeta> {
   return toFileMeta({ ...item, status: 'ready', size });
 }
 
+/** Sort order of file lists and the tree: folder, then name. */
+export function byFolderThenName(
+  a: { folder: string; name: string },
+  b: { folder: string; name: string },
+): number {
+  return a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name);
+}
+
 export async function listFiles(v: string): Promise<FileMeta[]> {
   const items = await queryAll({
     KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
     ExpressionAttributeValues: { ':pk': `VAULT#${v}`, ':sk': 'FILE#' },
   });
-  return items.map(toFileMeta).sort((a, b) => a.name.localeCompare(b.name));
+  return items.map(toFileMeta).sort(byFolderThenName);
 }
 
 /** A URL_TTL presigned GET of a file's object, with downloadHeaders' disposition and type. */
