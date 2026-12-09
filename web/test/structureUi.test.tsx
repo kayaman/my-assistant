@@ -112,6 +112,13 @@ function fakeEngine(opts: { online?: boolean; tree?: Tree } = {}) {
     deleteFolder: vi.fn(async () => 'queued'),
     hasUnsentText: vi.fn(async () => false),
     blocked: vi.fn(async () => false),
+    // M11b attachments kept offline: none here.
+    heldFiles: vi.fn(async () => new Set<string>()),
+    pinnedFolders: vi.fn(async (): Promise<string[]> => []),
+    onFiles: () => () => {},
+    localFile: vi.fn(async (): Promise<Blob | undefined> => undefined),
+    applyFiles: vi.fn(async () => {}),
+    setPinned: vi.fn(async () => {}),
   };
   return engine;
 }

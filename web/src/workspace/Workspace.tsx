@@ -1,5 +1,5 @@
 import newsreaderFont from '@fontsource-variable/newsreader/files/newsreader-latin-opsz-normal.woff2?url';
-import type { FileMeta, FilesRes, Me, Note, NoteMeta, Tree } from '@notes/core';
+import type { FileMeta, Me, Note, NoteMeta, Tree } from '@notes/core';
 import { roleAtLeast, titleFromPath } from '@notes/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -9,6 +9,8 @@ import { bodyFromTemplate, planDaily } from '../daily';
 import { downloadItems, downloadMarkdown, downloadZip, printNote } from '../download';
 import type { LinkContext } from '../editor/livePreview';
 import { FilesSection } from '../files/FilesSection';
+import { folderLabel, moveErrorText, noteFolderOf } from '../files/fileList';
+import { MoveFileDialog } from '../files/MoveFileDialog';
 import { useAttachments } from '../files/useAttachments';
 import { newNotePathFor, resolveWikilink } from '../links';
 import { BLOCKED_MESSAGE } from '../offline/sync';
@@ -44,6 +46,7 @@ type Dialog =
   | { kind: 'newFolder'; parent: string }
   | { kind: 'deleteFolder'; path: string }
   | { kind: 'move' }
+  | { kind: 'moveFile'; file: FileMeta }
   /** `changed`: the delete hit a 409 because someone saved the note since it was opened. */
   | { kind: 'delete'; changed?: Note }
   /** M11a: deleting a note whose text hasn't synced yet discards that text: ask first. */
@@ -311,12 +314,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         },
       },
     });
-  const onRestoredFile = (meta: FileMeta) => {
-    qc.setQueryData<FilesRes>(['files', vaultId], (r) =>
-      r ? { files: [...r.files.filter((f) => f.id !== meta.id), meta] } : r,
-    );
-    void qc.invalidateQueries({ queryKey: ['files', vaultId] });
-  };
+  const onRestoredFile = (meta: FileMeta) => files.restored(meta);
   const trashFile = async (file: FileMeta) => {
     if (!vaultId) return;
     try {
@@ -496,7 +494,15 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   dailyRef.current = openDaily;
 
   // M5 attachments: file list, editor embeds + paste/drop upload, Attach file.
-  const files = useAttachments({ vaultId, canEdit, offline, notify: setToast });
+  const files = useAttachments({
+    vaultId,
+    canEdit,
+    offline,
+    notify: setToast,
+    engine,
+    treeFiles: treeQ.data?.files,
+    noteFolder: noteFolderOf(currentMeta?.path),
+  });
 
   // M10: a note created offline got its real id: follow it. Refusals and conflicts on notes
   // that aren't open are told here (the open one shows its own conflict).
@@ -618,7 +624,20 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const localOnly = needsServerFor(offline, noteId);
   /** Downloads take the editor's text as it is now (the local copy offline). */
   const currentText = () => ctl.current?.current()?.text ?? text;
-  const signedUrl = async (fileId: string) => (await api.fileUrl(vaultId ?? '', fileId)).url;
+  /** For downloads: the copy kept on this device (M11b), else a signed URL. */
+  const signedUrl = async (fileId: string) => {
+    const kept =
+      engine && vaultId && files.held.has(fileId)
+        ? await engine.localFile(vaultId, fileId).catch(() => undefined)
+        : undefined;
+    if (kept) {
+      const url = URL.createObjectURL(kept);
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      return url;
+    }
+    return (await api.fileUrl(vaultId ?? '', fileId)).url;
+  };
+  const noteFolder = noteFolderOf(path);
   const noteActions = noteId
     ? [
         ...(canEdit
@@ -659,17 +678,20 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         ...downloadItems({
           body: text,
           files: files.files,
+          noteFolder,
           offline,
+          held: files.held,
           onMarkdown: () => downloadMarkdown(title, currentText()),
           onZip: () =>
-            void downloadZip(title, currentText(), files.files ?? [], signedUrl).catch((e) =>
-              setToast(`Couldn’t download the note. ${errText(e)}`),
+            void downloadZip(title, currentText(), files.files ?? [], noteFolder, signedUrl).catch(
+              (e) => setToast(`Couldn’t download the note. ${errText(e)}`),
             ),
           onPdf: () =>
             void printNote(
               title,
               currentText(),
               files.files ?? [],
+              noteFolder,
               signedUrl,
               newsreaderFont,
             ).catch((e) => setToast(`Couldn’t prepare the PDF. ${errText(e)}`)),
@@ -769,6 +791,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           onDaily={() => void openDaily()}
           onExport={() => setDialog({ kind: 'export' })}
           onDownloadFolder={(folder) => setDialog({ kind: 'export', folder })}
+          onOpenFile={(t) => {
+            const f = files.files?.find((x) => x.id === t.id);
+            if (f) void files.open(f, false);
+          }}
+          heldFiles={files.held}
+          pinFor={files.pinFor}
           onImport={canEdit ? () => setDialog({ kind: 'import' }) : undefined}
           onView={(v) => {
             if (!vaultId) return;
@@ -779,9 +807,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           <FilesSection
             files={files.files}
             error={files.filesError}
-            canEdit={canEdit && !offline}
+            canEdit={canEdit}
+            offline={offline}
+            held={files.held}
             onOpen={(f) => void files.open(f, false)}
             onDelete={trashFile}
+            onMove={(file) => setDialog({ kind: 'moveFile', file })}
           />
         </Sidebar>
       )}
@@ -1024,6 +1055,23 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             }
             await qc.invalidateQueries({ queryKey: ['tree', vaultId] });
             close();
+          }}
+        />
+      )}
+      {dialog?.kind === 'moveFile' && (
+        <MoveFileDialog
+          file={dialog.file}
+          folders={treeQ.data?.folders ?? []}
+          onClose={close}
+          onMove={async (folder) => {
+            try {
+              const moved = await files.move(dialog.file, folder);
+              close();
+              setToast(`Moved “${moved.name}” to ${folderLabel(moved.folder)}.`);
+              return undefined;
+            } catch (e) {
+              return moveErrorText(e, dialog.file.name, folder);
+            }
           }}
         />
       )}

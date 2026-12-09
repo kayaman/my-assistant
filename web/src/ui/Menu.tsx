@@ -106,8 +106,9 @@ export function Menu({
               <button
                 key={item.label}
                 type="button"
-                role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
-                aria-checked={item.checked}
+                {...(item.checked === undefined
+                  ? { role: 'menuitem' }
+                  : { role: 'menuitemcheckbox', 'aria-checked': item.checked })}
                 className={`menu-item${item.danger ? ' danger' : ''}${item.current ? ' current' : ''}${item.checked ? ' checked' : ''}`}
                 aria-current={item.current || undefined}
                 disabled={item.disabled}
