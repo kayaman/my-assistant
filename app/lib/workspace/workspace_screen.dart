@@ -14,7 +14,9 @@ import '../core/paths.dart';
 import '../core/tree.dart';
 import '../features/download/download.dart' show embedsFiles;
 import '../features/download/note_download.dart';
+import '../features/files/attachment_open.dart' show canOpenAttachment, openAttachment;
 import '../features/files/files_screen.dart';
+import '../offline/attachment_sync.dart' show AttachmentState, folderSize;
 import '../features/links/backlinks_panel.dart';
 import '../features/links/tags_panel.dart';
 import '../features/search/search_screen.dart';
@@ -941,6 +943,36 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   // SearchScreen pops itself, then calls onOpen.
   void _openSearch() => _push((_) => SearchScreen(vault: _vault, onOpen: _open));
 
+  /// An attachment tapped in the tree: like the Files screen (the device's copy first).
+  Future<void> _openFile(TreeFile f) async {
+    final meta = FileMeta.fromTree(f);
+    if (!canOpenAttachment(ref, _vault.id, meta, online: _online)) {
+      return _toast('“${f.name}” is $onlineOnlyHint.');
+    }
+    try {
+      await openAttachment(ref, _vault.id, meta);
+    } catch (e) {
+      _toast('Couldn’t open “${f.name}”: $e');
+    }
+  }
+
+  /// "Keep attachments offline" for [folder] ('' = the whole vault) on this device.
+  Future<void> _keepOffline(String folder, bool on) async {
+    final sync = _sync;
+    if (sync == null) return;
+    final files = ref.read(treeProvider(_vault.id)).value?.files ?? const <TreeFile>[];
+    final where = folder.isEmpty ? 'this vault' : folder;
+    final size = formatBytes(folderSize(files, folder));
+    try {
+      await sync.setOfflineFolder(folder, on);
+      _toast(on
+          ? 'Attachments in $where ($size) are kept on this device.'
+          : 'Attachments in $where are no longer kept on this device.');
+    } catch (e) {
+      _toast('Couldn’t change what is kept offline: $e');
+    }
+  }
+
   /// Attachments; uploads go to the open note's folder (M11b).
   void _openFiles() {
     final id = _openId;
@@ -974,6 +1006,15 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     final recentIds = ref.watch(settingsProvider.select((s) => s.recentIn(_vault.id)));
     final theme = Theme.of(context);
     final tag = _tag;
+    // M11b: attachments in the tree, and "Keep attachments offline" (with a sync engine and
+    // a server that lists files in the tree).
+    final files = switch (treeAsync) {
+      AsyncData(:final value) when value.filesListed => value.files,
+      _ => null,
+    };
+    final attachments = ref.watch(vaultSyncProvider(_vault.id)) == null || files == null
+        ? null
+        : ref.watch(attachmentStateProvider(_vault.id)).value ?? const AttachmentState();
     final Widget tree = switch (treeAsync) {
       AsyncData(:final value) => () {
           final byId = {for (final n in value.notes) n.id: n};
@@ -983,7 +1024,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
               if (!pins.contains(id)) ?byId[id],
           ].take(_recentShown).toList();
           return NoteTreeView(
-            nodes: buildTree(value.folders, value.notes, tag: tag),
+            nodes: buildTree(value.folders, value.notes, tag: tag, files: value.files),
+            onOpenFile: _openFile,
+            attachments: attachments,
+            folderSize: (folder) => folderSize(value.files, folder),
+            onKeepOffline: _keepOffline,
             selectedId: _openId,
             canEdit: _canEdit,
             expandAll: tag != null,
@@ -1052,6 +1097,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
               onSelected: (v) => switch (v) {
                 'template' => _newFromTemplate(),
                 'folder' => _newFolder(''),
+                'offline' => _keepOffline('', !(attachments?.marked('') ?? false)),
                 _ => _refreshTree(),
               },
               itemBuilder: (_) => [
@@ -1085,6 +1131,14 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                     title: Text('Refresh notes'),
                   ),
                 ),
+                // M11b: the vault root = every attachment of the vault, on this device.
+                if (attachments != null && files != null)
+                  CheckedPopupMenuItem(
+                    key: const Key('keep-all-offline'),
+                    value: 'offline',
+                    checked: attachments.marked(''),
+                    child: Text('Keep all attachments offline · ${formatBytes(folderSize(files, ''))}'),
+                  ),
               ],
             ),
           ]),
@@ -1299,6 +1353,13 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       Icons.warning_amber,
       s.conflicts == 1 ? '1 conflict' : '${s.conflicts} conflicts',
       'Changes made offline met newer versions. Open the note to choose.',
+    );
+  }
+  if (s.downloading > 0) {
+    return (
+      Icons.cloud_download_outlined,
+      'Downloading ${s.downloading} attachment${s.downloading == 1 ? '' : 's'}…',
+      'Saving the attachments of folders kept offline on this device.',
     );
   }
   return null;

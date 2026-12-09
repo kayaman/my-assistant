@@ -63,6 +63,9 @@ class SyncSessionNotifier extends Notifier<SyncSession> {
 
 final syncSessionProvider = NotifierProvider<SyncSessionNotifier, SyncSession>(SyncSessionNotifier.new);
 
+/// How the sync engines fetch attachments kept offline (M11b); overridden in tests.
+final openDownloadProvider = Provider<OpenDownload>((ref) => httpDownload);
+
 /// The signed-in user's sync engines, one per vault for the whole session; disposed when
 /// the session ends. Null without offline storage, while signed out, and until /me names
 /// the signed-in user.
@@ -78,7 +81,12 @@ final syncHubProvider = Provider<SyncHub?>((ref) {
     return me.userId;
   }));
   if (userId == null) return null;
-  final hub = SyncHub(api: ref.watch(apiProvider), storage: offline, userId: userId);
+  final hub = SyncHub(
+    api: ref.watch(apiProvider),
+    storage: offline,
+    userId: userId,
+    openDownload: ref.watch(openDownloadProvider),
+  );
   ref.onDispose(hub.dispose);
   // Signed in: what other vaults kept from before goes out now (HomeScreen adds resume).
   unawaited(hub.replayAll());
