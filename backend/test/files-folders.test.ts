@@ -93,6 +93,94 @@ describe('GET files', () => {
   });
 });
 
+const TREE = 'GET /api/vaults/{vaultId}/tree';
+
+describe('GET tree lists files', () => {
+  it('ready files only, TreeFile shape, sorted by folder then name', async () => {
+    await mkFolder('a');
+    mkFileIn(w, 'f1', 'a', 'z.png', 7);
+    mkFile(w, 'f2', 'Legacy.png');
+    const pending = await create({ name: 'pending.png' });
+    expect(pending.status).toBe(201);
+    const tree = await call(TREE);
+    expect(tree.status).toBe(200);
+    expect(tree.json.files).toEqual([
+      { id: 'f2', name: 'Legacy.png', folder: '', size: 3, contentType: 'image/png' },
+      { id: 'f1', name: 'z.png', folder: 'a', size: 7, contentType: 'image/png' },
+    ]);
+  });
+
+  it('the tree ETag changes on upload complete, move and delete', async () => {
+    await mkFolder('Trip');
+    const etag = async () => (await call(TREE)).headers.etag;
+    const e0 = await etag();
+    const created = await create({ name: 'p.png' });
+    const id = created.json.file.id;
+    // Pending files are not in the tree.
+    expect(await etag()).toBe(e0);
+    w.bucket.put(`vaults/v1/files/${id}`, 'img');
+    const done = await call('POST /api/vaults/{vaultId}/files/{fileId}/complete', {
+      params: { fileId: id },
+    });
+    expect(done.status).toBe(200);
+    const e1 = await etag();
+    expect(e1).not.toBe(e0);
+    // An unchanged tree answers 304 to its ETag.
+    expect((await call(TREE, { headers: { 'if-none-match': String(e1) } })).status).toBe(304);
+    await move(id, { folder: 'Trip' });
+    const e2 = await etag();
+    expect(e2).not.toBe(e1);
+    const del = await call('DELETE /api/vaults/{vaultId}/files/{fileId}', {
+      params: { fileId: id },
+    });
+    expect(del.status).toBe(204);
+    const e3 = await etag();
+    expect(e3).not.toBe(e2);
+    expect(e3).toBe(e0);
+  });
+});
+
+describe('DELETE folders with files', () => {
+  const delFolder = (path: string) =>
+    call('DELETE /api/vaults/{vaultId}/folders', { query: { path } });
+
+  it('409 folder_not_empty when files live directly in the folder', async () => {
+    await mkFolder('Trip');
+    mkFileIn(w, 'f1', 'Trip', 'a.png');
+    const res = await delFolder('Trip');
+    expect(res.status).toBe(409);
+    expect(res.json).toEqual({ error: 'folder_not_empty' });
+  });
+
+  it('409 folder_not_empty when files live deeper (the subfolder itself was deleted)', async () => {
+    await mkFolder('Trip/Day');
+    mkFileIn(w, 'f1', 'Trip/Day', 'a.png');
+    w.table.items.delete('VAULT#v1\u0000FOLDER#trip/day');
+    expect((await delFolder('Trip')).status).toBe(409);
+  });
+
+  it('a pending upload in progress blocks; an abandoned one is cleaned up', async () => {
+    await mkFolder('Trip');
+    const res = await create({ name: 'p.png', folder: 'Trip' });
+    const id = res.json.file.id;
+    expect((await delFolder('Trip')).status).toBe(409);
+    // Abandoned: created long ago, never completed.
+    w.table.put({ ...w.table.get('VAULT#v1', `FILE#${id}`), createdAt: '2026-01-01T00:00:00Z' });
+    expect((await delFolder('Trip')).status).toBe(204);
+    expect(w.table.get('VAULT#v1', `FILE#${id}`)).toBeUndefined();
+    expect(w.table.get('VAULT#v1', 'FILENAME#trip/p.png')).toBeUndefined();
+    expect(w.table.get('VAULT#v1', 'FOLDER#trip')).toBeUndefined();
+  });
+
+  it('a file at the root or in a sibling with the same prefix does not block', async () => {
+    await mkFolder('Trip');
+    await mkFolder('Trips');
+    mkFileIn(w, 'f1', 'Trips', 'a.png');
+    mkFile(w, 'f2', 'Trip.png');
+    expect((await delFolder('Trip')).status).toBe(204);
+  });
+});
+
 const MOVE = 'PATCH /api/vaults/{vaultId}/files/{fileId}';
 const move = (fileId: string, body: unknown, sub = 'u1') =>
   call(MOVE, { params: { fileId }, body, sub });

@@ -21,7 +21,7 @@ import { BUCKET, s3 } from '../db/s3';
 import type { TxItem } from '../db/tx';
 import { canceledAt, isTxConflict, transact } from '../db/tx';
 import { HttpError } from '../http';
-import { validFolderPath } from './folders';
+import { byFolderThenName, validFolderPath } from './folders';
 
 export const MAX_FILE_NAME = 200;
 /** Presigned POST lifetime (s). */
@@ -297,14 +297,6 @@ export async function completeFile(v: string, id: string): Promise<FileMeta> {
     }),
   );
   return toFileMeta({ ...item, status: 'ready', size });
-}
-
-/** Sort order of file lists and the tree: folder, then name. */
-export function byFolderThenName(
-  a: { folder: string; name: string },
-  b: { folder: string; name: string },
-): number {
-  return a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name);
 }
 
 export async function listFiles(v: string): Promise<FileMeta[]> {
