@@ -127,7 +127,8 @@ export class FakeServer implements SyncApi {
       (o) => o.id !== id && pathKey(o.path) === pathKey(path),
     );
     if (clash) throw new PathTakenError(409, 'path_taken');
-    const title = req.path ? (path.split('/').pop() ?? path).replace(/\.md$/, '') : n.title;
+    const title =
+      req.path !== undefined ? (path.split('/').pop() ?? path).replace(/\.md$/, '') : n.title;
     const next = { ...n, body: req.body, path, title, version: version + 1 };
     this.notes.set(id, next);
     return { kind: 'saved', meta: this.meta(next) };
@@ -148,10 +149,26 @@ export class FakeServer implements SyncApi {
     this.notes.delete(id);
     return { kind: 'deleted' };
   }
+  /** Creates the folder and its ancestors, adopting the casing of folders that exist. */
   async createFolder(vaultId: string, req: { path: string }): Promise<{ path: string }> {
     this.hit('createFolder', vaultId, req.path);
-    this.folders.add(req.path);
-    return { path: req.path };
+    const known = new Map<string, string>();
+    for (const f of this.folders) known.set(pathKey(f), f);
+    for (const n of this.notes.values()) {
+      const parts = n.path.split('/').slice(0, -1);
+      for (let i = 1; i <= parts.length; i++) {
+        const f = parts.slice(0, i).join('/');
+        if (!known.has(pathKey(f))) known.set(pathKey(f), f);
+      }
+    }
+    const parts = req.path.split('/');
+    let path = '';
+    for (const part of parts) {
+      const next = path ? `${path}/${part}` : part;
+      path = known.get(pathKey(next)) ?? next;
+      if (![...this.folders].some((f) => pathKey(f) === pathKey(path))) this.folders.add(path);
+    }
+    return { path };
   }
   async deleteFolder(vaultId: string, path: string): Promise<void> {
     this.hit('deleteFolder', vaultId, path);
@@ -160,6 +177,6 @@ export class FakeServer implements SyncApi {
       [...this.notes.values()].some((n) => pathKey(n.path).startsWith(under)) ||
       [...this.folders].some((f) => pathKey(f).startsWith(under));
     if (busy) throw new ApiError(409, 'folder_not_empty');
-    this.folders.delete(path);
+    for (const f of this.folders) if (pathKey(f) === pathKey(path)) this.folders.delete(f);
   }
 }

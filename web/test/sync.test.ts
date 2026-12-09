@@ -798,3 +798,21 @@ describe('sync engine: several tabs share one outbox', () => {
     b.engine.dispose();
   });
 });
+
+describe('fake server: folders', () => {
+  it('creates every ancestor and adopts the stored casing', async () => {
+    const s = new FakeServer('v');
+    expect(await s.createFolder('v', { path: 'Foo/Bar/Baz' })).toEqual({ path: 'Foo/Bar/Baz' });
+    expect([...s.folders].sort()).toEqual(['Foo', 'Foo/Bar', 'Foo/Bar/Baz']);
+    expect(await s.createFolder('v', { path: 'foo/bar/Qux' })).toEqual({ path: 'Foo/Bar/Qux' });
+    expect(await s.createFolder('v', { path: 'foo' })).toEqual({ path: 'Foo' });
+    expect([...s.folders].sort()).toEqual(['Foo', 'Foo/Bar', 'Foo/Bar/Baz', 'Foo/Bar/Qux']);
+  });
+
+  it('deletes a folder case-insensitively', async () => {
+    const s = new FakeServer('v');
+    await s.createFolder('v', { path: 'Foo' });
+    await s.deleteFolder('v', 'foo');
+    expect([...s.folders]).toEqual([]);
+  });
+});
