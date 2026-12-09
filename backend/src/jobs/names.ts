@@ -25,16 +25,13 @@ export const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 const EMBED = /!\[\[([^\]|#\n]+)((?:[|#][^\]\n]*)?)\]\]/g;
 
 /**
- * Rewrites `![[old]]`, `![[old|…]]` and `![[old#…]]` embeds whose target (or the target's
- * basename, for path-style embeds) matches a renamed attachment, case-insensitively.
- * `renames` maps lowercased old names to new names.
+ * Rewrites `![[target]]`, `![[target|…]]` and `![[target#…]]` embeds: `next` gets the trimmed
+ * target (backslashes read as '/') and returns the new target, or undefined to leave it alone.
  */
-export function rewriteEmbeds(body: string, renames: Map<string, string>): string {
-  if (!renames.size) return body;
+export function rewriteEmbeds(body: string, next: (target: string) => string | undefined): string {
   return body.replace(EMBED, (whole, target: string, rest: string) => {
-    const t = target.trim().replaceAll('\\', '/');
-    const next = renames.get(t.toLowerCase()) ?? renames.get(baseName(t).toLowerCase());
-    return next === undefined ? whole : `![[${next}${rest}]]`;
+    const to = next(target.trim().replaceAll('\\', '/'));
+    return to === undefined ? whole : `![[${to}${rest}]]`;
   });
 }
 
