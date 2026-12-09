@@ -393,10 +393,18 @@ export class SyncEngine {
     return this.running;
   }
 
-  /** Runs `fn` holding this user's sync lock: one tab at a time replays and pulls. */
+  /** Without Web Locks: the in-tab queue `exclusive` runs through, in request order. */
+  private lockTail: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Runs `fn` holding this user's sync lock: one tab at a time replays and pulls, and an
+   * undo never runs inside a replay. Without Web Locks it still serializes within the tab.
+   */
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
-    if (!this.locks) return fn();
-    return this.locks.request(`notes-sync:${this.deps.userId ?? ''}`, fn);
+    if (this.locks) return this.locks.request(`notes-sync:${this.deps.userId ?? ''}`, fn);
+    const run = this.lockTail.then(fn);
+    this.lockTail = run.catch(() => {});
+    return run;
   }
 
   private async runOnce(): Promise<void> {

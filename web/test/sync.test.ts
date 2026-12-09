@@ -1378,6 +1378,25 @@ describe('structure while offline', () => {
     expect(await paths(t.engine)).toEqual([]);
   });
 
+  it('undo waits for a delete being sent in this tab, without Web Locks', async () => {
+    const t = setup();
+    const a = t.server.add('A.md', 'alpha');
+    await t.engine.sync();
+    t.net.online = false;
+    await t.engine.trash('v', a.id, 1);
+    const held = holdDelete(t.server);
+    t.net.online = true;
+    const run = t.engine.sync();
+    await held.out;
+    const undo = t.engine.undoTrash('v', a.id);
+    held.release();
+    await run;
+    expect(await undo).toBe(false);
+    expect(t.server.notes.has(a.id)).toBe(false);
+    expect(await t.store.outbox()).toEqual([]);
+    expect(await paths(t.engine)).toEqual([]);
+  });
+
   it('text typed while a delete is being sent survives as a new note', async () => {
     const t = setup({ shared: tabs() });
     const a = t.server.add('A.md', 'alpha');
