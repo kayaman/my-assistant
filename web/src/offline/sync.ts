@@ -24,6 +24,7 @@ import { MAX_BATCH_NOTES, type Note, type NoteMeta, type Tree } from '@notes/cor
 import { type Api, ApiError, NotFoundError, PathTakenError, type WriteResult } from '../api';
 import { clearDraft, type Draft, stashDraft, takeDraft } from '../drafts';
 import { isNetworkError } from './net';
+import { noteIdOf } from './outbox';
 import type { Failure, LocalStore, OutboxEntry, OutboxItem } from './store';
 
 export { isNetworkError } from './net';
@@ -155,8 +156,7 @@ const defaultTimers: Timers = {
 
 const titleOf = (path: string) => (path.split('/').pop() ?? path).replace(/\.md$/i, '');
 const numbered = (path: string, i: number) => path.replace(/(\.md)?$/i, ` ${i}.md`);
-const refersTo = (e: OutboxEntry, id: string) =>
-  e.kind === 'save' ? e.noteId === id : e.tempId === id;
+const refersTo = (e: OutboxEntry, id: string) => noteIdOf(e) === id;
 const metaOf = ({ body: _b, ...meta }: Note): NoteMeta => meta;
 
 type Listener<T> = (value: T) => void;
@@ -493,10 +493,12 @@ export class SyncEngine {
   /** Send queued writes in order; stops (throws) at a dropped connection or server trouble. */
   async replay(): Promise<void> {
     while (!this.disposed) {
-      const item = (await this.deps.store.outbox()).find((i) => !i.failed);
+      const item = (await this.deps.store.outbox()).find(
+        (i) => !i.failed && (i.entry.kind === 'save' || i.entry.kind === 'create'),
+      );
       if (!item) break;
       if (item.entry.kind === 'save') await this.replaySave(item, item.entry);
-      else await this.replayCreate(item, item.entry);
+      else if (item.entry.kind === 'create') await this.replayCreate(item, item.entry);
       await this.countPending();
     }
   }
@@ -507,15 +509,16 @@ export class SyncEngine {
   ): Promise<void> {
     const { store, api } = this.deps;
     const { vaultId, seq } = item;
+    const text = e.body ?? ''; // M10 saves always carry a body
     let r: WriteResult;
     try {
-      r = await api.saveNote(vaultId, e.noteId, e.baseVersion, { body: e.body });
+      r = await api.saveNote(vaultId, e.noteId, e.baseVersion, { body: text });
     } catch (err) {
       if (err instanceof NotFoundError) {
         // Trashed or deleted elsewhere: keep the text as a new note at the same path.
         const local = await store.getNote(vaultId, e.noteId);
         const path = local?.path ?? 'Recovered note.md';
-        await store.updateEntry(seq, { kind: 'create', tempId: e.noteId, path, body: e.body });
+        await store.updateEntry(seq, { kind: 'create', tempId: e.noteId, path, body: text });
         return;
       }
       return await this.refuse(item, e.noteId, err);
@@ -523,9 +526,9 @@ export class SyncEngine {
     this.reachable = true;
     if (r.kind === 'saved') {
       await store.markWritten(vaultId, [e.noteId], this.now());
-      await store.ackSave(seq, e.body, r.meta.version);
-      await store.putNotes(vaultId, [{ ...r.meta, body: e.body }]);
-      if (this.drafts.take(vaultId, e.noteId)?.body === e.body) {
+      await store.ackSave(seq, text, r.meta.version);
+      await store.putNotes(vaultId, [{ ...r.meta, body: text }]);
+      if (this.drafts.take(vaultId, e.noteId)?.body === text) {
         this.drafts.clear(vaultId, e.noteId);
       }
       this.emitNote({
@@ -533,13 +536,13 @@ export class SyncEngine {
         vaultId,
         noteId: e.noteId,
         version: r.meta.version,
-        body: e.body,
+        body: text,
       });
       return;
     }
     // 409: the local text becomes a draft; the server's copy stays and becomes the local one.
     const latest = (await store.outbox(vaultId)).find((i) => i.seq === seq)?.entry;
-    const body = latest?.kind === 'save' ? latest.body : e.body;
+    const body = latest?.kind === 'save' ? (latest.body ?? text) : text;
     const current = r.conflict.current;
     this.drafts.stash(vaultId, e.noteId, {
       body,
@@ -606,7 +609,7 @@ export class SyncEngine {
     const ids = new Set([id, noteId]);
     return (await this.deps.store.outbox(vaultId)).flatMap((i) =>
       i.failed && [...ids].some((x) => refersTo(i.entry, x))
-        ? [{ seq: i.seq, failed: i.failed, body: i.entry.body }]
+        ? [{ seq: i.seq, failed: i.failed, body: 'body' in i.entry ? (i.entry.body ?? '') : '' }]
         : [],
     );
   }
@@ -620,7 +623,7 @@ export class SyncEngine {
     const item = (await store.outbox(vaultId)).find((i) => i.seq === seq && i.failed);
     if (!item) return undefined;
     await store.removeEntry(seq);
-    const id = item.entry.kind === 'save' ? item.entry.noteId : item.entry.tempId;
+    const id = noteIdOf(item.entry) ?? '';
     const others = (await store.outbox(vaultId)).some((i) => refersTo(i.entry, id));
     if (item.entry.kind === 'create' && !others) {
       await store.deleteNotes(vaultId, [id]);
@@ -795,8 +798,12 @@ export class SyncEngine {
     if (!note) return undefined;
     if (!entry) return { note, pending: false };
     if (entry.kind === 'save') {
-      return { note: { ...note, body: entry.body, version: entry.baseVersion }, pending: true };
+      return {
+        note: { ...note, body: entry.body ?? note.body, version: entry.baseVersion },
+        pending: true,
+      };
     }
+    if (entry.kind !== 'create') return { note, pending: false };
     return {
       note: { ...note, path: entry.path, title: titleOf(entry.path), body: entry.body },
       pending: true,
@@ -855,7 +862,7 @@ export class SyncEngine {
 
   private async pendingIds(vaultId: string): Promise<Set<string>> {
     const items = await this.deps.store.outbox(vaultId);
-    return new Set(items.map((i) => (i.entry.kind === 'save' ? i.entry.noteId : i.entry.tempId)));
+    return new Set(items.flatMap((i) => noteIdOf(i.entry) ?? []));
   }
 
   /** Re-counts the outbox; a change is announced to the other tabs unless they caused it. */

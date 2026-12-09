@@ -4,16 +4,37 @@
  * user's notes never show up for another on a shared device. Sign-out deletes that user's
  * records (`wipeUser`); account deletion deletes the whole database (`wipeLocalData`).
  */
-import type { Me, Note, Tree } from '@notes/core';
-import { type DBSchema, deleteDB, type IDBPDatabase, openDB } from 'idb';
+import { type Me, type Note, normalizePath, pathKey, type Tree } from '@notes/core';
+import { type DBSchema, deleteDB, type IDBPDatabase, type IDBPTransaction, openDB } from 'idb';
 
 export const DB_NAME = 'notes-offline';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
-/** One offline write. Saves are coalesced per note; creates carry a temporary id. */
-export type OutboxEntry =
-  | { kind: 'save'; noteId: string; baseVersion: number; body: string }
-  | { kind: 'create'; tempId: string; path: string; body: string };
+/**
+ * One offline write. Saves are coalesced per note and carry the text (`body`), a pending
+ * rename (`path`) and/or a pending delete; `basePath` is the path the server knows.
+ * Creates carry a temporary id. On a save, `deleted` keeps `body` and `path` only for Undo;
+ * on a create it exists only so Undo can restore before the delete is sent (the create is
+ * never sent and is removed when sync starts).
+ */
+export type SaveEntry = {
+  kind: 'save';
+  noteId: string;
+  baseVersion: number;
+  basePath: string;
+  body?: string;
+  path?: string;
+  deleted?: true;
+};
+export type CreateEntry = {
+  kind: 'create';
+  tempId: string;
+  path: string;
+  body: string;
+  deleted?: true;
+};
+export type FolderEntry = { kind: 'mkdir' | 'rmdir'; path: string };
+export type OutboxEntry = SaveEntry | CreateEntry | FolderEntry;
 
 /** The server refused an entry for good (403, 400, 413…): it is kept, but never resent. */
 export type Failure = { status: number; code: string; message: string };
@@ -57,7 +78,7 @@ const open = new Set<DB>();
 
 async function connect(): Promise<DB> {
   const db = await openDB<OfflineDB>(DB_NAME, DB_VERSION, {
-    upgrade(d, oldVersion) {
+    upgrade(d, oldVersion, _newVersion, transaction) {
       if (oldVersion < 1) {
         d.createObjectStore('me', { keyPath: 'account' });
         d.createObjectStore('trees', { keyPath: ['userId', 'vaultId'] });
@@ -71,6 +92,24 @@ async function connect(): Promise<DB> {
         );
       }
       if (oldVersion < 2) d.createObjectStore('writes', { keyPath: ['userId', 'vaultId', 'id'] });
+      if (oldVersion < 3 && oldVersion >= 1) {
+        // Saves gain `basePath`, the path the server knows, taken from the held note.
+        const tx = transaction;
+        void (async () => {
+          const notes = tx.objectStore('notes');
+          const out = tx.objectStore('outbox');
+          for (let c = await out.openCursor(); c; c = await c.continue()) {
+            const r = c.value;
+            if (r.entry.kind !== 'save' || (r.entry as Partial<SaveEntry>).basePath !== undefined)
+              continue;
+            const held = await notes.get([r.userId, r.vaultId, r.entry.noteId]);
+            await c.update({
+              ...r,
+              entry: { ...r.entry, basePath: held?.note.path ?? 'Recovered note.md' },
+            });
+          }
+        })();
+      }
     },
     // Another tab (or the wipe) wants to delete or upgrade the database: let it.
     blocking() {
@@ -96,6 +135,22 @@ export function openLocalStore(userId: string) {
   const db = () => {
     dbp ??= connect();
     return dbp;
+  };
+  type Tx = IDBPTransaction<OfflineDB, ['outbox'], 'readwrite'>;
+  /** The pending save or create for a note (any of `ids`), never a failed one. */
+  const findNote = async (store: Tx['store'], vaultId: string, ids: string[]) =>
+    (await store.index('byUser').getAll(userId)).find(
+      (r) =>
+        r.vaultId === vaultId &&
+        !r.failed &&
+        ((r.entry.kind === 'save' && ids.includes(r.entry.noteId)) ||
+          (r.entry.kind === 'create' && ids.includes(r.entry.tempId))),
+    );
+  /** Store the record's new entry, or drop the record when a save has nothing left to send. */
+  const putOrDrop = async (store: Tx['store'], r: OutboxRecord, entry: OutboxEntry) => {
+    if (entry.kind === 'save' && entry.body === undefined && !entry.path && !entry.deleted) {
+      if (r.seq !== undefined) await store.delete(r.seq);
+    } else await store.put({ ...r, entry });
   };
 
   return {
@@ -179,8 +234,9 @@ export function openLocalStore(userId: string) {
       aliases: string[] = [],
     ) {
       const d = await db();
-      const tx = d.transaction('outbox', 'readwrite');
-      const all = await tx.store.index('byUser').getAll(userId);
+      const tx = d.transaction(['outbox', 'notes'], 'readwrite');
+      const out = tx.objectStore('outbox');
+      const all = await out.index('byUser').getAll(userId);
       const ids = [noteId, ...aliases];
       const same = all.find(
         (r) =>
@@ -189,9 +245,111 @@ export function openLocalStore(userId: string) {
           ((r.entry.kind === 'save' && ids.includes(r.entry.noteId)) ||
             (r.entry.kind === 'create' && ids.includes(r.entry.tempId))),
       );
-      if (same) await tx.store.put({ ...same, entry: { ...same.entry, body } });
-      else
-        await tx.store.add({ userId, vaultId, entry: { kind: 'save', noteId, baseVersion, body } });
+      if (same && (same.entry.kind === 'save' || same.entry.kind === 'create')) {
+        await out.put({ ...same, entry: { ...same.entry, body } });
+      } else {
+        const held = await tx.objectStore('notes').get([userId, vaultId, noteId]);
+        const basePath = held?.note.path ?? 'Recovered note.md';
+        await out.add({
+          userId,
+          vaultId,
+          entry: { kind: 'save', noteId, baseVersion, basePath, body },
+        });
+      }
+      await tx.done;
+    },
+    /**
+     * Queue a rename or move. On a create it changes the create's path; otherwise it sets
+     * (or, back at `base.path`, clears) the path of the note's save, creating a bare save.
+     */
+    async queueMove(
+      vaultId: string,
+      noteId: string,
+      base: { version: number; path: string },
+      path: string,
+      aliases: string[] = [],
+    ): Promise<void> {
+      const d = await db();
+      const tx = d.transaction('outbox', 'readwrite');
+      const r = await findNote(tx.store, vaultId, [noteId, ...aliases]);
+      if (r?.entry.kind === 'create') await tx.store.put({ ...r, entry: { ...r.entry, path } });
+      else if (r?.entry.kind === 'save') {
+        const { path: _old, ...rest } = r.entry;
+        await putOrDrop(tx.store, r, path === r.entry.basePath ? rest : { ...rest, path });
+      } else if (path !== base.path) {
+        await tx.store.add({
+          userId,
+          vaultId,
+          entry: {
+            kind: 'save',
+            noteId,
+            baseVersion: base.version,
+            basePath: base.path,
+            path,
+          },
+        });
+      }
+      await tx.done;
+    },
+    /** Queue a delete: marks the note's pending record, or adds a bare save. */
+    async queueDelete(
+      vaultId: string,
+      noteId: string,
+      base: { version: number; path: string },
+      aliases: string[] = [],
+    ): Promise<void> {
+      const d = await db();
+      const tx = d.transaction('outbox', 'readwrite');
+      const r = await findNote(tx.store, vaultId, [noteId, ...aliases]);
+      if (r?.entry.kind === 'create' || r?.entry.kind === 'save') {
+        await tx.store.put({ ...r, entry: { ...r.entry, deleted: true } });
+      } else {
+        await tx.store.add({
+          userId,
+          vaultId,
+          entry: {
+            kind: 'save',
+            noteId,
+            baseVersion: base.version,
+            basePath: base.path,
+            deleted: true,
+          },
+        });
+      }
+      await tx.done;
+    },
+    /** Undo a queued delete; true when there was one. */
+    async cancelDelete(vaultId: string, noteId: string, aliases: string[] = []): Promise<boolean> {
+      const d = await db();
+      const tx = d.transaction('outbox', 'readwrite');
+      const r = await findNote(tx.store, vaultId, [noteId, ...aliases]);
+      let found = false;
+      if ((r?.entry.kind === 'create' || r?.entry.kind === 'save') && r.entry.deleted) {
+        found = true;
+        const { deleted: _d, ...rest } = r.entry;
+        await putOrDrop(tx.store, r, rest as SaveEntry | CreateEntry);
+      }
+      await tx.done;
+      return found;
+    },
+    /** Queue a folder change; an opposite pending one for the same folder cancels both. */
+    async queueFolder(vaultId: string, kind: 'mkdir' | 'rmdir', path: string): Promise<void> {
+      const d = await db();
+      const tx = d.transaction('outbox', 'readwrite');
+      const key = pathKey(normalizePath(path));
+      const all = await tx.store.index('byUser').getAll(userId);
+      const same = all.filter(
+        (r) =>
+          r.vaultId === vaultId &&
+          !r.failed &&
+          (r.entry.kind === 'mkdir' || r.entry.kind === 'rmdir') &&
+          pathKey(r.entry.path) === key,
+      );
+      const opposite = same.find((r) => r.entry.kind !== kind);
+      if (opposite?.seq !== undefined) await tx.store.delete(opposite.seq);
+      else if (!same.length) {
+        await tx.store.add({ userId, vaultId, entry: { kind, path: normalizePath(path) } });
+      }
       await tx.done;
     },
     async queueCreate(vaultId: string, tempId: string, path: string, body: string) {
@@ -225,15 +383,34 @@ export function openLocalStore(userId: string) {
     },
     /**
      * A queued save reached the server as `sentBody`, now at `version`. Text queued since
-     * stays, rebased on the new version; otherwise the entry goes.
+     * stays, rebased on the new version, and so does a pending rename or delete (without the
+     * sent text); otherwise the entry goes.
      */
     async ackSave(seq: number, sentBody: string, version: number): Promise<void> {
       const d = await db();
       const tx = d.transaction('outbox', 'readwrite');
       const r = await tx.store.get(seq);
       if (r && r.userId === userId && r.entry.kind === 'save') {
-        if (r.entry.body === sentBody) await tx.store.delete(seq);
-        else await tx.store.put({ ...r, entry: { ...r.entry, baseVersion: version } });
+        const { body, ...rest } = r.entry;
+        if (body !== sentBody)
+          await tx.store.put({ ...r, entry: { ...r.entry, baseVersion: version } });
+        else if (rest.path !== undefined || rest.deleted) {
+          await tx.store.put({ ...r, entry: { ...rest, baseVersion: version } });
+        } else await tx.store.delete(seq);
+      }
+      await tx.done;
+    },
+    /**
+     * A queued rename reached the server: the note is now at `path`, version `version`. The
+     * entry goes unless text (or a delete) is still pending, which is rebased on it.
+     */
+    async ackPath(seq: number, version: number, path: string): Promise<void> {
+      const d = await db();
+      const tx = d.transaction('outbox', 'readwrite');
+      const r = await tx.store.get(seq);
+      if (r && r.userId === userId && r.entry.kind === 'save') {
+        const { path: _p, ...rest } = r.entry;
+        await putOrDrop(tx.store, r, { ...rest, baseVersion: version, basePath: path });
       }
       await tx.done;
     },
@@ -252,7 +429,13 @@ export function openLocalStore(userId: string) {
         else {
           await out.put({
             ...r,
-            entry: { kind: 'save', noteId: note.id, baseVersion: note.version, body },
+            entry: {
+              kind: 'save',
+              noteId: note.id,
+              baseVersion: note.version,
+              basePath: note.path,
+              body,
+            },
           });
         }
         // Anything else still naming the temp id now names the real note.

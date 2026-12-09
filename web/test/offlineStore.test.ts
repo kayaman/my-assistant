@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import type { Me, Note, Tree } from '@notes/core';
 import { IDBFactory } from 'fake-indexeddb';
+import { openDB } from 'idb';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { loadCachedMe, openLocalStore, saveCachedMe, wipeLocalData } from '../src/offline/store';
 
@@ -83,13 +84,14 @@ describe('offline store: trees and notes', () => {
 describe('offline store: outbox', () => {
   it('coalesces saves per note: the last body wins, the first baseVersion stays', async () => {
     const s = openLocalStore('u1');
+    await s.putNotes('v', [note('a', 4, 'x', 'A.md'), note('b', 1, 'x', 'B.md')]);
     await s.queueSave('v', 'a', 4, 'one');
     await s.queueSave('v', 'b', 1, 'other');
     await s.queueSave('v', 'a', 5, 'two');
     const items = await s.outbox();
     expect(items.map((i) => i.entry)).toEqual([
-      { kind: 'save', noteId: 'a', baseVersion: 4, body: 'two' },
-      { kind: 'save', noteId: 'b', baseVersion: 1, body: 'other' },
+      { kind: 'save', noteId: 'a', baseVersion: 4, basePath: 'A.md', body: 'two' },
+      { kind: 'save', noteId: 'b', baseVersion: 1, basePath: 'B.md', body: 'other' },
     ]);
     expect(items.every((i) => i.vaultId === 'v')).toBe(true);
     s.close();
@@ -126,12 +128,13 @@ describe('offline store: outbox', () => {
 
   it('ackSave keeps newer text queued on top of the new version', async () => {
     const s = openLocalStore('u1');
+    await s.putNotes('v', [note('a', 1, 'x', 'A.md')]);
     await s.queueSave('v', 'a', 1, 'x');
     const [item] = await s.outbox();
     await s.queueSave('v', 'a', 1, 'x and more'); // typed while the PUT was in flight
     await s.ackSave(item!.seq, 'x', 2);
     expect((await s.outbox()).map((i) => i.entry)).toEqual([
-      { kind: 'save', noteId: 'a', baseVersion: 2, body: 'x and more' },
+      { kind: 'save', noteId: 'a', baseVersion: 2, basePath: 'A.md', body: 'x and more' },
     ]);
     s.close();
   });
@@ -147,7 +150,7 @@ describe('offline store: outbox', () => {
     expect(await s.getNote('v', 'tmp-1')).toBeUndefined();
     expect(await s.getNote('v', 'n9')).toEqual(real);
     expect((await s.outbox()).map((i) => i.entry)).toEqual([
-      { kind: 'save', noteId: 'n9', baseVersion: 1, body: 'ab' },
+      { kind: 'save', noteId: 'n9', baseVersion: 1, basePath: 'New.md', body: 'ab' },
     ]);
     s.close();
   });
@@ -190,5 +193,175 @@ describe('offline store: account cache and wipe', () => {
     expect(await again.outbox()).toEqual([]);
     expect(await loadCachedMe('sub-1')).toBeUndefined();
     again.close();
+  });
+});
+
+describe('offline store: structure', () => {
+  const base = { version: 3, path: 'A/x.md' };
+  const entries = async (s: ReturnType<typeof openLocalStore>) =>
+    (await s.outbox('v')).map((i) => i.entry);
+
+  it('queueMove on an existing note creates a bare save with basePath', async () => {
+    const s = openLocalStore('u1');
+    await s.queueMove('v', 'n1', base, 'B/y.md');
+    expect(await entries(s)).toEqual([
+      { kind: 'save', noteId: 'n1', baseVersion: 3, basePath: 'A/x.md', path: 'B/y.md' },
+    ]);
+    s.close();
+  });
+
+  it('queueMove back to basePath clears path and drops an empty record', async () => {
+    const s = openLocalStore('u1');
+    await s.queueMove('v', 'n1', base, 'B/y.md');
+    await s.queueMove('v', 'n1', base, 'A/x.md');
+    expect(await entries(s)).toEqual([]);
+    await s.putNotes('v', [note('n1', 3, 'b', 'A/x.md')]);
+    await s.queueSave('v', 'n1', 3, 'text');
+    await s.queueMove('v', 'n1', base, 'B/y.md');
+    await s.queueMove('v', 'n1', base, 'A/x.md');
+    const [e] = await entries(s);
+    expect(e).toMatchObject({ kind: 'save', body: 'text' });
+    expect(e).not.toHaveProperty('path');
+    s.close();
+  });
+
+  it('queueMove on a create changes its path', async () => {
+    const s = openLocalStore('u1');
+    await s.queueCreate('v', 't1', 'a.md', 'hi');
+    await s.queueMove('v', 't1', { version: 0, path: 'a.md' }, 'F/a.md');
+    expect(await entries(s)).toEqual([
+      { kind: 'create', tempId: 't1', path: 'F/a.md', body: 'hi' },
+    ]);
+    s.close();
+  });
+
+  it('queueDelete then cancelDelete restores body and path', async () => {
+    const s = openLocalStore('u1');
+    await s.queueSave('v', 'n1', 3, 'text');
+    await s.queueMove('v', 'n1', base, 'B/y.md');
+    const before = await entries(s);
+    await s.queueDelete('v', 'n1', base);
+    expect(await entries(s)).toEqual([{ ...before[0], deleted: true }]);
+    expect(await s.cancelDelete('v', 'n1')).toBe(true);
+    expect(await entries(s)).toEqual(before);
+    expect(await s.cancelDelete('v', 'n1')).toBe(false);
+    s.close();
+  });
+
+  it('queueDelete on a bare note adds a save that cancelDelete removes', async () => {
+    const s = openLocalStore('u1');
+    await s.queueDelete('v', 'n1', base);
+    expect(await entries(s)).toEqual([
+      { kind: 'save', noteId: 'n1', baseVersion: 3, basePath: 'A/x.md', deleted: true },
+    ]);
+    expect(await s.cancelDelete('v', 'n1')).toBe(true);
+    expect(await entries(s)).toEqual([]);
+    s.close();
+  });
+
+  it('queueDelete on a create marks it deleted; cancelDelete restores it', async () => {
+    const s = openLocalStore('u1');
+    await s.queueCreate('v', 't1', 'a.md', 'hi');
+    await s.queueDelete('v', 't1', { version: 0, path: 'a.md' });
+    expect(await entries(s)).toEqual([
+      { kind: 'create', tempId: 't1', path: 'a.md', body: 'hi', deleted: true },
+    ]);
+    expect(await s.cancelDelete('v', 't1')).toBe(true);
+    expect(await entries(s)).toEqual([{ kind: 'create', tempId: 't1', path: 'a.md', body: 'hi' }]);
+    s.close();
+  });
+
+  it('queueSave after queueMove folds into the same record', async () => {
+    const s = openLocalStore('u1');
+    await s.queueMove('v', 'n1', base, 'B/y.md');
+    await s.queueSave('v', 'n1', 3, 'text');
+    const out = await entries(s);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ body: 'text', path: 'B/y.md' });
+    s.close();
+  });
+
+  it('queueFolder mkdir then rmdir of the same path (any case) cancels both', async () => {
+    const s = openLocalStore('u1');
+    await s.queueFolder('v', 'mkdir', 'Projects/New');
+    await s.queueFolder('v', 'mkdir', 'projects/new');
+    expect(await entries(s)).toHaveLength(1);
+    await s.queueFolder('v', 'rmdir', 'PROJECTS/NEW');
+    expect(await entries(s)).toEqual([]);
+    s.close();
+  });
+
+  it('ackSave with a pending path keeps the record without body, rebased', async () => {
+    const s = openLocalStore('u1');
+    await s.queueMove('v', 'n1', base, 'B/y.md');
+    await s.queueSave('v', 'n1', 3, 'text');
+    const [item] = await s.outbox('v');
+    await s.ackSave(item?.seq ?? 0, 'text', 4);
+    expect(await entries(s)).toEqual([
+      { kind: 'save', noteId: 'n1', baseVersion: 4, basePath: 'A/x.md', path: 'B/y.md' },
+    ]);
+    s.close();
+  });
+
+  it('ackSave without a pending path or delete removes the record', async () => {
+    const s = openLocalStore('u1');
+    await s.queueSave('v', 'n1', 3, 'text');
+    const [item] = await s.outbox('v');
+    await s.ackSave(item?.seq ?? 0, 'text', 4);
+    expect(await entries(s)).toEqual([]);
+    s.close();
+  });
+
+  it('ackPath removes the record, or keeps the remaining body rebased', async () => {
+    const s = openLocalStore('u1');
+    await s.queueMove('v', 'n1', base, 'B/y.md');
+    const [a] = await s.outbox('v');
+    await s.ackPath(a?.seq ?? 0, 4, 'B/y.md');
+    expect(await entries(s)).toEqual([]);
+    await s.queueMove('v', 'n2', base, 'B/z.md');
+    await s.queueSave('v', 'n2', 3, 'text');
+    const [b] = await s.outbox('v');
+    await s.ackPath(b?.seq ?? 0, 4, 'B/z.md');
+    expect(await entries(s)).toEqual([
+      { kind: 'save', noteId: 'n2', baseVersion: 4, basePath: 'B/z.md', body: 'text' },
+    ]);
+    s.close();
+  });
+
+  it('upgrade from v2 fills basePath', async () => {
+    const raw = await openDB('notes-offline', 2, {
+      upgrade(d) {
+        d.createObjectStore('me', { keyPath: 'account' });
+        d.createObjectStore('trees', { keyPath: ['userId', 'vaultId'] });
+        d.createObjectStore('notes', { keyPath: ['userId', 'vaultId', 'id'] }).createIndex(
+          'byVault',
+          ['userId', 'vaultId'],
+        );
+        d.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true }).createIndex(
+          'byUser',
+          'userId',
+        );
+        d.createObjectStore('writes', { keyPath: ['userId', 'vaultId', 'id'] });
+      },
+    });
+    await raw.put('notes', {
+      userId: 'u1',
+      vaultId: 'v',
+      id: 'n1',
+      note: note('n1', 3, 'b', 'A/x.md'),
+    });
+    for (const noteId of ['n1', 'gone']) {
+      await raw.add('outbox', {
+        userId: 'u1',
+        vaultId: 'v',
+        entry: { kind: 'save', noteId, baseVersion: 3, body: 'text' },
+      });
+    }
+    raw.close();
+    const s = openLocalStore('u1');
+    const out = await entries(s);
+    expect(out[0]).toMatchObject({ noteId: 'n1', basePath: 'A/x.md' });
+    expect(out[1]).toMatchObject({ noteId: 'gone', basePath: 'Recovered note.md' });
+    s.close();
   });
 });
