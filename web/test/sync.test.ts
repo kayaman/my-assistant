@@ -4,6 +4,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ForbiddenError, PathTakenError } from '../src/api';
 import type { Draft } from '../src/drafts';
+import { UNDO_GRACE_MS } from '../src/offline/outbox';
 import { type LocalStore, openLocalStore } from '../src/offline/store';
 import {
   type ChannelLike,
@@ -1436,6 +1437,36 @@ describe('structure while offline', () => {
     expect(await t.engine.trash('v', a.id, 1)).toEqual({ kind: 'deleted' });
     expect(t.drafts.has(`v/${a.id}`)).toBe(false);
     expect(t.events).toContainEqual({ kind: 'gone', vaultId: 'v', noteId: a.id });
+  });
+
+  it('undo of a note made offline survives a sync tick (R11)', async () => {
+    const t = await offline();
+    const n = await t.engine.create('v', 'New.md', 'draft');
+    expect(await t.engine.trash('v', n.id, 0)).toEqual({ kind: 'queued' });
+    // A tick inside the Undo window (online it starts at once) keeps the only copy.
+    t.net.online = true;
+    t.clock.now += UNDO_GRACE_MS - 1;
+    await t.engine.sync();
+    expect(writes(t.server)).toEqual([]);
+    expect(await t.engine.undoTrash('v', n.id)).toBe(true);
+    expect((await t.engine.readNote('v', n.id))?.note.body).toBe('draft');
+    // Online, the undo's own tick sends the create.
+    await t.engine.idle();
+    expect([...t.server.notes.values()].map((x) => x.body)).toEqual(['draft']);
+    expect(await paths(t.engine)).toEqual(['New.md']);
+  });
+
+  it('a note made offline and deleted is dropped once the Undo window has passed', async () => {
+    const t = await offline();
+    const n = await t.engine.create('v', 'New.md', 'draft');
+    await t.engine.trash('v', n.id, 0);
+    t.net.online = true;
+    t.clock.now += UNDO_GRACE_MS;
+    await t.engine.sync();
+    expect(await t.store.outbox()).toEqual([]);
+    expect(await t.store.getNote('v', n.id)).toBeUndefined();
+    expect(writes(t.server)).toEqual([]);
+    expect(await t.engine.undoTrash('v', n.id)).toBe(false);
   });
 
   it('undo of a queued delete restores text and sends nothing', async () => {

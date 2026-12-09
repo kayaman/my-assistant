@@ -44,7 +44,7 @@ import {
 } from '../api';
 import { clearDraft, type Draft, stashDraft, takeDraft } from '../drafts';
 import { isNetworkError } from './net';
-import { nextToReplay, noteIdOf } from './outbox';
+import { nextToReplay, noteIdOf, UNDO_GRACE_MS } from './outbox';
 import type {
   CreateEntry,
   Failure,
@@ -576,12 +576,15 @@ export class SyncEngine {
   /**
    * Send queued changes in phases (folders created, text, deletes, renames, creates, folders
    * deleted), each in creation order; stops (throws) at a dropped connection or server
-   * trouble. Creates deleted before they were sent are dropped first: nothing goes out.
+   * trouble. Creates deleted before they were sent are dropped first (nothing goes out),
+   * once their Undo window has passed; until then they stay, never sent (phase 0).
    */
   async replay(): Promise<void> {
     const { store } = this.deps;
     for (const i of await store.outbox()) {
       if (i.failed || i.entry.kind !== 'create' || !i.entry.deleted) continue;
+      const at = i.entry.deletedAt;
+      if (at !== undefined && this.now() - at < UNDO_GRACE_MS) continue;
       await store.removeEntry(i.seq);
       await store.deleteNotes(i.vaultId, [i.entry.tempId]);
       this.drafts.clear(i.vaultId, i.entry.tempId);
@@ -1130,7 +1133,13 @@ export class SyncEngine {
         this.markUnreachable();
       }
     }
-    await store.queueDelete(vaultId, id, await this.base(vaultId, id, version), aliases);
+    await store.queueDelete(
+      vaultId,
+      id,
+      await this.base(vaultId, id, version),
+      aliases,
+      this.now(),
+    );
     await this.queued(vaultId);
     return { kind: 'queued' };
   }

@@ -32,6 +32,8 @@ export type CreateEntry = {
   path: string;
   body: string;
   deleted?: true;
+  /** When it was deleted (epoch ms): dropped only after the Undo window (UNDO_GRACE_MS). */
+  deletedAt?: number;
 };
 export type FolderEntry = { kind: 'mkdir' | 'rmdir'; path: string };
 export type OutboxEntry = SaveEntry | CreateEntry | FolderEntry;
@@ -297,11 +299,15 @@ export function openLocalStore(userId: string) {
       noteId: string,
       base: { version: number; path: string },
       aliases: string[] = [],
+      deletedAt?: number,
     ): Promise<void> {
       const d = await db();
       const tx = d.transaction('outbox', 'readwrite');
       const r = await findNote(tx.store, vaultId, [noteId, ...aliases]);
-      if (r?.entry.kind === 'create' || r?.entry.kind === 'save') {
+      if (r?.entry.kind === 'create') {
+        const at = deletedAt === undefined ? {} : { deletedAt };
+        await tx.store.put({ ...r, entry: { ...r.entry, deleted: true, ...at } });
+      } else if (r?.entry.kind === 'save') {
         await tx.store.put({ ...r, entry: { ...r.entry, deleted: true } });
       } else {
         await tx.store.add({
@@ -327,6 +333,7 @@ export function openLocalStore(userId: string) {
       if ((r?.entry.kind === 'create' || r?.entry.kind === 'save') && r.entry.deleted) {
         found = true;
         const { deleted: _d, ...rest } = r.entry;
+        if (rest.kind === 'create') delete rest.deletedAt;
         await putOrDrop(tx.store, r, rest as SaveEntry | CreateEntry);
       }
       await tx.done;

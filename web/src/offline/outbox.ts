@@ -41,3 +41,6 @@ export function noteIdOf(e: OutboxEntry): string | undefined {
   if (e.kind === 'create') return e.tempId;
   return undefined;
 }
+
+/** How long a create deleted before it was sent stays undoable (ms): sync ticks keep it. */
+export const UNDO_GRACE_MS = 10_000;

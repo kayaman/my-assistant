@@ -293,7 +293,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               return;
             }
             // A note created offline whose delete went never reached the server's trash.
-            if (id.startsWith('tmp-')) return;
+            if (id.startsWith('tmp-')) {
+              setToast('Couldn’t undo; the note was already removed.');
+              return;
+            }
             const meta = await api.restoreTrashedNote(vaultId, id);
             onMeta(meta);
             void qc.invalidateQueries({ queryKey: ['trash', vaultId] });

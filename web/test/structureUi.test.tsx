@@ -262,7 +262,7 @@ describe('structure changes offline', () => {
     expect(location.pathname).toBe('/v/v');
   });
 
-  it('undo of a sent delete of a note created offline just clears the toast', async () => {
+  it('undo of a note made offline that is already gone says so', async () => {
     const engine = fakeEngine({ tree: { folders: [], notes: [meta('tmp-1', 'New.md', 0)] } });
     engine.undoTrash.mockResolvedValue(false);
     await render(engine, '/v/v/n/tmp-1');
@@ -270,7 +270,7 @@ describe('structure changes offline', () => {
     await click(byText('Move to trash'));
     await click(byText('Undo'));
     expect(engine.undoTrash).toHaveBeenCalledWith('v', 'tmp-1');
-    expect(toast()).toBe('');
+    expect(toast()).toContain('Couldn’t undo; the note was already removed.');
   });
 
   it('the open note follows a replayed move', async () => {
