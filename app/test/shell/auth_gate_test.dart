@@ -258,23 +258,32 @@ void main() {
         const Note(id: 'n9', path: 'B.md', title: 'B', tags: [], version: 1, updatedAt: '', updatedBy: '', body: 'b'),
       ]);
       await offline.vault('bob', 'v1').writeOutbox(const [unsent]);
+      // M11b: attachments kept offline go with the user's copy.
+      await offline.vault('u', 'v2').writeOfflineFolders({''});
+      await offline.vault('u', 'v2').writeFile('f1', Stream.value([1]));
+      await offline.vault('bob', 'v1').writeFile('f2', Stream.value([2]));
       await t.pumpWidget(offlineApp());
       await t.pumpAndSettle();
       states.add(const SignedOut());
       await t.pumpAndSettle();
       expect(await offline.vault('u', 'v2').readNote('n9'), isNull);
+      expect(await offline.vault('u', 'v2').heldFiles(), isEmpty);
+      expect(await offline.vault('u', 'v2').readOfflineFolders(), isEmpty);
       expect(await offline.pendingByVault('bob'), {'v1': 1});
+      expect((await offline.vault('bob', 'v1').heldFiles()).keys, ['f2']);
     });
 
     testWidgets('an account deletion wipes it', (t) async {
       when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
       when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
       await seedUnsent();
+      await offline.vault('u', 'v1').writeFile('f1', Stream.value([1]));
       await t.pumpWidget(offlineApp());
       await t.pumpAndSettle();
       states.add(const SignedOut(accountDeleted: true));
       await t.pumpAndSettle();
       expect(await offline.pendingByVault('u'), isEmpty);
+      expect(await offline.vault('u', 'v1').heldFiles(), isEmpty);
     });
 
     testWidgets('an expired session keeps unsent changes; the same user replays them on return', (t) async {
