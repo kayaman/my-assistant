@@ -1,8 +1,10 @@
-import type { NoteMeta } from '@notes/core';
+import type { NoteMeta, TreeFile } from '@notes/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { Sidebar } from '../src/workspace/Sidebar';
+import { OFFLINE_HINT } from '../src/offline/ui';
+import { Menu } from '../src/ui/Menu';
+import { folderMenuItems, pinItem, Sidebar } from '../src/workspace/Sidebar';
 import { vs } from './fixtures';
 
 const n = (id: string, path: string): NoteMeta => ({
@@ -85,5 +87,86 @@ describe('sidebar: folder menu', () => {
 
   it('no folder menu without a download handler', () => {
     expect(render({ canEdit: false })).not.toContain('Actions for folder');
+  });
+});
+
+describe('sidebar: attachments in the tree (M11b)', () => {
+  const tf = (id: string, name: string, folder: string): TreeFile => ({
+    id,
+    name,
+    folder,
+    size: 2048,
+    contentType: 'image/png',
+  });
+  const files = [tf('f1', 'root.png', ''), tf('f2', 'deep.png', 'Projects')];
+
+  it('shows a file row with its own icon, inside its folder', () => {
+    const html = render({
+      tree: { folders: ['Projects'], notes, files },
+      currentPath: 'Projects/Beta.md',
+      onOpenFile: noop,
+    });
+    expect(html).toContain('aria-label="Attachment root.png"');
+    expect(html).toContain('aria-label="Attachment deep.png"');
+    expect(html).toMatch(/class="tree-row file"[^>]*>[\s\S]*?icon-paperclip/);
+  });
+
+  it('offline, a file not kept on the device is disabled with the hint', () => {
+    const html = render({
+      tree: { folders: ['Projects'], notes, files },
+      offline: true,
+      heldFiles: new Set(['f1']),
+      onOpenFile: noop,
+    });
+    const row = (name: string) =>
+      html.match(new RegExp(`<button[^>]*aria-label="Attachment ${name}"[^>]*>`))?.[0] ?? '';
+    expect(row('root.png')).not.toContain('disabled');
+    expect(row('deep.png')).toBe('');
+    const all = render({
+      tree: { folders: [], notes: [], files: [tf('f3', 'gone.png', '')] },
+      offline: true,
+      heldFiles: new Set(),
+      onOpenFile: noop,
+    });
+    const gone = all.match(/<button[^>]*aria-label="Attachment gone.png"[^>]*>/)?.[0] ?? '';
+    expect(gone).toContain('disabled');
+    expect(gone).toContain(OFFLINE_HINT);
+  });
+});
+
+describe('sidebar: keep attachments offline (M11b)', () => {
+  it('the folder menu toggles it and shows the size of what it keeps', () => {
+    const toggle = () => {};
+    const items = folderMenuItems('Trip', false, noop, {
+      state: { pinned: false },
+      size: 2048,
+      onToggle: toggle,
+    });
+    expect(items.at(-1)).toEqual({
+      label: 'Keep attachments offline',
+      checked: false,
+      hint: '2.0 KB',
+      onSelect: toggle,
+    });
+    const html = renderToStaticMarkup(
+      <Menu label="Actions" button="…" items={items} defaultOpen />,
+    );
+    expect(html).toContain('role="menuitemcheckbox"');
+    expect(html).toContain('aria-checked="false"');
+  });
+
+  it('a folder kept through its parent (or the vault) says so and can’t be toggled', () => {
+    expect(
+      pinItem({ state: { pinned: true, via: 'Trip' }, size: 5, onToggle: noop }),
+    ).toMatchObject({ checked: true, disabled: true, hint: 'Kept with “Trip”' });
+    expect(pinItem({ state: { pinned: true, via: '' }, size: 5, onToggle: noop })).toMatchObject({
+      disabled: true,
+      hint: 'Kept with the whole vault',
+    });
+    expect(pinItem({ state: { pinned: true }, size: 0, onToggle: noop }, 'vault')).toMatchObject({
+      label: 'Keep all attachments offline',
+      checked: true,
+      hint: 'No attachments yet',
+    });
   });
 });

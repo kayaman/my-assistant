@@ -1,19 +1,25 @@
-import type { NoteMeta } from '@notes/core';
+import type { NoteMeta, TreeFile } from '@notes/core';
 
 export type TreeNode =
   | { kind: 'folder'; name: string; path: string; children: TreeNode[] }
-  | { kind: 'note'; name: string; path: string; note: NoteMeta };
+  | { kind: 'note'; name: string; path: string; note: NoteMeta }
+  /** M11b: an attachment in its folder. */
+  | { kind: 'file'; name: string; path: string; file: TreeFile };
+
+const ORDER = { folder: 0, note: 1, file: 2 } as const;
 
 type Folder = Extract<TreeNode, { kind: 'folder' }>;
 
 /**
- * Nest the flat `GET /tree` lists. Folders sort before notes, each alphabetically.
- * With `tag`, only notes carrying it are kept, and only folders that contain one.
+ * Nest the flat `GET /tree` lists. Folders sort before notes, notes before attachments
+ * (M11b), each alphabetically. With `tag`, only notes carrying it are kept, and only folders
+ * that contain one.
  */
 export function buildTree(
   folders: readonly string[],
   notes: readonly NoteMeta[],
   tag?: string,
+  files: readonly TreeFile[] = [],
 ): TreeNode[] {
   const root: Folder = { kind: 'folder', name: '', path: '', children: [] };
   // Keyed case-insensitively: 'Projects' and 'projects/x.md' share one node. The first
@@ -48,13 +54,22 @@ export function buildTree(
       note: n,
     });
   }
+  if (!tag) {
+    for (const f of files) {
+      const parent = ensure(f.folder);
+      parent.children.push({
+        kind: 'file',
+        name: f.name,
+        path: parent.path ? `${parent.path}/${f.name}` : f.name,
+        file: f,
+      });
+    }
+  }
 
   const sort = (nodes: TreeNode[]) => {
     nodes.sort((a, b) =>
       a.kind !== b.kind
-        ? a.kind === 'folder'
-          ? -1
-          : 1
+        ? ORDER[a.kind] - ORDER[b.kind]
         : a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
     );
     for (const n of nodes) if (n.kind === 'folder') sort(n.children);

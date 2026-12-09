@@ -578,6 +578,24 @@ kbd {
 .menu-item.danger {
   color: var(--danger);
 }
+/* A toggle (menuitemcheckbox): a box before the label, ticked when on. */
+.menu-item[role="menuitemcheckbox"] > span::before {
+  content: "";
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-right: 0.45rem;
+  border: 1.5px solid var(--muted);
+  border-radius: 3px;
+  vertical-align: -0.05rem;
+}
+.menu-item.checked > span::before {
+  border-color: var(--accent);
+  background:
+    var(--accent)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / 100% no-repeat;
+}
 
 /* ---------- Sidebar ---------- */
 .sidebar {
@@ -703,6 +721,30 @@ kbd {
   color: var(--ink);
   font-weight: 550;
   box-shadow: inset 2px 0 0 var(--accent);
+}
+/* M11b: an attachment in the tree. */
+.tree-row.file {
+  gap: 0.35rem;
+  width: 100%;
+  padding-left: calc(var(--depth) * 0.9rem + 1.3rem);
+  padding-right: 0.4rem;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.82rem;
+  text-align: left;
+  cursor: pointer;
+}
+.tree-row.file .icon {
+  flex: none;
+  color: var(--muted);
+}
+.tree-row.file.kept .icon {
+  color: var(--accent);
+}
+.tree-row.file:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .tree-label {
   overflow: hidden;
