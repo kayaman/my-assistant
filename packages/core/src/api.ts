@@ -57,7 +57,20 @@ export type NoteMeta = {
 };
 export type Note = NoteMeta & { body: string };
 
-export type Tree = { folders: string[]; notes: NoteMeta[] };
+/** M11b: a ready attachment as listed in the tree (pending uploads are left out). */
+export type TreeFile = {
+  id: string;
+  name: string;
+  folder: string;
+  size: number;
+  contentType: string;
+};
+/**
+ * `files` (M11b) lists every ready attachment; the tree ETag changes whenever one is added,
+ * moved or deleted. Optional only because trees cached by pre-M11b clients lack it: read a
+ * missing `files` as [].
+ */
+export type Tree = { folders: string[]; notes: NoteMeta[]; files?: TreeFile[] };
 
 export type CreateVaultReq = { name: string };
 /** PATCH /api/vaults/{id}: rename and/or change settings (owner). At least one field. */
@@ -123,20 +136,36 @@ export const MAX_NOTE_BYTES = 1_000_000;
  *          Short-lived (5 min) presigned GET; <img src> cannot carry the Bearer token.
  *          Query ?download=1 sets Content-Disposition: attachment.
  *   DELETE /api/vaults/{vaultId}/files/{fileId}                  -> 204               (editor)
- * Embeds: ![[name.png]] resolves to the file whose name matches case-insensitively.
+ *   PATCH  /api/vaults/{vaultId}/files/{fileId}   MoveFileReq   -> 200 FileMeta        (editor)
+ *          M11b: moves the file to another folder. 404 'folder_not_found', 409 'path_taken'
+ *          if that folder already has a file of that name (case-insensitive).
+ *
+ * M11b, attachments live in folders (docs/superpowers/specs/2026-12-09-m11b-folder-attachments-design.md):
+ *   - FileMeta.folder: '' = vault root. Names are unique per folder (case-insensitive), so the
+ *     'path_taken' check of POST files is per folder. Items written before M11b have no folder
+ *     and are at the root; their name lock key is unchanged (no migration).
+ *   - CreateFileReq.folder (optional, default ''): normalized like folder paths; 404
+ *     'folder_not_found' unless '' or an existing folder.
+ *   - Deleting a folder that still holds files is 409 'folder_not_empty', as for notes.
+ *   - Embeds: ![[target]] resolves with resolveEmbed() in links.ts (same folder, then ancestors,
+ *     then a unique match elsewhere). Every client and the server use that one rule.
  */
-export const MAX_FILE_BYTES = 100 * 1024 * 1024;
+export const MAX_FILE_BYTES = 200 * 1024 * 1024;
 export type FileMeta = {
   id: string;
-  /** Unique per vault (case-insensitive), no '/'; e.g. 'diagram.png'. */
+  /** Unique per folder (case-insensitive), no '/'; e.g. 'diagram.png'. */
   name: string;
+  /** M11b: the folder the file lives in, '' for the vault root. */
+  folder: string;
   size: number;
   contentType: string;
   status: 'pending' | 'ready';
   createdAt: string;
   createdBy: string;
 };
-export type CreateFileReq = { name: string; size: number; contentType: string };
+export type CreateFileReq = { name: string; size: number; contentType: string; folder?: string };
+/** M11b: PATCH files/{fileId}. folder '' moves the file to the vault root. */
+export type MoveFileReq = { folder: string };
 export type CreateFileRes = {
   file: FileMeta;
   upload: { url: string; fields: Record<string, string> };
