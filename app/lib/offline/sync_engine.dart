@@ -23,6 +23,7 @@ import 'package:http/http.dart' as http;
 import '../api/api.dart';
 import '../api/models.dart';
 import '../core/paths.dart';
+import 'attachment_sync.dart';
 import 'offline_store.dart';
 import 'outbox.dart';
 import 'outbox_rules.dart';
@@ -39,7 +40,11 @@ class SyncStatus {
     this.failed = 0,
     this.lastSynced,
     this.error,
+    this.downloading = 0,
   });
+
+  /// M11b: attachments still downloading for offline use.
+  final int downloading;
 
   /// False after a request failed for lack of network, until one gets through again.
   final bool online;
@@ -161,7 +166,15 @@ class VaultSync {
     required this.vaultId,
     this.pollInterval = const Duration(seconds: 30),
     DateTime Function()? now,
-  }) : _now = now ?? DateTime.now;
+    OpenDownload? openDownload,
+  })  : _now = now ?? DateTime.now,
+        attachments = AttachmentSync(api: api, store: store, vaultId: vaultId, openDownload: openDownload) {
+    _attachmentStates = attachments.states.listen((_) => _emitStatus());
+  }
+
+  /// M11b: the attachments this device keeps offline (per folder).
+  final AttachmentSync attachments;
+  late final StreamSubscription<AttachmentState> _attachmentStates;
 
   final NotesApi api;
   final VaultStore store;
@@ -207,6 +220,7 @@ class VaultSync {
         failed: _outbox.where((e) => e.failure != null).length,
         lastSynced: _lastSynced,
         error: _error,
+        downloading: attachments.state.downloading,
       );
 
   Stream<SyncStatus> get statuses => _statuses.stream;
@@ -285,6 +299,7 @@ class VaultSync {
   Future<void> _load() async {
     _local = await store.readTree();
     _outbox = [...await store.readOutbox()];
+    await attachments.open();
     await _fillBasePaths();
     _emitStatus();
     final t = tree;
@@ -319,6 +334,8 @@ class VaultSync {
   void dispose() {
     _disposed = true;
     _timer?.cancel();
+    unawaited(_attachmentStates.cancel());
+    attachments.dispose();
     _statuses.close();
     _events.close();
     _trees.close();
@@ -760,6 +777,14 @@ class VaultSync {
     _emitCurrentTree();
   }
 
+  /// M11b: "Keep attachments offline" for [folder] ('' = the whole vault) on this device.
+  /// Turning it on downloads at once (when the tree lists files); off deletes the copies.
+  Future<void> setOfflineFolder(String folder, bool on) async {
+    await open();
+    final t = _local?.tree;
+    await attachments.setOffline(folder, on, t != null && t.filesListed ? t.files : null);
+  }
+
   /// Take theirs: forget the local text of a waiting conflict.
   Future<void> dropConflict(String noteId) async {
     final id = resolveId(noteId);
@@ -848,6 +873,9 @@ class VaultSync {
       _error = replayError;
       _lastCycleError = null;
       if (changed && tree != null) _emitTree(tree!);
+      // M11b: bring the attachments kept offline in line with the tree, in the background.
+      final held = _local?.tree;
+      if (pull && held != null && held.filesListed) unawaited(attachments.reconcile(held.files));
     } on UnauthorizedException catch (e) {
       // The session is gone; the auth flow takes over. No more polling until reactivated.
       _stopped = true;
