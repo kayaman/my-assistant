@@ -830,18 +830,22 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   /// Narrow screens also get Files and Members here instead of app bar icons.
   Widget _vaultMenu(bool wide, bool online) {
-    // Everything here needs the server.
-    PopupMenuItem<_VaultAction> item(_VaultAction v, IconData icon, String label) => PopupMenuItem(
-          value: v,
-          enabled: online,
-          child: ListTile(
-            contentPadding: EdgeInsets.zero,
-            enabled: online,
-            leading: Icon(icon),
-            title: Text(label),
-            subtitle: online ? null : const Text(onlineOnlyHint),
-          ),
-        );
+    // Everything here needs the server, except Files (M11b: the copies kept offline).
+    PopupMenuItem<_VaultAction> item(_VaultAction v, IconData icon, String label, {bool offline = false}) {
+      final on = online || offline;
+      return PopupMenuItem(
+        value: v,
+        enabled: on,
+        child: ListTile(
+          contentPadding: EdgeInsets.zero,
+          enabled: on,
+          leading: Icon(icon),
+          title: Text(label),
+          subtitle: on ? null : const Text(onlineOnlyHint),
+        ),
+      );
+    }
+
     return PopupMenuButton<_VaultAction>(
       tooltip: 'Vault menu',
       icon: const Icon(Icons.more_vert),
@@ -861,7 +865,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
           const PopupMenuDivider(),
         ],
         if (!wide) ...[
-          item(_VaultAction.files, Icons.attach_file, 'Files'),
+          item(_VaultAction.files, Icons.attach_file, 'Files', offline: true),
           item(_VaultAction.members, Icons.group_outlined, 'Members'),
         ],
         item(_VaultAction.tasks, Icons.checklist, 'Tasks'),
@@ -880,7 +884,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       case _VaultAction.history:
         _openHistory();
       case _VaultAction.files:
-        _push((_) => FilesScreen(vault: _vault));
+        _openFiles();
       case _VaultAction.members:
         _push((_) => MembersScreen(vault: _vault));
       case _VaultAction.tasks:
@@ -936,6 +940,13 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   // SearchScreen pops itself, then calls onOpen.
   void _openSearch() => _push((_) => SearchScreen(vault: _vault, onOpen: _open));
+
+  /// Attachments; uploads go to the open note's folder (M11b).
+  void _openFiles() {
+    final id = _openId;
+    final path = id == null ? null : (_pane?.path ?? _metaOf(id)?.path);
+    _push((_) => FilesScreen(vault: _vault, folder: path == null ? '' : parentFolder(path)));
+  }
 
   void _openHistory() {
     final id = _openId;
@@ -1204,9 +1215,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         if (_canEdit) IconButton(tooltip: 'Today’s note', icon: const Icon(Icons.today), onPressed: _openDaily),
         if (wide) ...[
           IconButton(
-            tooltip: hint('Files'),
+            // M11b: works offline too (the files kept on this device).
+            tooltip: 'Files',
             icon: const Icon(Icons.attach_file),
-            onPressed: online ? () => _push((_) => FilesScreen(vault: _vault)) : null,
+            onPressed: _openFiles,
           ),
           IconButton(
             tooltip: hint('Members'),

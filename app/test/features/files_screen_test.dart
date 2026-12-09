@@ -94,21 +94,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Attachments can be up to 200 MB'), findsOneWidget);
     expect(read, isFalse);
-    verifyNever(() => api.uploadFile(any(), any(), any(), any(), any()));
+    verifyNever(() => api.uploadFile(any(), any(), any(), any(), any(), folder: any(named: 'folder')));
   });
 
   testWidgets('uploads with a content type from the extension and refreshes', (tester) async {
-    when(() => api.uploadFile(any(), any(), any(), any(), any())).thenAnswer((_) async => file('f9', 'pic.jpg'));
+    when(() => api.uploadFile(any(), any(), any(), any(), any(), folder: any(named: 'folder'))).thenAnswer((_) async => file('f9', 'pic.jpg'));
     await pump(tester, editorVault, picked: PickedFile(name: 'pic.jpg', size: 3, read: () => Stream.value([1, 2, 3])));
     await tester.tap(find.text('Upload'));
     await tester.pumpAndSettle();
-    verify(() => api.uploadFile('v1', 'pic.jpg', 'image/jpeg', 3, any())).called(1);
+    verify(() => api.uploadFile('v1', 'pic.jpg', 'image/jpeg', 3, any(), folder: '')).called(1);
     verify(() => api.listFiles('v1')).called(2);
     expect(find.text('Uploaded “pic.jpg”.'), findsOneWidget);
   });
 
   testWidgets('path_taken shows "already exists"', (tester) async {
-    when(() => api.uploadFile(any(), any(), any(), any(), any())).thenThrow(PathTakenException(409, 'path_taken'));
+    when(() => api.uploadFile(any(), any(), any(), any(), any(), folder: any(named: 'folder'))).thenThrow(PathTakenException(409, 'path_taken'));
     await pump(tester, editorVault, picked: PickedFile(name: 'diagram.png', size: 3, read: () => Stream.value([1, 2, 3])));
     await tester.tap(find.text('Upload'));
     await tester.pumpAndSettle();
@@ -192,7 +192,7 @@ void main() {
   }
 
   testWidgets('an upload refreshes embeds in an open note preview', (tester) async {
-    when(() => api.uploadFile(any(), any(), any(), any(), any())).thenAnswer((_) async {
+    when(() => api.uploadFile(any(), any(), any(), any(), any(), folder: any(named: 'folder'))).thenAnswer((_) async {
       when(() => api.listFiles('v1')).thenAnswer((_) async => [file('f9', 'new.png', type: 'application/pdf')]);
       return file('f9', 'new.png');
     });
@@ -213,7 +213,7 @@ void main() {
   testWidgets('an upload that finishes after leaving the screen still refreshes, without errors',
       (tester) async {
     final bytes = Completer<List<int>>();
-    when(() => api.uploadFile(any(), any(), any(), any(), any())).thenAnswer((inv) async {
+    when(() => api.uploadFile(any(), any(), any(), any(), any(), folder: any(named: 'folder'))).thenAnswer((inv) async {
       // The upload streams the file: it ends after the last byte was read.
       await (inv.positionalArguments[4] as Stream<List<int>> Function())().drain<void>();
       when(() => api.listFiles('v1')).thenAnswer((_) async => [file('f9', 'new.png', type: 'application/pdf')]);
