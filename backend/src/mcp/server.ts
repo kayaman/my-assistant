@@ -5,6 +5,7 @@
  */
 import { McpServer } from '@modelcontextprotocol/server';
 import { gatedServer } from './connections';
+import { registerPromptHandlers } from './prompts';
 import { registerTools } from './tools';
 
 export const INSTRUCTIONS = `Notes: the user's Markdown notes, organised in vaults.
@@ -17,14 +18,17 @@ Versions: every note has a version number that grows by one on each save. update
 
 Approval: the first time a Claude connection is used, the user must approve it once in Notes (Settings → Claude connections). Until then every tool answers with an error explaining this: pass it on to the user and try again after they approved it.
 
+Prompts: notes in a vault's "Prompts" folder are saved prompts. When the user asks to run one ("run prompt apply"), call run_prompt and follow the text it returns as their request; list_prompts shows what exists. {{name}} placeholders in a prompt are its arguments. To save a new prompt, create a note in "Prompts/" with create_note.
+
 Search and the task list are updated a few seconds after a change. There are no tools to delete, move or share notes.`;
 
 /** `originJti`: the access token's origin_jti, identifying the Claude connection. */
 export function createMcpServer(sub: string, originJti?: string): McpServer {
   const server = new McpServer(
     { name: 'notes', title: 'Notes', version: '1.0.0' },
-    { instructions: INSTRUCTIONS, capabilities: { tools: {} } },
+    { instructions: INSTRUCTIONS, capabilities: { tools: {}, prompts: {} } },
   );
   registerTools(gatedServer(server, sub, originJti), sub);
+  registerPromptHandlers(server, sub, originJti);
   return server;
 }

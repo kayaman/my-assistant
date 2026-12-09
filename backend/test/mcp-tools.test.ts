@@ -68,6 +68,8 @@ describe('tools/list', () => {
       'get_backlinks',
       'list_tags',
       'list_tasks',
+      'list_prompts',
+      'run_prompt',
     ];
     const writes = ['create_note', 'update_note', 'append_to_note', 'set_task', 'open_daily_note'];
     expect([...byName.keys()].sort()).toEqual([...reads, ...writes].sort());
