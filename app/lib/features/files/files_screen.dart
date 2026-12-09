@@ -3,7 +3,8 @@ import 'package:file_picker/file_picker.dart' as fp;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'attachment_open.dart';
+export 'attachment_open.dart' show openUrlProvider, openLocalFileProvider;
 
 import '../../api/api.dart';
 import '../../api/models.dart';
@@ -27,12 +28,6 @@ final pickFileProvider = Provider<Future<PickedFile?> Function()>((ref) => () as
       return PickedFile(name: f.name, size: size, read: f.readAsByteStream);
     });
 
-/// Opens a URL outside the app (browser / system viewer). Overridden in tests.
-final openUrlProvider = Provider<Future<void> Function(Uri)>((ref) => (uri) async {
-      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-        throw Exception('No app can open this link.');
-      }
-    });
 
 String formatBytes(int n) {
   if (n < 1024) return '$n B';

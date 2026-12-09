@@ -796,7 +796,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       case NoteDownloadFormat.markdown:
         await saveNoteMarkdown(context, ref, title: meta.title, body: body);
       case NoteDownloadFormat.zip:
-        await saveNoteZip(context, ref, vaultId: _vault.id, title: meta.title, body: body);
+        await saveNoteZip(context, ref,
+            vaultId: _vault.id, title: meta.title, body: body, noteFolder: parentFolder(meta.path));
     }
   }
 

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 
 import '../../api/models.dart';
+import '../../core/links.dart' show resolveEmbed;
 import '../../core/notetext.dart';
 
 /// Where a zip keeps attachments: backend/src/jobs/export.ts ATTACHMENTS_DIR, so the embeds
@@ -68,15 +69,16 @@ final _mdExt = RegExp(r'\.md$', caseSensitive: false);
 /// embeds a note, not a file).
 bool embedsFiles(String body) => embedTargets(body).any((t) => _hasExt.hasMatch(t) && !_mdExt.hasMatch(t));
 
-/// The ready files of [files] that [body] embeds, in embed order, each once. A target
-/// matches a file's name case-insensitively, a path-style target (`a/b.png`) by its basename.
-List<FileMeta> attachmentsFor(String body, List<FileMeta> files) {
-  final byName = {for (final f in files.where((f) => f.ready)) f.name.toLowerCase(): f};
+/// The ready files of [files] that [body] (a note in [noteFolder]) embeds, in embed order,
+/// each once. Resolved like the preview ([resolveEmbed], M11b); a path-style target that
+/// matches no path (`attachments/b.png` from an export) falls back to its basename.
+List<FileMeta> attachmentsFor(String body, List<FileMeta> files, {String noteFolder = ''}) {
+  final ready = files.where((f) => f.ready).toList();
   final out = <FileMeta>[];
   final ids = <String>{};
   for (final t in embedTargets(body)) {
-    final key = t.toLowerCase();
-    final f = byName[key] ?? byName[key.substring(key.lastIndexOf('/') + 1)];
+    final f = resolveEmbed(t, noteFolder, ready) ??
+        (t.contains('/') ? resolveEmbed(t.substring(t.lastIndexOf('/') + 1), noteFolder, ready) : null);
     if (f != null && ids.add(f.id)) out.add(f);
   }
   return out;

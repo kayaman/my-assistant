@@ -60,6 +60,7 @@ Future<void> saveNoteZip(
   required String vaultId,
   required String title,
   required String body,
+  String noteFolder = '',
 }) async {
   final messenger = ScaffoldMessenger.of(context);
   final api = ref.read(apiProvider);
@@ -68,7 +69,7 @@ Future<void> saveNoteZip(
   final name = noteZipName(title);
   final List<int> zip;
   try {
-    final files = attachmentsFor(body, await api.listFiles(vaultId));
+    final files = attachmentsFor(body, await api.listFiles(vaultId), noteFolder: noteFolder);
     final attachments = <ZipAttachment>[];
     for (final f in files) {
       attachments.add((name: f.name, bytes: await fetch(await api.fileUrl(vaultId, f.id))));

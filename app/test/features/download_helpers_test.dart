@@ -99,7 +99,26 @@ void main() {
       expect(attachmentsFor('![[doc.PDF]] ![[Cat.png]]', files).map((f) => f.id), ['f2', 'f1']);
     });
 
-    test('path-style embeds match by basename', () {
+    test('M11b: resolved from the note’s folder like the preview (resolveEmbed)', () {
+      final inFolders = [
+        const FileMeta(
+            id: 'root', name: 'cat.png', size: 1, contentType: 'image/png', status: 'ready', createdAt: '', createdBy: ''),
+        const FileMeta(
+            id: 'trip',
+            name: 'cat.png',
+            folder: 'Trip',
+            size: 1,
+            contentType: 'image/png',
+            status: 'ready',
+            createdAt: '',
+            createdBy: ''),
+      ];
+      expect(attachmentsFor('![[cat.png]]', inFolders, noteFolder: 'Trip/Day 1').map((f) => f.id), ['trip']);
+      expect(attachmentsFor('![[cat.png]]', inFolders).map((f) => f.id), ['root']);
+      expect(attachmentsFor('![[Trip/cat.png]]', inFolders).map((f) => f.id), ['trip']);
+    });
+
+    test('path-style embeds that match no path fall back to the basename', () {
       expect(attachmentsFor('![[attachments/cat.png]]', files).map((f) => f.id), ['f1']);
     });
 

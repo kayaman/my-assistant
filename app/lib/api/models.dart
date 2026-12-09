@@ -335,6 +335,21 @@ class FileMeta implements EmbedCandidate {
 
   bool get ready => status == 'ready';
 
+  /// `folder/name`, or the name at the root.
+  String get path => folder.isEmpty ? name : '$folder/$name';
+
+  /// A file the tree lists (always ready; who made it and when are not listed).
+  factory FileMeta.fromTree(TreeFile f) => FileMeta(
+        id: f.id,
+        name: f.name,
+        folder: f.folder,
+        size: f.size,
+        contentType: f.contentType,
+        status: 'ready',
+        createdAt: '',
+        createdBy: '',
+      );
+
   factory FileMeta.fromJson(Map<String, dynamic> j) => FileMeta(
         id: j['id'] as String,
         name: j['name'] as String,
