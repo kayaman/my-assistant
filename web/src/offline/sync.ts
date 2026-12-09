@@ -6,11 +6,16 @@
  *   local notes gone from the tree are dropped unless the outbox still has entries for them
  *   or this device wrote them in the last RECENT_WRITE_MS (the tree is eventually
  *   consistent: right after a create it can still lack the note).
- * - Push: the outbox is replayed in order. A save is a PUT with If-Match baseVersion; a 409
- *   becomes a draft plus a `conflict` event (nothing is overwritten); a 404 (trashed
- *   elsewhere) becomes a create at the same path, so offline text is never dropped. A
- *   create is a POST that retries "<name> 2.md", "<name> 3.md"… on path_taken; then the temp
- *   id is swapped for the real one everywhere (`created` event).
+ * - Push: the outbox is replayed in phases (M11a), each in creation order: folders created,
+ *   text of existing notes, deletes, renames/moves, creates, folders deleted. So our own
+ *   renames never make our own text conflict, and paths freed offline are free before they
+ *   are taken. A save is a PUT with If-Match baseVersion; a 409 becomes a draft plus a
+ *   `conflict` event (nothing is overwritten; a pending rename stays); a 404 (trashed
+ *   elsewhere) becomes a create at the desired path (`recreated`). A delete is guarded by
+ *   baseVersion: a 409 keeps the newer note (`kept`). A rename retries once on the current
+ *   version, unless the server's path changed too (theirs wins), and is numbered when the
+ *   path is taken (`moved`). A create is a POST that retries "<name> 2.md", "<name> 3.md"…
+ *   on path_taken; then the temp id is swapped for the real one everywhere (`created`).
  * - Online means navigator.onLine AND the last request reached the server. It polls the
  *   open vault every 30 s while the document is visible and the other vaults every 5 minutes
  *   (and on the first run); at once when back online, and on focus/visible unless a run
@@ -21,11 +26,26 @@
  *   (note events, tree changes, the sync time) goes to the other tabs on a BroadcastChannel.
  */
 import { MAX_BATCH_NOTES, type Note, type NoteMeta, type Tree } from '@notes/core';
-import { type Api, ApiError, NotFoundError, PathTakenError, type WriteResult } from '../api';
+import {
+  type Api,
+  ApiError,
+  type DeleteResult,
+  NotFoundError,
+  PathTakenError,
+  type WriteResult,
+} from '../api';
 import { clearDraft, type Draft, stashDraft, takeDraft } from '../drafts';
 import { isNetworkError } from './net';
-import { noteIdOf } from './outbox';
-import type { Failure, LocalStore, OutboxEntry, OutboxItem } from './store';
+import { nextToReplay, noteIdOf } from './outbox';
+import type {
+  CreateEntry,
+  Failure,
+  FolderEntry,
+  LocalStore,
+  OutboxEntry,
+  OutboxItem,
+  SaveEntry,
+} from './store';
 
 export { isNetworkError } from './net';
 
@@ -63,8 +83,14 @@ export type NoteEvent =
   | { kind: 'remote'; vaultId: string; note: Note }
   /** A note created offline (or recreated after a 404) now has a real id. */
   | { kind: 'created'; vaultId: string; tempId: string; note: Note }
-  /** The note is gone from the server (and had nothing queued). */
+  /** The note is gone from the server (and had nothing queued), or a queued delete went. */
   | { kind: 'gone'; vaultId: string; noteId: string }
+  /** A queued delete met a newer version from elsewhere: the note was kept, as `note`. */
+  | { kind: 'kept'; vaultId: string; note: Note }
+  /** A queued rename or move went; `path !== requested` when the path was taken (numbered). */
+  | { kind: 'moved'; vaultId: string; noteId: string; path: string; requested: string }
+  /** A note trashed elsewhere while it had unsent text was created again, as `note`. */
+  | { kind: 'recreated'; vaultId: string; tempId: string; note: Note }
   /** The server refused a queued write for good; it is kept, marked failed, never resent. */
   | {
       kind: 'failed';
@@ -163,6 +189,8 @@ const defaultTimers: Timers = {
 
 const titleOf = (path: string) => (path.split('/').pop() ?? path).replace(/\.md$/i, '');
 const numbered = (path: string, i: number) => path.replace(/(\.md)?$/i, ` ${i}.md`);
+/** The base path given to a save whose note wasn't held: it says nothing about renames. */
+const FALLBACK_PATH = 'Recovered note.md';
 const refersTo = (e: OutboxEntry, id: string) => noteIdOf(e) === id;
 const metaOf = ({ body: _b, ...meta }: Note): NoteMeta => meta;
 
@@ -497,35 +525,71 @@ export class SyncEngine {
 
   // ---------------------------------------------------------------- push
 
-  /** Send queued writes in order; stops (throws) at a dropped connection or server trouble. */
+  /**
+   * Send queued changes in phases (folders created, text, deletes, renames, creates, folders
+   * deleted), each in creation order; stops (throws) at a dropped connection or server
+   * trouble. Creates deleted before they were sent are dropped first: nothing goes out.
+   */
   async replay(): Promise<void> {
+    const { store } = this.deps;
+    for (const i of await store.outbox()) {
+      if (i.failed || i.entry.kind !== 'create' || !i.entry.deleted) continue;
+      await store.removeEntry(i.seq);
+      await store.deleteNotes(i.vaultId, [i.entry.tempId]);
+      this.drafts.clear(i.vaultId, i.entry.tempId);
+      await this.emitTree(i.vaultId);
+    }
+    await this.countPending();
+    /** Rebased this run after a second conflict: left for the next run. */
+    const later = new Set<number>();
     while (!this.disposed) {
-      const item = (await this.deps.store.outbox()).find(
-        (i) => !i.failed && (i.entry.kind === 'save' || i.entry.kind === 'create'),
-      );
+      const item = nextToReplay((await store.outbox()).filter((i) => !later.has(i.seq)));
       if (!item) break;
-      if (item.entry.kind === 'save') await this.replaySave(item, item.entry);
-      else if (item.entry.kind === 'create') await this.replayCreate(item, item.entry);
+      const e = item.entry;
+      if (e.kind === 'create') await this.replayCreate(item, e);
+      else if (e.kind !== 'save') await this.replayFolder(item, e);
+      else if (e.deleted) await this.replayDelete(item, e);
+      else if (e.body !== undefined) await this.replaySave(item, e);
+      else if (!(await this.replayMove(item, e))) later.add(item.seq);
       await this.countPending();
     }
   }
 
-  private async replaySave(
-    item: OutboxItem,
-    e: Extract<OutboxEntry, { kind: 'save' }>,
-  ): Promise<void> {
+  /** The entry as stored now (text may have been typed while a request was out). */
+  private async latest(item: OutboxItem): Promise<OutboxEntry | undefined> {
+    return (await this.deps.store.outbox(item.vaultId)).find((i) => i.seq === item.seq)?.entry;
+  }
+
+  /** Drop the record's pending path (the server's wins); the record goes if nothing is left. */
+  private async dropPath(item: OutboxItem): Promise<void> {
+    const { store } = this.deps;
+    const e = await this.latest(item);
+    if (e?.kind !== 'save') return await store.removeEntry(item.seq);
+    const { path: _p, ...rest } = e;
+    if (rest.body === undefined && !rest.deleted) await store.removeEntry(item.seq);
+    else await store.updateEntry(item.seq, rest);
+  }
+
+  /** Phase 2: the text of an existing note. */
+  private async replaySave(item: OutboxItem, e: SaveEntry): Promise<void> {
     const { store, api } = this.deps;
     const { vaultId, seq } = item;
-    const text = e.body ?? ''; // M10 saves always carry a body
+    const text = e.body ?? '';
     let r: WriteResult;
     try {
       r = await api.saveNote(vaultId, e.noteId, e.baseVersion, { body: text });
     } catch (err) {
       if (err instanceof NotFoundError) {
-        // Trashed or deleted elsewhere: keep the text as a new note at the same path.
-        const local = await store.getNote(vaultId, e.noteId);
-        const path = local?.path ?? 'Recovered note.md';
-        await store.updateEntry(seq, { kind: 'create', tempId: e.noteId, path, body: text });
+        // Trashed or deleted elsewhere: keep the text as a new note at the desired path.
+        const now = await this.latest(item);
+        const cur = now?.kind === 'save' ? now : e;
+        const path = cur.path ?? cur.basePath;
+        await store.updateEntry(seq, {
+          kind: 'create',
+          tempId: e.noteId,
+          path,
+          body: cur.body ?? text,
+        });
         return;
       }
       return await this.refuse(item, e.noteId, err);
@@ -548,23 +612,162 @@ export class SyncEngine {
       return;
     }
     // 409: the local text becomes a draft; the server's copy stays and becomes the local one.
-    const latest = (await store.outbox(vaultId)).find((i) => i.seq === seq)?.entry;
-    const body = latest?.kind === 'save' ? (latest.body ?? text) : text;
+    // A pending rename or delete stays queued, without the text.
+    const latest = await this.latest(item);
+    const now = latest?.kind === 'save' ? latest : e;
+    const body = now.body ?? text;
     const current = r.conflict.current;
     this.drafts.stash(vaultId, e.noteId, {
       body,
       baseVersion: e.baseVersion,
       savedAt: new Date().toISOString(),
     });
-    await store.removeEntry(seq);
+    const { body: _b, ...rest } = now;
+    if (rest.deleted) {
+      // Not rebased: the delete must still meet the newer version and keep it.
+      await store.updateEntry(seq, rest);
+    } else if (rest.path !== undefined) {
+      // Rebased, so the rename goes unless the server's path changed too (theirs wins).
+      if (current.path !== rest.basePath && rest.basePath !== FALLBACK_PATH) {
+        await store.removeEntry(seq);
+      } else await store.updateEntry(seq, { ...rest, baseVersion: current.version });
+    } else await store.removeEntry(seq);
     await store.putNotes(vaultId, [current]);
     this.emitNote({ kind: 'conflict', vaultId, noteId: e.noteId, current, body });
   }
 
-  private async replayCreate(
-    item: OutboxItem,
-    e: Extract<OutboxEntry, { kind: 'create' }>,
-  ): Promise<void> {
+  /** Phase 3: a delete, guarded by the version it was based on. */
+  private async replayDelete(item: OutboxItem, e: SaveEntry): Promise<void> {
+    const { store, api } = this.deps;
+    const { vaultId, seq } = item;
+    let r: DeleteResult;
+    try {
+      r = await api.deleteNote(vaultId, e.noteId, e.baseVersion);
+    } catch (err) {
+      if (!(err instanceof NotFoundError)) return await this.refuse(item, e.noteId, err);
+      r = { kind: 'deleted' };
+    }
+    this.reachable = true;
+    await store.removeEntry(seq);
+    if (r.kind === 'deleted') {
+      await store.deleteNotes(vaultId, [e.noteId]);
+      this.drafts.clear(vaultId, e.noteId);
+      this.emitNote({ kind: 'gone', vaultId, noteId: e.noteId });
+    } else {
+      // Changed elsewhere since: never trash someone else's newer text.
+      const note = r.conflict.current;
+      await store.putNotes(vaultId, [note]);
+      this.emitNote({ kind: 'kept', vaultId, note });
+    }
+    await this.emitTree(vaultId);
+  }
+
+  /**
+   * Phase 4: a rename or move, sent with the text at the base version. False when a second
+   * conflict rebased it: it waits for the next run.
+   */
+  private async replayMove(item: OutboxItem, e: SaveEntry): Promise<boolean> {
+    const { store } = this.deps;
+    const { vaultId, seq } = item;
+    const requested = e.path ?? e.basePath;
+    const held = await store.getNote(vaultId, e.noteId);
+    let version = e.baseVersion;
+    let body = held?.version === e.baseVersion ? held.body : undefined;
+    let res: { r: WriteResult; path: string; body: string } | undefined;
+    try {
+      // Without the base version's text, start from the server's note (never send '').
+      if (body !== undefined)
+        res = await this.moveUnique(vaultId, e.noteId, version, body, requested);
+      for (let attempt = 0; !res || res.r.kind === 'conflict'; attempt++) {
+        const current =
+          res?.r.kind === 'conflict'
+            ? res.r.conflict.current
+            : await this.deps.api.getNote(vaultId, e.noteId);
+        this.reachable = true;
+        if (current.path !== e.basePath && e.basePath !== FALLBACK_PATH) {
+          // Renamed elsewhere too: the newer intent wins, nothing is lost.
+          await this.dropPath(item);
+          await store.putNotes(vaultId, [current]);
+          await this.emitTree(vaultId);
+          return true;
+        }
+        if (attempt >= 1) {
+          const now = await this.latest(item);
+          if (now?.kind === 'save') {
+            await store.updateEntry(seq, {
+              ...now,
+              baseVersion: current.version,
+              basePath: current.path,
+            });
+          }
+          await store.putNotes(vaultId, [current]);
+          return false;
+        }
+        version = current.version;
+        body = current.body;
+        res = await this.moveUnique(vaultId, e.noteId, version, body, requested);
+      }
+    } catch (err) {
+      if (err instanceof NotFoundError) {
+        this.reachable = true;
+        await this.dropPath(item);
+        return true;
+      }
+      await this.refuse(item, e.noteId, err);
+      return true;
+    }
+    this.reachable = true;
+    const { r, path, body: sent } = res;
+    await store.markWritten(vaultId, [e.noteId], this.now());
+    await store.ackPath(seq, r.meta.version, r.meta.path);
+    await store.putNotes(vaultId, [{ ...r.meta, body: sent }]);
+    this.emitNote({ kind: 'moved', vaultId, noteId: e.noteId, path, requested });
+    await this.emitTree(vaultId);
+    return true;
+  }
+
+  /** PUT a new path, as "<name> 2.md", "<name> 3.md"… while it is taken. */
+  private async moveUnique(
+    vaultId: string,
+    noteId: string,
+    version: number,
+    body: string,
+    path: string,
+  ): Promise<{ r: WriteResult; path: string; body: string }> {
+    let p = path;
+    for (let i = 2; ; i++) {
+      try {
+        return {
+          r: await this.deps.api.saveNote(vaultId, noteId, version, { body, path: p }),
+          path: p,
+          body,
+        };
+      } catch (e) {
+        if (!(e instanceof PathTakenError) || i > 50) throw e;
+        p = numbered(path, i);
+      }
+    }
+  }
+
+  /** Phases 1 and 6: folders. Deleting one someone filled (409) or removed (404) is done. */
+  private async replayFolder(item: OutboxItem, e: FolderEntry): Promise<void> {
+    const { api, store } = this.deps;
+    try {
+      if (e.kind === 'mkdir') await api.createFolder(item.vaultId, { path: e.path });
+      else await api.deleteFolder(item.vaultId, e.path);
+    } catch (err) {
+      const done =
+        e.kind === 'rmdir' &&
+        (err instanceof NotFoundError || (err instanceof ApiError && err.status === 409));
+      if (!done) return await this.refuse(item, '', err);
+    }
+    this.reachable = true;
+    await store.removeEntry(item.seq);
+    await this.emitTree(item.vaultId);
+  }
+
+  /** Phase 5: a note created offline (or recreated after a 404). */
+  private async replayCreate(item: OutboxItem, e: CreateEntry): Promise<void> {
     const { store } = this.deps;
     const { vaultId, seq } = item;
     let note: Note;
@@ -577,7 +780,7 @@ export class SyncEngine {
     await store.markWritten(vaultId, [note.id], this.now());
     // Before the ack: a save racing it must already name the real note (see `save`).
     this.remapped.set(`${vaultId}/${e.tempId}`, note.id);
-    await store.ackCreate(seq, e.body, note);
+    await store.ackCreate(seq, e.body, note, e.path);
     const draft = this.drafts.take(vaultId, e.tempId);
     if (draft) {
       this.drafts.clear(vaultId, e.tempId);
@@ -586,6 +789,10 @@ export class SyncEngine {
       }
     }
     this.emitNote({ kind: 'created', vaultId, tempId: e.tempId, note });
+    // A real id: the note was trashed elsewhere while it had unsent text.
+    if (!e.tempId.startsWith('tmp-')) {
+      this.emitNote({ kind: 'recreated', vaultId, tempId: e.tempId, note });
+    }
     await this.emitTree(vaultId);
   }
 
@@ -630,7 +837,13 @@ export class SyncEngine {
     const item = (await store.outbox(vaultId)).find((i) => i.seq === seq && i.failed);
     if (!item) return undefined;
     await store.removeEntry(seq);
-    const id = noteIdOf(item.entry) ?? '';
+    const id = noteIdOf(item.entry);
+    if (id === undefined) {
+      // A folder entry: nothing to fetch, the next pull shows the folder as the server has it.
+      await this.countPending();
+      await this.emitTree(vaultId);
+      return undefined;
+    }
     const others = (await store.outbox(vaultId)).some((i) => refersTo(i.entry, id));
     if (item.entry.kind === 'create' && !others) {
       await store.deleteNotes(vaultId, [id]);

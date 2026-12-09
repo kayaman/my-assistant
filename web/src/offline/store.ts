@@ -108,7 +108,7 @@ async function connect(): Promise<DB> {
               entry: { ...r.entry, basePath: held?.note.path ?? 'Recovered note.md' },
             });
           }
-        })();
+        })().catch(() => tx.abort());
       }
     },
     // Another tab (or the wipe) wants to delete or upgrade the database: let it.
@@ -415,29 +415,36 @@ export function openLocalStore(userId: string) {
       await tx.done;
     },
     /**
-     * A queued create reached the server as `sentBody` and became `note`: the temp note is
-     * replaced by the real one, and text typed since stays queued as a save of the real id.
+     * A queued create reached the server as `sentBody` at `sentPath` and became `note`: the
+     * temp note is replaced by the real one. What was queued on the create meanwhile stays
+     * queued as a save of the real id: a delete, a rename (a path other than the one sent;
+     * the one sent may have been numbered into `note.path`), and text typed since.
      */
-    async ackCreate(seq: number, sentBody: string, note: Note): Promise<void> {
+    async ackCreate(seq: number, sentBody: string, note: Note, sentPath?: string): Promise<void> {
       const d = await db();
       const tx = d.transaction(['outbox', 'notes'], 'readwrite');
       const out = tx.objectStore('outbox');
       const r = await out.get(seq);
       if (r && r.userId === userId && r.entry.kind === 'create') {
-        const { tempId, body } = r.entry;
-        if (body === sentBody) await out.delete(seq);
-        else {
+        const { tempId, body, path, deleted } = r.entry;
+        const base = {
+          kind: 'save',
+          noteId: note.id,
+          baseVersion: note.version,
+          basePath: note.path,
+        } as const;
+        const moved = path !== (sentPath ?? path) && path !== note.path;
+        if (deleted) await out.put({ ...r, entry: { ...base, deleted: true } });
+        else if (moved || body !== sentBody) {
           await out.put({
             ...r,
             entry: {
-              kind: 'save',
-              noteId: note.id,
-              baseVersion: note.version,
-              basePath: note.path,
-              body,
+              ...base,
+              ...(body !== sentBody ? { body } : {}),
+              ...(moved ? { path } : {}),
             },
           });
-        }
+        } else await out.delete(seq);
         // Anything else still naming the temp id now names the real note.
         for (const o of await out.index('byUser').getAll(userId)) {
           if (o.entry.kind === 'save' && o.entry.noteId === tempId) {
