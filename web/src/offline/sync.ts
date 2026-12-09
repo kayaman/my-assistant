@@ -31,7 +31,14 @@ export { isNetworkError } from './net';
 
 export type SyncApi = Pick<
   Api,
-  'treeIfChanged' | 'notesBatch' | 'getNote' | 'saveNote' | 'createNote'
+  | 'treeIfChanged'
+  | 'notesBatch'
+  | 'getNote'
+  | 'saveNote'
+  | 'createNote'
+  | 'deleteNote'
+  | 'createFolder'
+  | 'deleteFolder'
 >;
 
 export type SyncStatus = {
