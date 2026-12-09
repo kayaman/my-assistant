@@ -234,3 +234,65 @@ describe('PATCH files/{fileId} (move)', () => {
     expect((await move('f1', { folder: '' }, 'u3')).status).toBe(403);
   });
 });
+
+describe('trash and restore keep the folder', () => {
+  const trash = (fileId: string) =>
+    call('DELETE /api/vaults/{vaultId}/files/{fileId}', { params: { fileId } });
+  const restore = (fileId: string) =>
+    call('POST /api/vaults/{vaultId}/trash/files/{fileId}/restore', { params: { fileId } });
+
+  it('trash lists the folder; restore puts the file back in it', async () => {
+    await mkFolder('Trip');
+    mkFileIn(w, 'f1', 'Trip', 'a.png');
+    expect((await trash('f1')).status).toBe(204);
+    expect(w.table.get('VAULT#v1', 'FILENAME#trip/a.png')).toBeUndefined();
+    const list = await call('GET /api/vaults/{vaultId}/trash');
+    expect(list.json.files).toEqual([expect.objectContaining({ id: 'f1', folder: 'Trip' })]);
+    const res = await restore('f1');
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ id: 'f1', name: 'a.png', folder: 'Trip' });
+    expect(w.table.get('VAULT#v1', 'FILENAME#trip/a.png')).toMatchObject({ fileId: 'f1' });
+    expect(w.table.get('VAULT#v1', 'FILE#f1')).toMatchObject({
+      folder: 'Trip',
+      nameKey: 'trip/a.png',
+    });
+  });
+
+  it('name taken in the folder: restored name in that folder (root name is irrelevant)', async () => {
+    await mkFolder('Trip');
+    mkFileIn(w, 'f1', 'Trip', 'a.png');
+    await trash('f1');
+    mkFileIn(w, 'f2', 'Trip', 'A.png');
+    mkFileIn(w, 'f3', '', 'a (restored).png');
+    const res = await restore('f1');
+    expect(res.json).toMatchObject({ name: 'a (restored).png', folder: 'Trip' });
+    expect(w.table.get('VAULT#v1', 'FILENAME#trip/a (restored).png')).toMatchObject({
+      fileId: 'f1',
+    });
+  });
+
+  it('restores into the root when the folder is gone', async () => {
+    await mkFolder('Trip');
+    mkFileIn(w, 'f1', 'Trip', 'a.png');
+    await trash('f1');
+    expect(
+      (await call('DELETE /api/vaults/{vaultId}/folders', { query: { path: 'Trip' } })).status,
+    ).toBe(204);
+    mkFile(w, 'f2', 'a.png');
+    const res = await restore('f1');
+    expect(res.json).toMatchObject({ name: 'a (restored).png', folder: '' });
+    expect(w.table.get('VAULT#v1', 'FILENAME#a (restored).png')).toMatchObject({ fileId: 'f1' });
+    expect(w.table.get('VAULT#v1', 'FILE#f1')).toMatchObject({
+      folder: '',
+      nameKey: 'a (restored).png',
+    });
+  });
+
+  it('a pre-M11b trashed file (no folder) restores at the root', async () => {
+    mkFile(w, 'f1', 'Old.png');
+    await trash('f1');
+    const res = await restore('f1');
+    expect(res.json).toMatchObject({ name: 'Old.png', folder: '' });
+    expect(w.table.get('VAULT#v1', 'FILENAME#old.png')).toMatchObject({ fileId: 'f1' });
+  });
+});
