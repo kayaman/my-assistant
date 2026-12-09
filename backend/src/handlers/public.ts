@@ -1,18 +1,23 @@
 /**
  * PublicFn: the unauthenticated M9 public-link routes (no JWT authorizer).
  *   GET /api/public/{token}               -> PublicNote
- *   GET /api/public/{token}/files/{name}  -> 302 to a short-lived presigned GET
+ *   GET /api/public/{token}/files/{name}  -> 302 to a short-lived presigned GET of the ready
+ *       file `![[name]]` in the note's body shows (resolveEmbed from the note's folder)
  * Everything else, and every failure, is 404 { error: 'not_found' }: nothing tells a caller
  * whether a token ever existed, and no vault, note or user id is ever returned.
  * Env: TABLE_NAME, DATA_BUCKET.
  */
-import { GetCommand } from '@aws-sdk/lib-dynamodb';
-import { fenceMask, maskInlineCode, type PublicNote } from '@notes/core';
+import {
+  fenceMask,
+  maskInlineCode,
+  type PublicNote,
+  parentFolder,
+  resolveEmbed,
+} from '@notes/core';
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
-import { ddb, TABLE } from '../db/client';
-import { keys, noteObjectKey } from '../db/keys';
+import { noteObjectKey } from '../db/keys';
 import { getBody } from '../db/s3';
-import { type FileItem, signedFileUrl } from '../repo/files';
+import { listFiles, signedFileUrl } from '../repo/files';
 import { findPublished } from '../repo/publish';
 
 const HEADERS = { 'cache-control': 'no-store', 'x-robots-tag': 'noindex' };
@@ -66,15 +71,12 @@ async function file(token: string, rawName: string): Promise<APIGatewayProxyResu
   if (!found) return notFound();
   const { vaultId, note } = found;
   const body = await getBody(noteObjectKey(vaultId, note.id), note.s3VersionId);
-  const nameKey = name.toLowerCase();
-  if (!embedTargets(body).has(nameKey)) return notFound();
+  if (!embedTargets(body).has(name.toLowerCase())) return notFound();
 
-  const get = async (key: { PK: string; SK: string }) =>
-    (await ddb.send(new GetCommand({ TableName: TABLE, Key: key, ConsistentRead: true })))?.Item;
-  const lock = await get(keys.fileName(vaultId, nameKey));
-  if (!lock?.fileId) return notFound();
-  const item = (await get(keys.file(vaultId, String(lock.fileId)))) as FileItem | undefined;
-  if (item?.status !== 'ready') return notFound();
+  // M11b: the file that embed shows, resolved from the note's folder like every client does.
+  const ready = (await listFiles(vaultId)).filter((f) => f.status === 'ready');
+  const item = resolveEmbed(name, parentFolder(note.path), ready);
+  if (!item) return notFound();
   const url = await signedFileUrl(vaultId, item, false);
   return { statusCode: 302, headers: { location: url, ...HEADERS } };
 }

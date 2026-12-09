@@ -368,7 +368,11 @@ export async function moveFile(v: string, id: string, input: unknown): Promise<F
 }
 
 /** A URL_TTL presigned GET of a file's object, with downloadHeaders' disposition and type. */
-export function signedFileUrl(v: string, item: FileItem, download: boolean): Promise<string> {
+export function signedFileUrl(
+  v: string,
+  item: Pick<FileMeta, 'id' | 'name' | 'contentType'>,
+  download: boolean,
+): Promise<string> {
   const h = downloadHeaders(item.name, item.contentType, download);
   return getSignedUrl(
     s3,
