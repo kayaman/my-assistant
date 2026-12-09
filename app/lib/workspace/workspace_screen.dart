@@ -668,9 +668,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         _refreshTree();
         return;
       }
-      // A note made offline never reached the server's trash (R11).
-      if (isTempId(meta.id)) return _toast('Couldn’t undo; the note was already removed.');
-      final restored = await api.restoreNote(_vault.id, meta.id);
+      // A note made offline: once its create went it has a real id, and its delete put it
+      // in the server's trash. One never sent never reached the trash (R11).
+      final id = sync?.resolveId(meta.id) ?? meta.id;
+      if (isTempId(id)) return _toast('Couldn’t undo; the note was already removed.');
+      final restored = await api.restoreNote(_vault.id, id);
       _refreshTree();
       if (restored.path != meta.path) _toast('Restored as “${restored.path}”.');
     } catch (e) {

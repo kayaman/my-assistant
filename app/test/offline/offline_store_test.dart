@@ -306,10 +306,10 @@ void main() {
       sync.dispose();
     });
 
-    test('a legacy save whose note is not held gets Recovered.md', () async {
+    test('a legacy save whose note is not held gets Recovered note.md', () async {
       final sync = await openWith(null);
       final stored = (await storage.vault('u1', 'v1').readOutbox()).single as SaveEntry;
-      expect(stored.basePath, 'Recovered.md');
+      expect(stored.basePath, 'Recovered note.md');
       sync.dispose();
     });
   });

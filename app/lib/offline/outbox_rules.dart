@@ -102,15 +102,18 @@ List<OutboxEntry> withoutDelete(List<OutboxEntry> o, String noteId) {
 }
 
 /// A folder made or removed: an opposite pending entry for the same path cancels both.
+/// Entries the server refused for good are left alone (they wait for the user's Discard).
 List<OutboxEntry> withFolder(List<OutboxEntry> o, FolderOp op, String path) {
   final key = pathKey(path);
   final list = [...o];
-  final opposite = list.indexWhere((e) => e is FolderEntry && e.op != op && pathKey(e.path) == key);
+  bool pending(OutboxEntry e, bool Function(FolderOp) which) =>
+      e is FolderEntry && e.failure == null && which(e.op) && pathKey(e.path) == key;
+  final opposite = list.indexWhere((e) => pending(e, (x) => x != op));
   if (opposite >= 0) {
     list.removeAt(opposite);
     return list;
   }
-  if (list.any((e) => e is FolderEntry && e.op == op && pathKey(e.path) == key)) return list;
+  if (list.any((e) => pending(e, (x) => x == op))) return list;
   list.add(FolderEntry(op: op, path: path));
   return list;
 }

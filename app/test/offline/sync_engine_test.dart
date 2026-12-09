@@ -1076,7 +1076,7 @@ void main() {
       });
     });
 
-    test('an offline save of a note not in the tree takes its stored path, else Recovered.md', () {
+    test('an offline save of a note not in the tree takes its stored path, else Recovered note.md', () {
       fakeAsync((async) {
         store.writeNotes([note('n9', path: 'Q/n9.md')]);
         async.flushMicrotasks();
@@ -1088,7 +1088,7 @@ void main() {
         unawaited(e.save('n8', 1, 'y'));
         async.flushMicrotasks();
         final box = stored(async).cast<SaveEntry>();
-        expect([for (final s in box) (s.noteId, s.basePath)], [('n9', 'Q/n9.md'), ('n8', 'Recovered.md')]);
+        expect([for (final s in box) (s.noteId, s.basePath)], [('n9', 'Q/n9.md'), ('n8', 'Recovered note.md')]);
         e.dispose();
       });
     });
@@ -1835,6 +1835,58 @@ void main() {
         verify(() => api.deleteNote('v1', 'r1', version: 1)).called(1);
         expect(events.whereType<NoteGone>().single.noteId, 'r1');
         expect(stored(async), isEmpty);
+        e.dispose();
+      });
+    });
+
+    test('a 5xx on a text save stops the run before any rename is sent', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [
+          const SaveEntry(noteId: 'b', baseVersion: 2, basePath: 'B.md', body: 'mine'),
+          const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md'),
+        ]);
+        when(() => api.saveNote('v1', 'b', 2, 'mine')).thenThrow(ApiException(503, 'unavailable'));
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md'))
+            .thenAnswer((_) async => Saved(meta('a', version: 4, path: 'A2.md')));
+        sync(async, e);
+        verify(() => api.saveNote('v1', 'b', 2, 'mine')).called(1);
+        verifyNever(() => api.saveNote('v1', 'a', any(), any(), path: any(named: 'path')));
+        expect(stored(async), hasLength(2));
+        expect(e.status.failed, 0);
+        e.dispose();
+      });
+    });
+
+    test('a 5xx on a rename still lets the rest of its phase and later ones go', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [
+          const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'A2.md'),
+          const SaveEntry(noteId: 'b', baseVersion: 2, basePath: 'B.md', path: 'B2.md'),
+        ]);
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: 'A2.md')).thenThrow(ApiException(503, 'unavailable'));
+        when(() => api.saveNote('v1', 'b', 2, 'b-body', path: 'B2.md'))
+            .thenAnswer((_) async => Saved(meta('b', version: 3, path: 'B2.md')));
+        sync(async, e);
+        verify(() => api.saveNote('v1', 'b', 2, 'b-body', path: 'B2.md')).called(1);
+        expect(stored(async).cast<SaveEntry>().single.noteId, 'a');
+        e.dispose();
+      });
+    });
+
+    test('a rename with no free name left is failed, not resent every run', () {
+      fakeAsync((async) {
+        final e = started(async);
+        seed(async, [const SaveEntry(noteId: 'a', baseVersion: 3, basePath: 'A.md', path: 'x.md')]);
+        when(() => api.saveNote('v1', 'a', 3, 'a-body', path: any(named: 'path')))
+            .thenThrow(PathTakenException(409, 'path_taken'));
+        sync(async, e);
+        expect(verify(() => api.saveNote('v1', 'a', 3, 'a-body', path: any(named: 'path'))).callCount, greaterThan(1));
+        expect((stored(async).single as SaveEntry).failure?.status, 409);
+        expect(e.status.failed, 1);
+        sync(async, e);
+        verifyNever(() => api.saveNote(any(), any(), any(), any(), path: any(named: 'path')));
         e.dispose();
       });
     });

@@ -198,6 +198,14 @@ void main() {
       o = withFolder(o, FolderOp.rmdir, 'B');
       expect(o, hasLength(2));
     });
+
+    test('a failed entry is neither cancelled nor counted as a repeat', () {
+      const refused = FolderEntry(op: FolderOp.mkdir, path: 'A', failure: SyncFailure(403, 'forbidden'));
+      var o = withFolder([refused], FolderOp.rmdir, 'a');
+      expect(o, [refused, isA<FolderEntry>().having((f) => f.op, 'op', FolderOp.rmdir)]);
+      o = withFolder([refused], FolderOp.mkdir, 'A');
+      expect(o, [refused, isA<FolderEntry>().having((f) => f.failure, 'failure', isNull)]);
+    });
   });
 
   test('every entry kind round-trips through JSON', () {

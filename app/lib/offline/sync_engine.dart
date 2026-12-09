@@ -140,7 +140,7 @@ const _retryMax = Duration(minutes: 1);
 
 /// The base path of a note whose path is not known (an entry written before M11a whose
 /// note isn't held).
-const recoveredPath = 'Recovered.md';
+const recoveredPath = 'Recovered note.md';
 
 /// How long a note made offline and then deleted can still be taken back (R11), in ms.
 const undoGraceMs = 10000;
@@ -291,7 +291,7 @@ class VaultSync {
   }
 
   /// A save written before M11a has no basePath: take it from the local tree (else
-  /// 'Recovered.md'), and store the outbox back once.
+  /// [recoveredPath]), and store the outbox back once.
   Future<void> _fillBasePaths() async {
     if (!_outbox.any((e) => e is SaveEntry && e.basePath.isEmpty)) return;
     String pathOf(String id) => _local?.tree.notes.where((n) => n.id == id).firstOrNull?.path ?? recoveredPath;
@@ -901,8 +901,9 @@ class VaultSync {
   /// deletes, renames and moves, notes created, folders removed; queue order within a
   /// phase. Network errors end the run (rethrown). A refusal for good (see [_finalRefusal])
   /// marks the entry failed, kept but never sent again; other refusals (server errors)
-  /// leave it waiting for the next run. Either way the rest goes, and the refusal is
-  /// returned.
+  /// leave it waiting for the next run. A server error (5xx) while folders, text or
+  /// deletes are sent (phases 1-3) stops the replay there: renames must not go before
+  /// the text they would relink. Otherwise the rest goes. The refusal is returned.
   Future<Object?> _replay() async {
     // The stored outbox is the truth (another engine may have changed it).
     _outbox = [...await store.readOutbox()];
@@ -936,6 +937,8 @@ class VaultSync {
       } catch (e) {
         if (isNetworkError(e) || e is UnauthorizedException) rethrow;
         refused = e;
+        // Server trouble before the renames: the rest waits for the next run.
+        if (e is ApiException && e.status >= 500 && phaseOf(entry) <= 3) break;
         if (entry is FolderEntry) {
           skipFolders.add(_folderKey(entry));
         } else {
@@ -968,14 +971,15 @@ class VaultSync {
       };
 
   /// A refusal that sending again can't change: invalid (400), not allowed (403), too
-  /// large (413), a new note whose vault is gone (404), no free name left (409). For a
-  /// folder, 404 and 409 are not failures (the folder is already as wanted, or someone
-  /// filled it): [_replayFolder] takes them as done.
+  /// large (413), a new note whose vault is gone (404), no free name left (409, for a
+  /// create or a move). For a folder, 404 and 409 are not failures (the folder is already
+  /// as wanted, or someone filled it): [_replayFolder] takes them as done.
   static SyncFailure? _finalRefusal(Object e, OutboxEntry entry) {
     if (e is! ApiException) return null;
     final permanent = switch (e.status) {
       400 || 403 || 413 => true,
-      404 || 409 => entry is CreateEntry,
+      404 => entry is CreateEntry,
+      409 => entry is CreateEntry || (entry is SaveEntry && e is PathTakenException),
       _ => false,
     };
     return permanent ? SyncFailure(e.status, e.code) : null;

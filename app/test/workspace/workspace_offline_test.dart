@@ -1,6 +1,7 @@
 // M10 in the workspace: local-first reads, the outbox while offline, replay conflicts,
 // offline creation, rename/move/trash/folders offline (M11a), online-only actions
 // disabled, the status chip, live updates.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -622,6 +623,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Couldn’t undo; the note was already removed.'), findsOneWidget);
     verifyNever(() => api.restoreNote(any(), any()));
+    await unmount(tester);
+  });
+
+  testWidgets('undo of a note made offline whose create then went restores it by its real id', (tester) async {
+    await pump(tester);
+    goOffline();
+    await poll(tester);
+    await tester.tap(find.byKey(const Key('new-note')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Fresh');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    final id = (await storage.vault('u1', 'v1').readOutbox()).whereType<CreateEntry>().single.tempId;
+
+    // Back online: the create is being sent when the note is trashed.
+    goOnline();
+    final post = Completer<Note>();
+    when(() => api.createNote('v1', 'Fresh.md', body: any(named: 'body'))).thenAnswer((_) => post.future);
+    await tester.pump(const Duration(seconds: 5));
+    verify(() => api.createNote('v1', 'Fresh.md', body: any(named: 'body'))).called(1);
+    await noteAction(tester, id, 'Move to trash');
+    if (find.text('Delete this note?').evaluate().isNotEmpty) {
+      await tester.tap(find.widgetWithText(FilledButton, 'Move to trash'));
+      await tester.pumpAndSettle();
+    }
+    final made = meta('r1', 'Fresh.md');
+    when(() => api.deleteNote('v1', 'r1', version: any(named: 'version'))).thenAnswer((_) async => const Deleted());
+    post.complete(note(made, ''));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    verify(() => api.deleteNote('v1', 'r1', version: any(named: 'version'))).called(1);
+
+    // The delete went: the note is in the server's trash, under its real id.
+    when(() => api.restoreNote('v1', 'r1')).thenAnswer((_) async {
+      setServer([...server, note(made, '')]);
+      return made;
+    });
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    verify(() => api.restoreNote('v1', 'r1')).called(1);
+    expect(find.text('Couldn’t undo; the note was already removed.'), findsNothing);
     await unmount(tester);
   });
 
