@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'settings/app_settings.dart';
 import 'shell/auth_gate.dart';
+import 'theme/app_theme.dart';
 
 /// The app shell: theme mode, accent and text size come from [settingsProvider].
 class NotesApp extends ConsumerWidget {
@@ -18,8 +19,8 @@ class NotesApp extends ConsumerWidget {
     return MaterialApp(
       title: 'Notes',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.light),
-      darkTheme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.dark),
+      theme: buildTheme(seed, Brightness.light),
+      darkTheme: buildTheme(seed, Brightness.dark),
       themeMode: s.themeMode,
       // The chosen size multiplies the system text scale (accessibility settings still apply).
       builder: (context, child) {

@@ -133,4 +133,17 @@ describe('M9 client: export / import jobs', () => {
     ]);
     expect(sent(calls[1])).toEqual({ size: 1234 });
   });
+
+  it('a folder export sends ExportReq { folder }; a vault export sends no body', async () => {
+    const { calls, fetcher } = fake(() => json(202, { job: { id: 'j' } }));
+    const api = createApi(fetcher);
+    await api.startExport('v', 'Projects/Deep');
+    await api.startExport('v');
+    expect(calls.map((c) => `${method(c)} ${c.path}`)).toEqual([
+      'POST /api/vaults/v/export',
+      'POST /api/vaults/v/export',
+    ]);
+    expect(sent(calls[0])).toEqual({ folder: 'Projects/Deep' });
+    expect(calls[1]?.init.body).toBeUndefined();
+  });
 });

@@ -7,6 +7,8 @@ import { clearDeletedOnDevice, deletedOnDevice, onDeletedOnOtherTab } from './ac
 import { AccountDeletedError, ApiError, api } from './api';
 import { signIn, signOut, signOutLocally, userManager } from './auth';
 import { Gate } from './Gate';
+import { browserOffline, isNetworkError } from './offline/net';
+import { loadMe, wipeUserOffline } from './offline/session';
 import { PublicPage } from './public/PublicPage';
 import { publicTokenOf } from './route';
 import { rememberShareReturn, takeShareReturn } from './share';
@@ -29,12 +31,19 @@ function local(): Storage | undefined {
   }
 }
 
-async function me(): Promise<State> {
+/** `account` keys the cached /api/me (M10) that lets the app start offline. */
+async function me(account: string): Promise<State> {
   try {
-    return { kind: 'signedIn', me: await api.me() };
+    return { kind: 'signedIn', me: (await loadMe({ account, fetchMe: api.me })).me };
   } catch (e) {
     if (e instanceof AccountDeletedError) return { kind: 'deleted' };
     if (e instanceof ApiError) return { kind: 'error', message: `GET /api/me → ${e.status}` };
+    if (isNetworkError(e)) {
+      return {
+        kind: 'error',
+        message: 'You’re offline, and this device has no copy of your notes yet.',
+      };
+    }
     throw e;
   }
 }
@@ -42,7 +51,7 @@ async function me(): Promise<State> {
 async function load(mock: boolean): Promise<State> {
   // Deleted in some tab of this browser: stay on the gate until the user clicks "Sign in".
   if (deletedOnDevice()) return { kind: 'deleted' };
-  if (mock) return me();
+  if (mock) return me('mock');
   const um = userManager();
   if (location.pathname === '/callback') {
     await um.signinRedirectCallback();
@@ -51,11 +60,12 @@ async function load(mock: boolean): Promise<State> {
     clearDeletedNotice(session());
   }
   const user: User | null = await um.getUser();
-  if (!user || user.expired) {
+  // Offline, an expired session still opens the local copy; it renews once back online.
+  if (!user || (user.expired && !browserOffline())) {
     rememberShareReturn(session(), location.pathname, location.search);
     return { kind: wasDeleted(session()) ? 'deleted' : 'signedOut' };
   }
-  return me();
+  return me(user.profile.sub);
 }
 
 // The OAuth code can be redeemed only once; StrictMode runs effects twice in dev.
@@ -105,7 +115,16 @@ function SignedInApp({ mock }: { mock: boolean }) {
 
   if (state.kind === 'signedIn') {
     return (
-      <Workspace me={state.me} onSignOut={() => (mock ? location.assign('/') : void signOut())} />
+      <Workspace
+        me={state.me}
+        onSignOut={() =>
+          mock
+            ? void wipeUserOffline({ userId: state.me.user.id, account: 'mock' }).then(() =>
+                location.assign('/'),
+              )
+            : void signOut({ userId: state.me.user.id })
+        }
+      />
     );
   }
 

@@ -1,6 +1,6 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
-import { type ManifestOptions, VitePWA } from 'vite-plugin-pwa';
+import { type ManifestOptions, VitePWA, type VitePWAOptions } from 'vite-plugin-pwa';
 
 export const manifest: Partial<ManifestOptions> = {
   name: 'Notes',
@@ -31,10 +31,38 @@ export const manifest: Partial<ManifestOptions> = {
 };
 
 /**
- * The OAuth callback and the API must always hit the network. /share (share target) and
- * /p/<token> (public notes) are app routes, so they stay with the SPA fallback.
+ * The OAuth callback and the API must always hit the network, as must the MCP server for Claude
+ * and its OAuth metadata. /share (share target) and /p/<token> (public notes) are app routes, so
+ * they stay with the SPA fallback.
  */
-export const navigateFallbackDenylist = [/^\/api\//, /^\/callback/];
+export const navigateFallbackDenylist = [
+  /^\/api\//,
+  /^\/callback/,
+  /^\/mcp([/?]|$)/,
+  /^\/\.well-known\//,
+];
+
+type RuntimeCaching = NonNullable<NonNullable<VitePWAOptions['workbox']>['runtimeCaching']>;
+
+/**
+ * The API is network-only: offline reads come from the app's own IndexedDB copy (M10), never
+ * from a stale HTTP cache. Lazily loaded chunks (code-block languages) aren't precached, so
+ * keep each one once fetched: a note opened offline can still highlight its code.
+ */
+export const runtimeCaching: RuntimeCaching = [
+  {
+    urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
+    handler: 'NetworkOnly',
+  },
+  {
+    urlPattern: ({ url }) => url.pathname.startsWith('/assets/c/'),
+    handler: 'CacheFirst',
+    options: {
+      cacheName: 'lazy-chunks',
+      expiration: { maxEntries: 200 },
+    },
+  },
+];
 
 export default defineConfig({
   plugins: [
@@ -52,12 +80,7 @@ export default defineConfig({
         globIgnores: ['**/*latin-ext*'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist,
-        runtimeCaching: [
-          {
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
-            handler: 'NetworkOnly',
-          },
-        ],
+        runtimeCaching,
       },
     }),
   ],

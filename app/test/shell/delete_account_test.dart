@@ -36,6 +36,7 @@ void main() {
     when(() => auth.signOut()).thenAnswer((_) async => states.add(const SignedOut()));
     when(() => auth.signOut(accountDeleted: true))
         .thenAnswer((_) async => states.add(const SignedOut(accountDeleted: true)));
+    when(() => auth.signOut(reason: SignOutReason.expired)).thenAnswer((_) async {});
     when(
       () => api.me(),
     ).thenAnswer((_) async => const Me(userId: 'u', email: 'Ana@X.y', name: 'Ana', vaults: [personal, team, archive]));

@@ -38,7 +38,7 @@ function note(id: string, path: string, s3VersionId: string) {
 function file(id: string, name: string, status = 'ready') {
   table.put({ PK: 'VAULT#v1', SK: `FILE#${id}`, type: 'File', id, name, status });
 }
-function job(status = 'queued') {
+function job(status = 'queued', folder?: string) {
   table.put({
     PK: 'VAULT#v1',
     SK: 'JOB#j1',
@@ -47,6 +47,7 @@ function job(status = 'queued') {
     status,
     createdAt: 'x',
     createdBy: 'u1',
+    ...(folder === undefined ? {} : { folder }),
   });
 }
 const jobItem = () => table.get('VAULT#v1', 'JOB#j1');
@@ -256,5 +257,83 @@ describe('ExportFn', () => {
 
   it('a bad event is ignored', async () => {
     expect(await handler({ vaultId: 'v1' }, ctx as never)).toBe('skipped');
+  });
+});
+
+describe('ExportFn with a folder', () => {
+  function vault() {
+    note('n1', 'Projects/plan.md', 's1');
+    note('n2', 'projects/Deep/Nested/spec.md', 's2');
+    note('n3', 'Projects2/other.md', 's3');
+    note('n4', 'root.md', 's4');
+    objects.set('vaults/v1/notes/n1.md@s1', 'see ![[Pic.PNG|200]] and ![[doc.pdf#page=2]]');
+    objects.set(
+      'vaults/v1/notes/n2.md@s2',
+      '![[pic.png]]\n```\n![[fenced.png]]\n```\n![[pending.png]]',
+    );
+    objects.set('vaults/v1/notes/n3.md@s3', '![[unused.png]]');
+    objects.set('vaults/v1/notes/n4.md@s4', '![[root.png]]');
+    for (const [id, name, status] of [
+      ['f1', 'pic.png', 'ready'],
+      ['f2', 'doc.pdf', 'ready'],
+      ['f3', 'unused.png', 'ready'],
+      ['f4', 'fenced.png', 'ready'],
+      ['f5', 'pending.png', 'pending'],
+      ['f6', 'root.png', 'ready'],
+    ] as const) {
+      file(id, name, status);
+      objects.set(`vaults/v1/files/${id}@`, name.toUpperCase());
+    }
+  }
+
+  it('zips only the notes under the folder (any depth, any case), at paths relative to it', async () => {
+    job('queued', 'Projects');
+    vault();
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    expect(await unzip(uploaded().body)).toEqual({
+      'plan.md': 'see ![[Pic.PNG|200]] and ![[doc.pdf#page=2]]',
+      'Deep/Nested/spec.md': '![[pic.png]]\n```\n![[fenced.png]]\n```\n![[pending.png]]',
+      'attachments/doc.pdf': 'DOC.PDF',
+      'attachments/pic.png': 'PIC.PNG',
+    });
+    expect(jobItem()).toMatchObject({
+      status: 'done',
+      stats: { notes: 2, files: 2, skipped: 0, renamed: 0 },
+    });
+  });
+
+  it('a nested folder exports just its subtree', async () => {
+    job('queued', 'Projects/Deep');
+    vault();
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    expect(await unzip(uploaded().body)).toEqual({
+      'Nested/spec.md': '![[pic.png]]\n```\n![[fenced.png]]\n```\n![[pending.png]]',
+      'attachments/pic.png': 'PIC.PNG',
+    });
+  });
+
+  it('a folder without notes exports an empty zip', async () => {
+    job('queued', 'Empty');
+    vault();
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    expect(await unzip(uploaded().body)).toEqual({});
+    expect(jobItem()).toMatchObject({ stats: { notes: 0, files: 0, skipped: 0, renamed: 0 } });
+  });
+
+  it('without a folder the vault export is unchanged: every note and every ready file', async () => {
+    job();
+    vault();
+    expect(await handler({ vaultId: 'v1', jobId: 'j1' }, ctx as never)).toBe('done');
+    expect(Object.keys(await unzip(uploaded().body)).sort()).toEqual([
+      'Projects/plan.md',
+      'Projects2/other.md',
+      'attachments/doc.pdf',
+      'attachments/fenced.png',
+      'attachments/pic.png',
+      'attachments/root.png',
+      'attachments/unused.png',
+      'projects/Deep/Nested/spec.md',
+      'root.md',
+    ]);
   });
 });

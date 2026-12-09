@@ -46,6 +46,7 @@ dependencies:
   markdown: ^7.3.1
   receive_sharing_intent: ^1.9.0
   share_plus: ^13.3.1
+  archive: ^4.7.1
 
 dev_dependencies:
   flutter_test:
@@ -81,6 +82,15 @@ flutter:
 
   # For details regarding adding assets from package dependencies, see
   # https://flutter.dev/to/asset-from-package
+
+  # Literata (SIL OFL 1.1, assets/fonts/Literata-OFL.txt): the reading/writing face for
+  # notes and titles. Variable font (wght 200-900, opsz 7-72); bundled so it works offline.
+  fonts:
+    - family: Literata
+      fonts:
+        - asset: assets/fonts/Literata.ttf
+        - asset: assets/fonts/Literata-Italic.ttf
+          style: italic
 
   # To add custom fonts to your application, add a fonts section here,
   # in this "flutter" section. Each entry in this list should have a

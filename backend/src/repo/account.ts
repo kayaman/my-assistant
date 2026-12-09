@@ -21,7 +21,8 @@
  *   a. Each owned vault: META marked `deleting` (if not yet), every other member and pending
  *      invite removed so the vault leaves their /me, the vault purge invoked, and the owner's
  *      own Member item last (so a retry still finds the vault through GSI1).
- *   b. Memberships in other people's vaults and invites addressed to the user's email go.
+ *   b. Memberships in other people's vaults and invites addressed to the user's email go, and
+ *      so do the user's Claude (MCP) connections (USER#sub / MCPCONN#).
  *   c. Cognito (until `cognitoDeletedAt` is recorded): global sign-out (revokes refresh tokens),
  *      then the user is deleted. UserNotFound is success only once an earlier sign-out was
  *      recorded (`cognitoSignedOutAt`); before that it is an error that keeps the tombstone
@@ -45,6 +46,7 @@ import { ddb, TABLE } from '../db/client';
 import { type Key, keys } from '../db/keys';
 import { type TxItem, transact } from '../db/tx';
 import { HttpError } from '../http';
+import { deleteAllConnections } from './mcpConnections';
 import { type AccountEvent, sendDelayed } from './purgeEvents';
 
 export const cognito = new CognitoIdentityProviderClient({});
@@ -329,6 +331,8 @@ export async function runAccountDeletion(
     });
     await deleteInvitePairs(invites.map((i) => ({ email, vaultId: String(i.vaultId) })));
   }
+  // Claude (MCP) connections; pass 2 catches one stored by a tool call racing pass 1.
+  await deleteAllConnections(sub);
 
   // c. Cognito.
   await deleteCognitoUser(sub, tomb);

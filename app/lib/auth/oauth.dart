@@ -86,7 +86,7 @@ abstract class OAuthAuthService implements AuthService {
         await _refreshOnce(); // emits SignedIn
         return;
       } on _Rejected {
-        await signOut();
+        await signOut(reason: SignOutReason.expired);
         return;
       } catch (_) {
         // Offline at startup: keep the session; the next accessToken() retries.
@@ -101,13 +101,15 @@ abstract class OAuthAuthService implements AuthService {
       _adopt(await authorize(provider));
 
   @override
-  Future<void> signOut({bool accountDeleted = false}) async {
+  Future<void> signOut({bool accountDeleted = false, SignOutReason reason = SignOutReason.user}) async {
     // Local only: the Cognito session cookie survives, so the next sign-in is one click.
     _tokens = null;
     await store.clear();
+    final next = SignedOut(accountDeleted: accountDeleted, reason: reason);
     final c = _current;
-    // Emit on leaving SignedIn, or to add the notice; never drop a notice already shown.
-    if (c is! SignedOut || (accountDeleted && !c.accountDeleted)) _set(SignedOut(accountDeleted: accountDeleted));
+    // Emit on leaving SignedIn, or when the reason says more (user < expired < account
+    // deleted); never drop a notice already shown.
+    if (c is! SignedOut || next.reason.index > c.reason.index) _set(next);
   }
 
   @override
@@ -126,7 +128,7 @@ abstract class OAuthAuthService implements AuthService {
         return true;
       } on _Rejected {
         // The token endpoint refused the refresh token: the session is over.
-        await signOut();
+        await signOut(reason: SignOutReason.expired);
         return false;
       } finally {
         _refreshing = null;

@@ -196,6 +196,7 @@ class _VaultSettingsFormState extends ConsumerState<VaultSettingsForm> {
 
   @override
   Widget build(BuildContext context) {
+    final online = ref.isOnline(widget.vault.id);
     final (parsed, _) = _parse();
     final preview = parsed == null ? null : dailyNotePath(parsed, DateTime.now());
     return Column(
@@ -235,9 +236,21 @@ class _VaultSettingsFormState extends ConsumerState<VaultSettingsForm> {
           Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
         ],
         const SizedBox(height: 16),
-        Align(
-          alignment: Alignment.centerRight,
-          child: FilledButton(onPressed: _busy ? null : _save, child: const Text('Save vault settings')),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            if (!online)
+              Flexible(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: Text('Offline: $onlineOnlyHint', style: Theme.of(context).textTheme.bodySmall),
+                ),
+              ),
+            FilledButton(
+              onPressed: _busy || !online ? null : _save,
+              child: const Text('Save vault settings'),
+            ),
+          ],
         ),
       ],
     );

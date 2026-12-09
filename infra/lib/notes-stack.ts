@@ -44,6 +44,16 @@ const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 /** Per-route throttling of the unauthenticated public-link routes (requests/s, burst). */
 const PUBLIC_RATE = 20;
 const PUBLIC_BURST = 40;
+/**
+ * Per-route throttling of the MCP routes (they validate tokens in McpFn, not API Gateway). It is
+ * one stage-wide bucket shared by every caller, so it must leave room for all users at once.
+ */
+const MCP_RATE = 50;
+const MCP_BURST = 100;
+/** McpFn's reserved concurrency: caps its cost and keeps it from starving ApiFn. */
+const MCP_CONCURRENCY = 10;
+/** Claude Code's fixed OAuth loopback port (`claude mcp add ... --callback-port 33418`). */
+const CLAUDE_CODE_CALLBACK_PORT = 33418;
 
 export class NotesStack extends Stack {
   constructor(scope: Construct, id: string, props: NotesStackProps) {
@@ -180,6 +190,52 @@ export class NotesStack extends Stack {
     });
     client.node.addDependency(google);
     if (apple) client.node.addDependency(apple);
+
+    // ---- MCP (remote server for Claude): Cognito is the authorization server ----
+    // MCP access tokens carry this resource server's scope and McpClient's client_id; McpFn
+    // accepts only those, and the API authorizer below only accepts the web client.
+    const mcpResource = `https://${domain}/mcp`;
+    const mcpNotesScope = new cognito.ResourceServerScope({
+      scopeName: 'notes',
+      scopeDescription: 'Read and write your notes',
+    });
+    const mcpResourceServer = pool.addResourceServer('McpResourceServer', {
+      identifier: mcpResource,
+      userPoolResourceServerName: 'Notes MCP',
+      scopes: [mcpNotesScope],
+    });
+    const mcpScope = `${mcpResource}/${mcpNotesScope.scopeName}`;
+    // Public (no secret) client pre-registered for Claude: claude.ai / Claude apps use the
+    // hosted callbacks, Claude Code a fixed loopback port. PKCE (S256) is sent by the clients.
+    const mcpClient = pool.addClient('McpClient', {
+      generateSecret: false,
+      supportedIdentityProviders: [
+        cognito.UserPoolClientIdentityProvider.GOOGLE,
+        ...(apple ? [cognito.UserPoolClientIdentityProvider.APPLE] : []),
+      ],
+      oAuth: {
+        flows: { authorizationCodeGrant: true },
+        // McpFn identifies the caller by sub only: no email/profile in MCP tokens.
+        scopes: [
+          cognito.OAuthScope.OPENID,
+          cognito.OAuthScope.resourceServer(mcpResourceServer, mcpNotesScope),
+        ],
+        callbackUrls: [
+          'https://claude.ai/api/mcp/auth_callback',
+          'https://claude.com/api/mcp/auth_callback',
+          `http://localhost:${CLAUDE_CODE_CALLBACK_PORT}/callback`,
+          // Claude Code 2.1.229 sent the 127.0.0.1 form instead of localhost.
+          `http://127.0.0.1:${CLAUDE_CODE_CALLBACK_PORT}/callback`,
+        ],
+      },
+      accessTokenValidity: Duration.hours(1),
+      idTokenValidity: Duration.hours(1),
+      refreshTokenValidity: Duration.days(30),
+      enableTokenRevocation: true,
+      preventUserExistenceErrors: true,
+    });
+    mcpClient.node.addDependency(google);
+    if (apple) mcpClient.node.addDependency(apple);
 
     // ---- api ----
     const meFn = new NodejsFunction(this, 'MeFn', {
@@ -354,6 +410,8 @@ export class NotesStack extends Stack {
       [`${n}/restore`, [POST]],
       [`${n}/backlinks`, [GET]],
       [`${v}/tags`, [GET]],
+      // M10 offline sync: bulk note download (reads only; ApiFn's table/bucket grants cover it).
+      [`${v}/notes-batch`, [POST]],
       // M5 attachments
       [`${v}/files`, [GET, POST]],
       [`${v}/files/{fileId}/complete`, [POST]],
@@ -460,6 +518,15 @@ export class NotesStack extends Stack {
       [`${v}/jobs/{jobId}`, [GET]],
     ];
     for (const [path, methods] of m9Routes) {
+      api.addRoutes({ path, methods, integration: apiInt, authorizer });
+    }
+    // Claude (MCP) connection approval. Behind the web/app authorizer: an MCP token (another
+    // audience) can never approve its own connection.
+    for (const [path, methods] of [
+      ['/api/mcp/connections', [GET]],
+      ['/api/mcp/connections/{connectionId}/approve', [POST]],
+      ['/api/mcp/connections/{connectionId}/revoke', [POST]],
+    ] as [string, apigw.HttpMethod[]][]) {
       api.addRoutes({ path, methods, integration: apiInt, authorizer });
     }
 
@@ -612,18 +679,84 @@ export class NotesStack extends Stack {
         integration: publicInt,
       }),
     ];
+
+    // MCP server for Claude: reads and writes notes (no deletes, trash, sharing or jobs).
+    // No JWT authorizer on its routes: McpFn validates the access token itself, so it can answer
+    // 401 with the WWW-Authenticate header MCP clients need to discover the authorization server.
+    const mcpFn = new NodejsFunction(this, 'McpFn', {
+      entry: here('../../backend/src/handlers/mcp.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 512,
+      timeout: Duration.seconds(29),
+      reservedConcurrentExecutions: MCP_CONCURRENCY,
+      projectRoot: here('../..'),
+      depsLockFilePath: here('../../pnpm-lock.yaml'),
+      bundling: { format: OutputFormat.ESM, minify: true, sourceMap: true },
+      environment: {
+        TABLE_NAME: table.tableName,
+        DATA_BUCKET: dataBucket.bucketName,
+        INDEX_QUEUE_URL: indexQueue.queueUrl,
+        PUBLIC_BASE_URL: `https://${domain}`,
+        NODE_OPTIONS: '--enable-source-maps',
+        USER_POOL_ID: pool.userPoolId,
+        MCP_CLIENT_ID: mcpClient.userPoolClientId,
+        MCP_SCOPE: mcpScope,
+        MCP_RESOURCE: mcpResource,
+      },
+    });
+    table.grantReadWriteData(mcpFn);
+    // Note bodies, pinned versions and the search/tasks indexes.
+    mcpFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:GetObject', 's3:GetObjectVersion'],
+        resources: [dataBucket.arnForObjects('vaults/*')],
+      }),
+    );
+    // Note saves; DeleteObjectVersion only drops the orphan version of a save that did not
+    // commit (repo/notes.ts dropVersion), so no current object or history can be deleted.
+    mcpFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:PutObject', 's3:DeleteObjectVersion'],
+        resources: [dataBucket.arnForObjects('vaults/*/notes/*')],
+      }),
+    );
+    indexQueue.grantSendMessages(mcpFn);
+    const mcpInt = new HttpLambdaIntegration('McpInt', mcpFn);
+    const mcpRoutes = [
+      ...api.addRoutes({ path: '/mcp', methods: [POST, GET, DELETE], integration: mcpInt }),
+      ...api.addRoutes({
+        path: '/.well-known/oauth-protected-resource',
+        methods: [GET],
+        integration: mcpInt,
+      }),
+      ...api.addRoutes({
+        path: '/.well-known/oauth-protected-resource/mcp',
+        methods: [GET],
+        integration: mcpInt,
+      }),
+    ];
+    const mcpRouteKeys = [
+      'POST /mcp',
+      'GET /mcp',
+      'DELETE /mcp',
+      'GET /.well-known/oauth-protected-resource',
+      'GET /.well-known/oauth-protected-resource/mcp',
+    ];
+
     const defaultStage = api.defaultStage?.node.defaultChild as apigw.CfnStage | undefined;
     if (!defaultStage) throw new Error('HTTP API has no default stage');
+    const throttle = (keys: string[], rate: number, burst: number) =>
+      keys.map((key) => [key, { ThrottlingRateLimit: rate, ThrottlingBurstLimit: burst }]);
     // RouteSettings is untyped JSON in the L1, so it is passed through as is: CloudFormation
     // casing.
-    defaultStage.routeSettings = Object.fromEntries(
-      publicRouteKeys.map((key) => [
-        key,
-        { ThrottlingRateLimit: PUBLIC_RATE, ThrottlingBurstLimit: PUBLIC_BURST },
-      ]),
-    );
+    defaultStage.routeSettings = Object.fromEntries([
+      ...throttle(publicRouteKeys, PUBLIC_RATE, PUBLIC_BURST),
+      ...throttle(mcpRouteKeys, MCP_RATE, MCP_BURST),
+    ]);
     // Route settings may only name routes that already exist.
-    for (const r of publicRoutes) defaultStage.node.addDependency(r);
+    for (const r of [...publicRoutes, ...mcpRoutes]) defaultStage.node.addDependency(r);
 
     // Trash expiry: the table's TTL deletes TRASH# items after 30 days; their S3 objects and
     // note versions are purged from the stream. Only TTL removals (the DynamoDB service
@@ -694,6 +827,15 @@ export class NotesStack extends Stack {
       runtime: cf.FunctionRuntime.JS_2_0,
     });
 
+    const apiBehavior: cf.BehaviorOptions = {
+      origin: new origins.HttpOrigin(`${api.apiId}.execute-api.${this.region}.amazonaws.com`),
+      viewerProtocolPolicy: cf.ViewerProtocolPolicy.HTTPS_ONLY,
+      allowedMethods: cf.AllowedMethods.ALLOW_ALL,
+      // Never cache API responses: they are per-user.
+      cachePolicy: cf.CachePolicy.CACHING_DISABLED,
+      // Forwards Authorization (and everything but Host, which API Gateway needs to be its own).
+      originRequestPolicy: cf.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+    };
     const dist = new cf.Distribution(this, 'Cdn', {
       domainNames: [domain],
       certificate: cert,
@@ -706,16 +848,12 @@ export class NotesStack extends Stack {
           { function: spaRewrite, eventType: cf.FunctionEventType.VIEWER_REQUEST },
         ],
       },
+      // Separate behaviors keep these paths away from the SPA rewrite (default behavior only).
+      // MCP: the server itself and its OAuth Protected Resource Metadata.
       additionalBehaviors: {
-        '/api/*': {
-          origin: new origins.HttpOrigin(`${api.apiId}.execute-api.${this.region}.amazonaws.com`),
-          viewerProtocolPolicy: cf.ViewerProtocolPolicy.HTTPS_ONLY,
-          allowedMethods: cf.AllowedMethods.ALLOW_ALL,
-          // Never cache API responses: they are per-user.
-          cachePolicy: cf.CachePolicy.CACHING_DISABLED,
-          // Forwards Authorization (and everything but Host, which API Gateway needs to be its own).
-          originRequestPolicy: cf.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
-        },
+        '/api/*': apiBehavior,
+        '/mcp': apiBehavior,
+        '/.well-known/oauth-protected-resource*': apiBehavior,
       },
     });
 
@@ -741,5 +879,7 @@ export class NotesStack extends Stack {
     new CfnOutput(this, 'DataBucketName', { value: dataBucket.bucketName });
     new CfnOutput(this, 'DistributionId', { value: dist.distributionId });
     new CfnOutput(this, 'AuthDomainName', { value: authDomain });
+    new CfnOutput(this, 'McpClientId', { value: mcpClient.userPoolClientId });
+    new CfnOutput(this, 'McpUrl', { value: mcpResource });
   }
 }

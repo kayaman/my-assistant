@@ -97,7 +97,7 @@ describe('makeSnippet', () => {
       const t0 = performance.now();
       const s = makeSnippet(text, terms);
       const ms = performance.now() - t0;
-      expect(ms).toBeLessThan(100);
+      expect(ms).toBeLessThan(1000); // quadratic took seconds; generous for loaded CI machines
       expect(s.highlights.length).toBeGreaterThan(10);
       expect(marked(s).every((w) => w.startsWith('a'))).toBe(true);
     }

@@ -13,14 +13,23 @@ import { Modal } from '../ui/Modal';
 
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === 'AbortError';
 
-/** Starts an export when opened, polls it, then offers the zip. Anyone in the vault can. */
+/** The zip's name: the vault's, or the folder's last segment for a folder download. */
+export const exportZipName = (vaultName: string, folder?: string) =>
+  `${folder ? folder.slice(folder.lastIndexOf('/') + 1) : vaultName}.zip`;
+
+/**
+ * Starts an export when opened, polls it, then offers the zip. Anyone in the vault can.
+ * With `folder`: only that folder's notes and the attachments they embed.
+ */
 export function ExportDialog({
   vaultId,
   vaultName,
+  folder,
   onClose,
 }: {
   vaultId: string;
   vaultName: string;
+  folder?: string;
   onClose: () => void;
 }) {
   const [job, setJob] = useState<Job>();
@@ -29,7 +38,7 @@ export function ExportDialog({
   useEffect(() => {
     const ctl = new AbortController();
     (async () => {
-      const started = (await api.startExport(vaultId)).job;
+      const started = (await api.startExport(vaultId, folder)).job;
       setJob(started);
       const done = await pollJob(async () => (await api.job(vaultId, started.id)).job, {
         signal: ctl.signal,
@@ -40,14 +49,15 @@ export function ExportDialog({
       if (!isAbort(e)) setError(transferErrorText(e, 'export'));
     });
     return () => ctl.abort();
-  }, [vaultId]);
+  }, [vaultId, folder]);
 
   const ready = job?.status === 'done' && job.url;
   return (
-    <Modal title={`Export “${vaultName}”`} onClose={onClose}>
+    <Modal title={folder ? `Download “${folder}”` : `Export “${vaultName}”`} onClose={onClose}>
       <p className="modal-text">
-        A .zip with every note as a Markdown file in its folder, and the attachments under
-        attachments/. The download link works for a day.
+        {folder
+          ? 'A .zip with the notes in this folder and its subfolders as Markdown files, and the files they embed under attachments/. The download link works for a day.'
+          : 'A .zip with every note as a Markdown file in its folder, and the attachments under attachments/. The download link works for a day.'}
       </p>
       {error ? (
         <p className="field-error" role="alert">
@@ -67,7 +77,7 @@ export function ExportDialog({
           {ready ? 'Close' : 'Cancel'}
         </button>
         {ready && job.url && (
-          <a className="btn btn-primary" href={job.url} download={`${vaultName}.zip`}>
+          <a className="btn btn-primary" href={job.url} download={exportZipName(vaultName, folder)}>
             Download .zip
           </a>
         )}

@@ -168,8 +168,8 @@ void main() {
       await tester.pump();
       expect(app().themeMode, ThemeMode.dark);
       expect(app().darkTheme!.colorScheme.primary, isNot(app().theme!.colorScheme.primary));
-      final light = ColorScheme.fromSeed(seedColor: const Color(0xFFBE185D));
-      expect(app().theme!.colorScheme.primary, light.primary);
+      // Light mode uses the exact accent preset as its primary colour.
+      expect(app().theme!.colorScheme.primary, const Color(0xFFBE185D));
       final scaler = MediaQuery.of(tester.element(find.text('home'))).textScaler;
       expect(scaler.scale(10), closeTo(11.5, 0.01));
     });

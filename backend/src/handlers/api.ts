@@ -6,6 +6,7 @@ import type {
   MembersRes,
   Note,
   NoteMeta,
+  NotesBatchRes,
   PinsRes,
   PublishRes,
   TagsRes,
@@ -17,7 +18,16 @@ import type {
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { requireRole } from '../auth';
 import { isDeleted } from '../db/guards';
-import { claims, empty, HttpError, ifMatch, json, optionalIfMatch, readJson } from '../http';
+import {
+  claims,
+  empty,
+  HttpError,
+  ifMatch,
+  json,
+  jsonWithEtag,
+  optionalIfMatch,
+  readJson,
+} from '../http';
 import { createFolder, deleteFolder, getTree } from '../repo/folders';
 import { changeRole, inviteMember, listMembers, removeMember } from '../repo/members';
 import {
@@ -26,6 +36,8 @@ import {
   getNoteItem,
   getVersion,
   listHistory,
+  notesBatch,
+  parseBatchIds,
   parseVersion,
   readNote,
   restoreNote,
@@ -46,6 +58,7 @@ import { parseSearchParams, searchVault } from '../search/query';
 import { listTasks, parseTaskStatus } from '../search/tasks';
 import { fileRoutes } from './files';
 import { jobRoutes } from './jobs';
+import { mcpConnectionRoutes } from './mcpConnections';
 
 type Event = APIGatewayProxyEventV2WithJWTAuthorizer;
 type Ctx = { event: Event; sub: string; params: Record<string, string> };
@@ -76,7 +89,8 @@ export const routes: Record<string, Route> = {
   'GET /api/vaults/{vaultId}/tree': async (c) => {
     await requireRole(vault(c), c.sub, 'viewer');
     const res: Tree = await getTree(vault(c));
-    return json(200, res);
+    // M10: clients poll this; a matching If-None-Match gets 304.
+    return jsonWithEtag(c.event, res);
   },
 
   'POST /api/vaults/{vaultId}/folders': async (c) => {
@@ -96,6 +110,14 @@ export const routes: Record<string, Route> = {
     const req = readJson(c.event);
     const res: Note = await createNote(vault(c), c.sub, { path: req.path, body: req.body });
     return json(201, res);
+  },
+
+  // M10: bulk download for offline sync (repo/notes.ts notesBatch).
+  'POST /api/vaults/{vaultId}/notes-batch': async (c) => {
+    await requireRole(vault(c), c.sub, 'viewer');
+    const ids = parseBatchIds(readJson(c.event).ids);
+    const res: NotesBatchRes = await notesBatch(vault(c), ids);
+    return json(200, res);
   },
 
   'GET /api/vaults/{vaultId}/notes/{noteId}': async (c) => {
@@ -238,6 +260,8 @@ export const routes: Record<string, Route> = {
   // M5 attachments (handlers/files.ts).
   ...fileRoutes,
   ...jobRoutes,
+  // Claude (MCP) connection approval (handlers/mcpConnections.ts).
+  ...mcpConnectionRoutes,
   // M6: full-text search (search/query.ts).
   'GET /api/vaults/{vaultId}/search': async (c) => {
     await requireRole(vault(c), c.sub, 'viewer');

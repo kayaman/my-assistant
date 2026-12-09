@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:notes_app/api/models.dart';
 import 'package:notes_app/core/notetext.dart';
+import 'package:notes_app/offline/sync_engine.dart';
 import 'package:notes_app/providers.dart';
 import 'package:notes_app/settings/app_settings.dart';
 import 'package:notes_app/settings/settings_screen.dart';
@@ -50,6 +51,23 @@ void main() {
     expect(s.textSize, TextSize.large);
     expect(store.value.accent, 'Purple');
     expect(find.text('Vault settings'), findsNothing);
+  });
+
+  testWidgets('offline, the vault settings can’t be saved; the device look still can', (tester) async {
+    tester.view.physicalSize = const Size(900, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpScreen(tester, api, const SettingsScreen(vault: ownerVault), overrides: [
+      settingsStoreProvider.overrideWithValue(store),
+      syncStatusProvider('v1').overrideWith((ref) => Stream.value(const SyncStatus(online: false))),
+    ]);
+    await tester.pumpAndSettle();
+    final save = tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Save vault settings'));
+    expect(save.onPressed, isNull);
+    expect(find.textContaining('available when online'), findsOneWidget);
+    await tester.tap(find.text('Dark'));
+    await tester.pumpAndSettle();
+    expect(store.value.themeMode, ThemeMode.dark);
   });
 
   testWidgets('only the owner sees the vault section', (tester) async {

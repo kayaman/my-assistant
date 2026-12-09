@@ -1,5 +1,7 @@
 // Vault export and import (M9): asynchronous server jobs, polled until done.
 // Export: start -> poll -> open the zip's download URL in the browser.
+// Folder download: the same export job with a folder -> poll -> fetch the zip and save it
+// on the device (FileSaver).
 // Import: pick a .zip -> size check -> presigned POST -> start -> poll -> stats.
 import 'dart:async';
 
@@ -10,6 +12,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../api/api.dart';
 import '../../api/models.dart';
 import '../../providers.dart';
+import '../download/download.dart' show folderZipName;
+import '../download/file_saver.dart';
 import '../files/files_screen.dart' show formatBytes, openUrlProvider;
 
 /// A zip chosen for import.
@@ -59,6 +63,21 @@ Future<void> exportVault(BuildContext context, VaultSummary vault) => showDialog
       ),
     );
 
+/// Exports [folder] of [vault] (any role) and saves the zip as `<folder name>.zip`.
+Future<void> exportFolder(BuildContext context, VaultSummary vault, String folder) {
+  final name = folderZipName(folder);
+  return showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => JobDialog(
+      title: 'Download “${name.substring(0, name.length - 4)}”',
+      vaultId: vault.id,
+      start: (api) => api.startExport(vault.id, folder: folder),
+      saveAs: name,
+    ),
+  );
+}
+
 /// Picks a zip and imports it into [vault] (editor+).
 Future<void> importVault(BuildContext context, WidgetRef ref, VaultSummary vault) async {
   final messenger = ScaffoldMessenger.of(context);
@@ -90,12 +109,15 @@ Future<void> importVault(BuildContext context, WidgetRef ref, VaultSummary vault
   );
 }
 
-/// Starts a job, polls it until it finishes and shows the outcome.
+/// Starts a job, polls it until it finishes and shows the outcome. A finished export is
+/// opened in the browser, or with [saveAs] fetched and saved on the device under that name
+/// (the dialog closes once it is saved).
 class JobDialog extends ConsumerStatefulWidget {
-  const JobDialog({super.key, required this.title, required this.vaultId, required this.start});
+  const JobDialog({super.key, required this.title, required this.vaultId, required this.start, this.saveAs});
   final String title;
   final String vaultId;
   final Future<Job> Function(NotesApi api) start;
+  final String? saveAs;
 
   @override
   ConsumerState<JobDialog> createState() => _JobDialogState();
@@ -105,6 +127,15 @@ class _JobDialogState extends ConsumerState<JobDialog> {
   Job? _job;
   String? _error;
   bool _cancelled = false;
+  bool _saving = false;
+  /// Kept while mounted: the "Saved" snack bar is shown as the dialog closes.
+  late ScaffoldMessengerState _messenger;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.of(context);
+  }
 
   @override
   void initState() {
@@ -136,7 +167,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
           ref.invalidate(treeProvider(widget.vaultId));
           ref.invalidate(filesProvider(widget.vaultId));
         } else if (job.url != null) {
-          await _download(job.url!);
+          await (widget.saveAs != null ? _save(job.url!) : _download(job.url!));
         }
       }
     } on UnauthorizedException {
@@ -154,6 +185,23 @@ class _JobDialogState extends ConsumerState<JobDialog> {
     }
   }
 
+  Future<void> _save(String url) async {
+    final name = widget.saveAs!;
+    setState(() => _saving = true);
+    var ok = false;
+    try {
+      final bytes = await ref.read(fetchBytesProvider)(Uri.parse(url));
+      if (!mounted) return;
+      ok = await saveDownload(_messenger, ref.read(fileSaverProvider), name, bytes, mimeType: 'application/zip');
+    } catch (e) {
+      debugPrint('could not fetch $name: $e');
+      _messenger.showSnackBar(SnackBar(content: Text('Couldn’t save $name')));
+    }
+    if (!mounted) return;
+    if (ok) return Navigator.of(context).pop();
+    setState(() => _saving = false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final job = _job;
@@ -168,7 +216,13 @@ class _JobDialogState extends ConsumerState<JobDialog> {
         JobStatus.queued => const _Working('Waiting to start…'),
         JobStatus.running => _Working(job.kind == 'import' ? 'Importing…' : 'Preparing the zip…'),
         JobStatus.failed => Text(jobErrorText(job.error)),
-        JobStatus.done => job.kind == 'import' ? Text(_stats(job.stats)) : const Text('Your zip is ready. It downloads in your browser; the link works for a day.'),
+        JobStatus.done => job.kind == 'import'
+            ? Text(_stats(job.stats))
+            : widget.saveAs == null
+                ? const Text('Your zip is ready. It downloads in your browser; the link works for a day.')
+                : _saving
+                    ? const _Working('Saving…')
+                    : const Text('Your zip is ready.'),
       };
     }
     final url = job?.url;
@@ -176,8 +230,10 @@ class _JobDialogState extends ConsumerState<JobDialog> {
       title: Text(widget.title),
       content: body,
       actions: [
-        if (job != null && job.status == JobStatus.done && job.kind == 'export' && url != null)
-          TextButton(onPressed: () => _download(url), child: const Text('Download again')),
+        if (job != null && job.status == JobStatus.done && job.kind == 'export' && url != null && !_saving)
+          widget.saveAs != null
+              ? TextButton(onPressed: () => _save(url), child: const Text('Save again'))
+              : TextButton(onPressed: () => _download(url), child: const Text('Download again')),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: Text(done ? 'Close' : 'Hide'),

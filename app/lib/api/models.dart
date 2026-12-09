@@ -36,6 +36,14 @@ class VaultSettings {
   /// Folder whose notes are offered as templates.
   final String templatesFolder;
 
+  /// Same shape as fromJson reads (the offline /me cache).
+  Map<String, dynamic> toJson() => {
+        'dailyFolder': dailyFolder,
+        'dailyFormat': dailyFormat,
+        'dailyTemplate': ?dailyTemplate,
+        'templatesFolder': templatesFolder,
+      };
+
   factory VaultSettings.fromJson(Map<String, dynamic>? j) {
     if (j == null) return defaults;
     final tpl = j['dailyTemplate'] as String?;
@@ -66,6 +74,9 @@ class VaultSummary {
   /// M9: the caller's pinned note ids in this vault, in pin order.
   final List<String> pins;
 
+  Map<String, dynamic> toJson() =>
+      {'id': id, 'name': name, 'role': role.name, 'settings': settings.toJson(), 'pins': pins};
+
   factory VaultSummary.fromJson(Map<String, dynamic> j) => VaultSummary(
         id: j['id'] as String,
         name: j['name'] as String,
@@ -89,6 +100,11 @@ class Me {
   final String email;
   final String name;
   final List<VaultSummary> vaults;
+
+  Map<String, dynamic> toJson() => {
+        'user': {'id': userId, 'email': email, 'name': name},
+        'vaults': [for (final v in vaults) v.toJson()],
+      };
 
   factory Me.fromJson(Map<String, dynamic> j) {
     final u = j['user'] as Map<String, dynamic>;
@@ -129,6 +145,17 @@ class NoteMeta {
   /// M9: set while the note is published at `/p/<publicToken>`.
   final String? publicToken;
 
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'path': path,
+        'title': title,
+        'tags': tags,
+        'version': version,
+        'updatedAt': updatedAt,
+        'updatedBy': updatedBy,
+        'publicToken': ?publicToken,
+      };
+
   factory NoteMeta.fromJson(Map<String, dynamic> j) => NoteMeta(
         id: j['id'] as String,
         path: j['path'] as String,
@@ -154,6 +181,9 @@ class Note extends NoteMeta {
     required this.body,
   });
   final String body;
+
+  @override
+  Map<String, dynamic> toJson() => {...super.toJson(), 'body': body};
 
   factory Note.fromJson(Map<String, dynamic> j) {
     final m = NoteMeta.fromJson(j);
@@ -182,6 +212,12 @@ class Tree {
   const Tree({required this.folders, required this.notes});
   final List<String> folders;
   final List<NoteMeta> notes;
+
+  /// Notes as metadata only, even when they are [Note]s.
+  Map<String, dynamic> toJson() => {
+        'folders': folders,
+        'notes': [for (final n in notes) n.toJson()..remove('body')],
+      };
 
   factory Tree.fromJson(Map<String, dynamic> j) => Tree(
         folders: [for (final f in j['folders'] as List) f as String],
@@ -473,5 +509,41 @@ class Job {
         url: j['url'] as String?,
         error: j['error'] as String?,
         stats: j['stats'] == null ? null : JobStats.fromJson(j['stats'] as Map<String, dynamic>),
+      );
+}
+
+/* ── M10 offline-first and live sync ── */
+
+/// MAX_BATCH_NOTES: ids per notes-batch request.
+const maxBatchNotes = 100;
+
+/// Outcome of GET tree with If-None-Match.
+sealed class TreeFetch {
+  const TreeFetch();
+}
+
+/// 200: the tree, and its ETag (quoted, as sent; null if the server sent none).
+class TreeChanged extends TreeFetch {
+  const TreeChanged(this.tree, this.etag);
+  final Tree tree;
+  final String? etag;
+}
+
+/// 304: the tree still matches the ETag sent.
+class TreeNotModified extends TreeFetch {
+  const TreeNotModified();
+}
+
+/// NotesBatchRes: current notes, ids that are gone, and ids to ask for again.
+class NotesBatchRes {
+  const NotesBatchRes({required this.notes, required this.missing, required this.deferred});
+  final List<Note> notes;
+  final List<String> missing;
+  final List<String> deferred;
+
+  factory NotesBatchRes.fromJson(Map<String, dynamic> j) => NotesBatchRes(
+        notes: [for (final n in j['notes'] as List? ?? const []) Note.fromJson(n as Map<String, dynamic>)],
+        missing: [for (final id in j['missing'] as List? ?? const []) id as String],
+        deferred: [for (final id in j['deferred'] as List? ?? const []) id as String],
       );
 }

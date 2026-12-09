@@ -76,3 +76,14 @@ describe('sidebar: pinned, recent and views', () => {
     expect(html).toMatch(/aria-current="page"[^>]*>[\s\S]*?Trash/);
   });
 });
+
+describe('sidebar: folder menu', () => {
+  it('each folder row has an actions menu (viewers too) when downloads are wired', () => {
+    const html = render({ canEdit: false, onDownloadFolder: noop });
+    expect(html).toContain('aria-label="Actions for folder Projects"');
+  });
+
+  it('no folder menu without a download handler', () => {
+    expect(render({ canEdit: false })).not.toContain('Actions for folder');
+  });
+});

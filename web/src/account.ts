@@ -6,6 +6,7 @@ import type { Me, VaultSummary } from '@notes/core';
 import { notifyAccountDeleted } from './accountEvents';
 import { type Api, ConfirmMismatchError } from './api';
 import { clearAllDrafts, type KeyedStorage, removeKeysWithPrefix } from './drafts';
+import { wipeOffline } from './offline/session';
 
 export { notifyAccountDeleted, onAccountDeleted } from './accountEvents';
 
@@ -67,18 +68,22 @@ export function clearDeletedNotice(session: KV): void {
 }
 
 /**
- * Ends the session of a deleted account on this device: unsaved drafts and the app's other
- * local state go, the query cache is emptied and the tokens are dropped locally. No hosted-UI
- * logout: the Cognito user no longer exists, and the redirect would lose the notice.
+ * Ends the session of a deleted account on this device: unsaved drafts, the offline copy (M10)
+ * and the app's other local state go, the query cache is emptied and the tokens are dropped
+ * locally. No hosted-UI logout: the Cognito user no longer exists, and the redirect would
+ * lose the notice.
  */
 export async function endDeletedSession(deps: {
   local: KeyedStorage | undefined;
   session: KV;
   clearQueries: () => void;
   signOutLocally: () => Promise<void>;
+  /** Defaults to deleting the IndexedDB copy (offline/store.ts). */
+  wipeOffline?: () => Promise<void>;
 }): Promise<void> {
   clearAllDrafts(deps.local);
   removeKeysWithPrefix(deps.local, APP_PREFIX);
+  await (deps.wipeOffline ?? wipeOffline)();
   deps.clearQueries();
   try {
     deps.session.setItem(DELETED_KEY, '1');

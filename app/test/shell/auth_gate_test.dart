@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +9,8 @@ import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
 import 'package:notes_app/app.dart';
 import 'package:notes_app/auth/auth.dart';
+import 'package:notes_app/offline/offline_store.dart';
+import 'package:notes_app/offline/outbox.dart';
 import 'package:notes_app/providers.dart';
 import 'package:notes_app/settings/app_settings.dart';
 import 'package:notes_app/workspace/workspace_screen.dart';
@@ -26,6 +29,8 @@ void main() {
   late MockApi api;
   late StreamController<AuthState> states;
 
+  setUpAll(() => registerFallbackValue(<String>[]));
+
   setUp(() {
     auth = MockAuth();
     api = MockApi();
@@ -33,6 +38,8 @@ void main() {
     when(() => auth.states).thenAnswer((_) => states.stream);
     when(() => auth.restore()).thenAnswer((_) async {});
     when(() => auth.signOut()).thenAnswer((_) async => states.add(const SignedOut()));
+    when(() => auth.signOut(reason: SignOutReason.expired))
+        .thenAnswer((_) async => states.add(const SignedOut(reason: SignOutReason.expired)));
   });
   tearDown(() => states.close());
 
@@ -134,7 +141,9 @@ void main() {
     when(() => api.me()).thenAnswer((_) async => throw UnauthorizedException());
     await t.pumpWidget(app());
     await t.pumpAndSettle();
-    verify(() => auth.signOut()).called(1);
+    // Not the user's choice: offline edits are kept.
+    verify(() => auth.signOut(reason: SignOutReason.expired)).called(1);
+    verifyNever(() => auth.signOut());
     expect(find.text('Sign in with Google'), findsOneWidget);
   });
 
@@ -194,6 +203,242 @@ void main() {
       final store = await signedInThen(t, const SignedOut(accountDeleted: true));
       expect(store.cleared, 1);
       expect(find.text('Your account was deleted.'), findsOneWidget);
+    });
+  });
+
+  group('offline copy (M10)', () {
+    late MemoryOfflineStorage offline;
+    setUp(() => offline = MemoryOfflineStorage());
+
+    Widget offlineApp() => ProviderScope(
+          overrides: [
+            authProvider.overrideWithValue(auth),
+            apiProvider.overrideWithValue(api),
+            offlineStorageProvider.overrideWithValue(offline),
+          ],
+          retry: (_, _) => null,
+          child: const NotesApp(),
+        );
+
+    const unsent = SaveEntry(noteId: 'n1', baseVersion: 1, body: 'written offline');
+
+    Future<void> seedUnsent() async {
+      await offline.vault('u', 'v1').writeOutbox(const [unsent]);
+      await offline.vault('u', 'v1').writeNotes([
+        const Note(id: 'n1', path: 'A.md', title: 'A', tags: [], version: 1, updatedAt: '', updatedBy: '', body: 'a'),
+      ]);
+    }
+
+    void stubVault({required bool online}) {
+      when(() => api.tags(any())).thenAnswer((_) async => const []);
+      when(() => api.backlinks(any(), any())).thenAnswer((_) async => const []);
+      if (!online) {
+        when(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch')))
+            .thenThrow(const SocketException('offline'));
+        when(() => api.saveNote(any(), any(), any(), any(), path: any(named: 'path')))
+            .thenThrow(const SocketException('offline'));
+        return;
+      }
+      const a = NoteMeta(id: 'n1', path: 'A.md', title: 'A', tags: [], version: 2, updatedAt: '', updatedBy: '');
+      when(() => api.treeSince(any(), ifNoneMatch: any(named: 'ifNoneMatch')))
+          .thenAnswer((_) async => const TreeChanged(Tree(folders: [], notes: [a]), '"e"'));
+      when(() => api.notesBatch(any(), any())).thenAnswer((_) async => const NotesBatchRes(
+            notes: [Note(id: 'n1', path: 'A.md', title: 'A', tags: [], version: 2, updatedAt: '', updatedBy: '', body: 'x')],
+            missing: [],
+            deferred: [],
+          ));
+      when(() => api.saveNote(any(), any(), any(), any(), path: any(named: 'path')))
+          .thenAnswer((_) async => const Saved(a));
+    }
+
+    testWidgets('an explicit sign-out wipes that user\'s copy, not another user\'s unsent changes', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
+      await offline.vault('u', 'v2').writeNotes([
+        const Note(id: 'n9', path: 'B.md', title: 'B', tags: [], version: 1, updatedAt: '', updatedBy: '', body: 'b'),
+      ]);
+      await offline.vault('bob', 'v1').writeOutbox(const [unsent]);
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      states.add(const SignedOut());
+      await t.pumpAndSettle();
+      expect(await offline.vault('u', 'v2').readNote('n9'), isNull);
+      expect(await offline.pendingByVault('bob'), {'v1': 1});
+    });
+
+    testWidgets('an account deletion wipes it', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
+      await seedUnsent();
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      states.add(const SignedOut(accountDeleted: true));
+      await t.pumpAndSettle();
+      expect(await offline.pendingByVault('u'), isEmpty);
+    });
+
+    testWidgets('an expired session keeps unsent changes; the same user replays them on return', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1]));
+      stubVault(online: false);
+      await seedUnsent();
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(find.byType(WorkspaceScreen), findsOneWidget);
+
+      states.add(const SignedOut(reason: SignOutReason.expired));
+      await t.pumpAndSettle();
+      expect(find.text('Sign in with Google'), findsOneWidget);
+      expect(offline.wipes, 0);
+      expect(await offline.pendingByVault('u'), {'v1': 1});
+      expect(await offline.vault('u', 'v1').readNote('n1'), isNotNull);
+
+      clearInteractions(api);
+      stubVault(online: true);
+      states.add(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      await t.pumpAndSettle();
+      expect(find.byType(WorkspaceScreen), findsOneWidget);
+      verify(() => api.saveNote('v1', 'n1', 1, 'written offline')).called(1);
+      expect(await offline.pendingByVault('u'), isEmpty);
+    });
+
+    testWidgets('another user signing in after an expiry never sees or replays them', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1]));
+      stubVault(online: false);
+      await seedUnsent();
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      states.add(const SignedOut(reason: SignOutReason.expired));
+      await t.pumpAndSettle();
+
+      clearInteractions(api);
+      stubVault(online: true);
+      when(() => api.me()).thenAnswer((_) async => const Me(userId: 'bob', email: 'bob@x.y', name: 'Bob', vaults: [v1]));
+      states.add(const SignedIn(email: 'bob@x.y', name: 'Bob'));
+      await t.pumpAndSettle();
+      expect(find.byType(WorkspaceScreen), findsOneWidget);
+      verifyNever(() => api.saveNote(any(), any(), any(), any(), path: any(named: 'path')));
+      expect(await offline.pendingByVault('u'), {'v1': 1});
+      expect(await offline.pendingByVault('bob'), isEmpty);
+    });
+
+    testWidgets('starting signed out drops leftovers but keeps unsent changes', (t) async {
+      when(() => auth.current).thenReturn(const SignedOut());
+      await seedUnsent();
+      await offline.vault('bob', 'v1').writeNotes([
+        const Note(id: 'n9', path: 'B.md', title: 'B', tags: [], version: 1, updatedAt: '', updatedBy: '', body: 'b'),
+      ]);
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(await offline.pendingByVault('u'), {'v1': 1});
+      expect(await offline.vault('bob', 'v1').readNote('n9'), isNull);
+    });
+
+    testWidgets('signing in replays every vault\'s outbox, even with no vault open', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
+      stubVault(online: true);
+      await offline.vault('u', 'v2').writeOutbox(const [unsent]);
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(find.byType(WorkspaceScreen), findsNothing);
+      verify(() => api.saveNote('v2', 'n1', 1, 'written offline')).called(1);
+      verifyNever(() => api.treeSince('v2', ifNoneMatch: any(named: 'ifNoneMatch')));
+      expect(await offline.pendingByVault('u'), isEmpty);
+    });
+
+    testWidgets('changes waiting in other vaults show in the picker and in the open vault\'s status', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
+      stubVault(online: true);
+      when(() => api.saveNote('v2', any(), any(), any(), path: any(named: 'path')))
+          .thenThrow(const SocketException('offline'));
+      await offline.vault('u', 'v2').writeOutbox(const [unsent]);
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(find.text('1 waiting to sync'), findsOneWidget);
+      await t.tap(find.text('Personal'));
+      await t.pumpAndSettle();
+      expect(find.text('1 waiting in other vaults'), findsOneWidget);
+    });
+
+    group('sign out from the account menu', () {
+      Future<void> openSignOut(WidgetTester t) async {
+        when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+        when(() => api.me()).thenAnswer((_) async => me([v1, v2]));
+        await t.pumpWidget(offlineApp());
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('Account'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('Sign out'));
+        await t.pumpAndSettle();
+      }
+
+      testWidgets('with unsent changes asks first; Cancel stays signed in', (t) async {
+        await seedUnsent();
+        await offline.vault('u', 'v2').writeOutbox(const [CreateEntry(tempId: 'local:1', path: 'N.md', body: '')]);
+        await openSignOut(t);
+        expect(find.text('2 changes haven’t synced yet. Sign out and discard them?'), findsOneWidget);
+        await t.tap(find.text('Cancel'));
+        await t.pumpAndSettle();
+        verifyNever(() => auth.signOut());
+        expect(await offline.pendingByVault('u'), {'v1': 1, 'v2': 1});
+      });
+
+      testWidgets('with unsent changes, confirming signs out and discards them', (t) async {
+        await seedUnsent();
+        await openSignOut(t);
+        expect(find.text('1 change hasn’t synced yet. Sign out and discard it?'), findsOneWidget);
+        await t.tap(find.text('Sign out').last);
+        await t.pumpAndSettle();
+        verify(() => auth.signOut()).called(1);
+        expect(await offline.pendingByVault('u'), isEmpty);
+        expect(find.text('Sign in with Google'), findsOneWidget);
+      });
+
+      testWidgets('with nothing unsent signs out at once', (t) async {
+        await openSignOut(t);
+        verify(() => auth.signOut()).called(1);
+        expect(find.text('Sign in with Google'), findsOneWidget);
+      });
+    });
+
+    testWidgets('/me is cached, and offline the cached vaults open', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      await offline.writeMe(me([v1, v2]));
+      when(() => api.me()).thenThrow(const SocketException('offline'));
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(find.text('Personal'), findsOneWidget);
+      expect(find.text('Team'), findsOneWidget);
+    });
+
+    testWidgets('a successful /me is written to the cache', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      when(() => api.me()).thenAnswer((_) async => me([v1]));
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect((await offline.readMe())!.vaults.single.id, 'v1');
+    });
+
+    testWidgets('a cached /me of another account is never used', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'bob@x.y', name: 'Bob'));
+      await offline.writeMe(me([v1, v2]));
+      when(() => api.me()).thenThrow(const SocketException('offline'));
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(find.text('Personal'), findsNothing);
+      expect(find.text('Could not load your vaults.'), findsOneWidget);
+    });
+
+    testWidgets('server errors are not hidden behind the cache', (t) async {
+      when(() => auth.current).thenReturn(const SignedIn(email: 'ana@x.y', name: 'Ana'));
+      await offline.writeMe(me([v1, v2]));
+      when(() => api.me()).thenThrow(ApiException(500, 'boom'));
+      await t.pumpWidget(offlineApp());
+      await t.pumpAndSettle();
+      expect(find.text('Could not load your vaults.'), findsOneWidget);
     });
   });
 }

@@ -262,3 +262,91 @@ describe('Autosaver drafts (never lose unsaved text)', () => {
     expect(stashed()).toEqual({ body: 'mine', baseVersion: 4 });
   });
 });
+
+describe('Autosaver offline queue (M10)', () => {
+  it('a queued save is handed off: no resave, status queued, the draft stays', async () => {
+    const { saver, save, calls, stashed } = harness();
+    saver.edit('ab');
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[0]?.resolve({ kind: 'queued' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(saver.state).toEqual({ status: 'queued', version: 1 });
+    expect(stashed()).toEqual({ body: 'ab', baseVersion: 1 });
+    expect(saver.hasLocalChanges).toBe(true);
+  });
+
+  it('edits after a queued save are saved (queued) again on the same version', async () => {
+    const { saver, calls } = harness();
+    saver.edit('ab');
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[0]?.resolve({ kind: 'queued' });
+    await vi.advanceTimersByTimeAsync(0);
+    saver.edit('abc');
+    expect(saver.state.status).toBe('dirty');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls[1]).toMatchObject({ body: 'abc', version: 1 });
+  });
+
+  it('acked() once the outbox delivered that text: saved, draft cleared, new version used', async () => {
+    const { saver, calls, stashed } = harness();
+    saver.edit('ab');
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[0]?.resolve({ kind: 'queued' });
+    await vi.advanceTimersByTimeAsync(0);
+    saver.acked(2, 'ab');
+    expect(saver.state).toEqual({ status: 'saved', version: 2 });
+    expect(stashed()).toBeUndefined();
+    expect(saver.hasLocalChanges).toBe(false);
+    saver.edit('abc');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls[1]).toMatchObject({ body: 'abc', version: 2 });
+  });
+
+  it('acked() for older text keeps the newer queued text queued', async () => {
+    const { saver, save, calls, stashed } = harness();
+    saver.edit('ab');
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[0]?.resolve({ kind: 'queued' });
+    await vi.advanceTimersByTimeAsync(0);
+    saver.edit('abc');
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[1]?.resolve({ kind: 'queued' });
+    await vi.advanceTimersByTimeAsync(0);
+    saver.acked(2, 'ab');
+    expect(saver.state).toEqual({ status: 'queued', version: 2 });
+    expect(stashed()).toEqual({ body: 'abc', baseVersion: 2 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts queued when the note opens with text still in the outbox', async () => {
+    const drafts: string[] = [];
+    const save = vi.fn();
+    const saver = new Autosaver({
+      body: 'queued text',
+      version: 3,
+      queued: true,
+      save,
+      draft: { stash: (b) => drafts.push(b), clear: () => drafts.push('<clear>') },
+    });
+    expect(saver.state).toEqual({ status: 'queued', version: 3 });
+    expect(saver.hasLocalChanges).toBe(true);
+    await saver.flush();
+    expect(save).not.toHaveBeenCalled();
+    saver.acked(4, 'queued text');
+    expect(saver.state.status).toBe('saved');
+    expect(drafts.at(-1)).toBe('<clear>');
+  });
+
+  it('hasLocalChanges is false only when the server holds exactly the text', async () => {
+    const { saver, calls } = harness();
+    expect(saver.hasLocalChanges).toBe(false);
+    saver.edit('ab');
+    expect(saver.hasLocalChanges).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[0]?.resolve({ kind: 'saved', version: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saver.hasLocalChanges).toBe(false);
+  });
+});

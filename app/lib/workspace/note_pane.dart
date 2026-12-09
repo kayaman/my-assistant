@@ -7,7 +7,7 @@ import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show SystemNavigator;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, SystemNavigator;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
@@ -15,7 +15,10 @@ import '../api/models.dart';
 import '../core/links.dart';
 import '../core/notetext.dart';
 import '../core/paths.dart';
+import '../offline/outbox.dart';
+import '../offline/sync_engine.dart';
 import '../providers.dart';
+import '../theme/app_theme.dart';
 import 'autosave.dart';
 import 'conflict_dialog.dart';
 import 'conflict_policy.dart';
@@ -38,6 +41,7 @@ class NotePane extends ConsumerStatefulWidget {
     this.onMissing,
     this.headerActions = const [],
     this.onStaleTask,
+    this.onRemapped,
   });
 
   final VaultSummary vault;
@@ -60,6 +64,9 @@ class NotePane extends ConsumerStatefulWidget {
   /// A preview checkbox no longer matched its line (the text moved under it).
   final VoidCallback? onStaleTask;
 
+  /// M10: the note, created offline under [oldId], now has its server id (`note.id`).
+  final void Function(String oldId, Note note)? onRemapped;
+
   @override
   ConsumerState<NotePane> createState() => NotePaneState();
 }
@@ -68,6 +75,13 @@ class NotePaneState extends ConsumerState<NotePane> {
   final _text = TextEditingController();
   late final AppLifecycleListener _lifecycle;
   late final NotesApi _api;
+
+  /// M10: the vault's sync engine (null = online only). Reads and saves go through it.
+  VaultSync? _sync;
+  StreamSubscription<SyncEvent>? _events;
+
+  /// The note's id: a temp id until an offline create reaches the server.
+  late String _noteId = widget.noteId;
 
   Note? _note;
   Object? _loadError;
@@ -94,6 +108,8 @@ class NotePaneState extends ConsumerState<NotePane> {
   void initState() {
     super.initState();
     _api = ref.read(apiProvider);
+    _sync = ref.read(vaultSyncProvider(widget.vault.id));
+    _events = _sync?.events.listen(_onSyncEvent);
     _preview = readOnly;
     _lifecycle = AppLifecycleListener(
       onInactive: _flushQuietly,
@@ -110,6 +126,7 @@ class NotePaneState extends ConsumerState<NotePane> {
   @override
   void dispose() {
     _disposing = true;
+    _events?.cancel();
     _lifecycle.dispose();
     final saver = _saver;
     _saver = null;
@@ -180,9 +197,16 @@ class NotePaneState extends ConsumerState<NotePane> {
   Future<void> _load() async {
     setState(() => _loadError = null);
     try {
-      final note = await _api.getNote(widget.vault.id, widget.noteId);
+      final sync = _sync;
+      final note = sync != null ? await sync.readNote(_noteId) : await _api.getNote(widget.vault.id, _noteId);
       if (!mounted) return;
       _start(note);
+      // Text saved offline that met a newer version on replay: the conflict flow decides.
+      final waiting = sync?.conflictFor(_noteId);
+      if (waiting != null) {
+        _text.text = waiting.local;
+        _saver?.recover(waiting.local, waiting.server);
+      }
     } catch (e) {
       if (!mounted) return;
       if (e is NotFoundException) widget.onMissing?.call();
@@ -194,15 +218,18 @@ class NotePaneState extends ConsumerState<NotePane> {
   void _start(Note note, {bool forceSave = false}) {
     _saver?.dispose();
     final vaultId = widget.vault.id;
-    final noteId = widget.noteId;
     final api = _api;
+    final sync = _sync;
     final saver = readOnly
         ? null
         : Autosaver(
             body: note.body,
             version: note.version,
             save: (body, version) async {
-              final r = await api.saveNote(vaultId, noteId, version, body);
+              // Through the sync engine, the text waits in the outbox while offline.
+              final r = sync != null
+                  ? await sync.save(_noteId, version, body)
+                  : await api.saveNote(vaultId, _noteId, version, body);
               if (r is Saved) {
                 widget.onMeta?.call(r.meta);
                 final links = _linkTargets(body);
@@ -243,13 +270,14 @@ class NotePaneState extends ConsumerState<NotePane> {
     if (!mounted || saver == null || saver.state.status != AutosaveStatus.conflict) return;
     if (saver.text == server.body) {
       saver.adoptServer(server.version, server.body);
+      unawaited(_sync?.dropConflict(_noteId));
       return;
     }
     switch (resolveConflict(saver.text, server)) {
       case KeepMineChoice():
         await saver.keepMine(server.version);
       case TakeTheirsChoice():
-        _start(server);
+        _takeTheirs(server);
       case MergeChoice(:final body):
         _start(server.withBody(body), forceSave: true);
       case AskChoice():
@@ -268,9 +296,48 @@ class NotePaneState extends ConsumerState<NotePane> {
       case ConflictAction.keepMine:
         await saver.keepMine(server.version);
       case ConflictAction.takeTheirs:
-        _start(server);
+        _takeTheirs(server);
       case null:
         break; // stays in conflict; the status chip reopens the dialog
+    }
+  }
+
+  /// Drop the local text for the server's; a waiting offline conflict goes with it.
+  void _takeTheirs(Note server) {
+    _start(server);
+    unawaited(_sync?.dropConflict(_noteId));
+  }
+
+  /// M10: what the sync engine reports about this note.
+  void _onSyncEvent(SyncEvent e) {
+    if (!mounted || _disposing) return;
+    final saver = _saver;
+    switch (e) {
+      case NoteRemapped(:final oldId, :final note) when oldId == _noteId:
+        _noteId = note.id;
+        if (saver != null && note.version > saver.state.version) saver.setVersion(note.version, note.body);
+        setState(() {
+          _path = note.path;
+          _note = note;
+        });
+        widget.onRemapped?.call(oldId, note);
+      case NoteSaved(:final noteId, :final meta, :final body) when noteId == _noteId:
+        if (saver != null && meta.version > saver.state.version) saver.setVersion(meta.version, body);
+        if (meta.path.isNotEmpty && meta.path != _path) setState(() => _path = meta.path);
+        widget.onMeta?.call(meta);
+      case NoteConflict(:final noteId, :final server) when noteId == _noteId:
+        // The editor's text is at least as new as the waiting entry's.
+        if (saver != null && saver.state.status != AutosaveStatus.conflict) saver.recover(saver.text, server);
+      case NoteChanged(:final note) when note.id == _noteId:
+        // Another device saved: show it in place, unless that would replace local text.
+        final current = saver?.state.version ?? _note?.version ?? 0;
+        if (note.version > current && !hasUnsavedChanges && !(_sync?.hasPending(_noteId) ?? false)) {
+          _start(note);
+        }
+      case NoteGone(:final noteId) when noteId == _noteId:
+        if (!hasUnsavedChanges) widget.onMissing?.call();
+      default:
+        break;
     }
   }
 
@@ -315,7 +382,7 @@ class NotePaneState extends ConsumerState<NotePane> {
     if (saver.state.status == AutosaveStatus.conflict) return 'Resolve the save conflict first.';
     final body = saver.text;
     try {
-      final r = await _api.saveNote(widget.vault.id, widget.noteId, saver.state.version, body, path: newPath);
+      final r = await _api.saveNote(widget.vault.id, _noteId, saver.state.version, body, path: newPath);
       switch (r) {
         case Saved(:final meta):
           saver.setVersion(meta.version, body);
@@ -338,11 +405,11 @@ class NotePaneState extends ConsumerState<NotePane> {
     if (saver == null) return 'This vault is read-only for you.';
     await saver.flush();
     if (saver.state.status == AutosaveStatus.conflict) return 'Resolve the save conflict first.';
-    final r = await _api.restore(widget.vault.id, widget.noteId, saver.state.version, restoreVersion);
+    final r = await _api.restore(widget.vault.id, _noteId, saver.state.version, restoreVersion);
     switch (r) {
       case Saved(:final meta):
         widget.onMeta?.call(meta);
-        final fresh = await _api.getNote(widget.vault.id, widget.noteId);
+        final fresh = await _api.getNote(widget.vault.id, _noteId);
         if (mounted) _start(fresh);
         return null;
       case Conflict(:final current):
@@ -361,8 +428,35 @@ class NotePaneState extends ConsumerState<NotePane> {
         child: _body(context),
       );
 
+  /// Saved on this device, not yet on the server (M10 outbox).
+  bool get _waiting => _sync?.hasPending(_noteId) ?? false;
+
+  /// M10: offline text of this note the server refused for good (400/403/413...).
+  ({SyncFailure failure, String body, bool isCreate})? get _failure => _sync?.failureFor(_noteId);
+
+  Future<void> _copyFailed(String body) async {
+    await Clipboard.setData(ClipboardData(text: body));
+    if (mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Copied')));
+  }
+
+  /// Drop the refused text and show the server's copy again (a refused new note is gone).
+  Future<void> _discardFailed(bool isCreate) async {
+    final sync = _sync;
+    if (sync == null) return;
+    await sync.discardFailed(_noteId);
+    if (!mounted) return;
+    if (isCreate) {
+      widget.onMissing?.call();
+    } else {
+      await _load();
+    }
+  }
+
   Widget _body(BuildContext context) {
+    // Rebuild when the outbox changes, for the "Waiting to sync" label.
+    ref.watch(syncStatusProvider(widget.vault.id));
     final note = _note;
+    final failure = _failure;
     if (note == null) {
       final err = _loadError;
       if (err == null) return const Center(child: CircularProgressIndicator());
@@ -379,17 +473,25 @@ class NotePaneState extends ConsumerState<NotePane> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+          padding: const EdgeInsets.fromLTRB(20, 12, 8, 6),
           child: Row(children: [
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(titleFromPath(_path), style: theme.textTheme.titleLarge, overflow: TextOverflow.ellipsis),
-                Text(_path, style: theme.textTheme.bodySmall, overflow: TextOverflow.ellipsis),
+                // Where the note lives; at the vault root this would only repeat the title.
+                if (_path.contains('/'))
+                  Text(
+                    _path,
+                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                    overflow: TextOverflow.ellipsis,
+                  ),
               ]),
             ),
             SaveStatusChip(
               state: _save,
               readOnly: readOnly,
+              waiting: _waiting && failure == null,
+              failed: failure != null,
               onRetry: () => unawaited(_saver?.retry()),
               onResolve: openConflictDialog,
             ),
@@ -404,6 +506,14 @@ class NotePaneState extends ConsumerState<NotePane> {
           ]),
         ),
         const Divider(height: 1),
+        if (failure != null)
+          SyncFailedBar(
+            status: failure.failure.status,
+            code: failure.failure.code,
+            isCreate: failure.isCreate,
+            onCopy: () => unawaited(_copyFailed(failure.body)),
+            onDiscard: () => unawaited(_discardFailed(failure.isCreate)),
+          ),
         Expanded(
           child: _preview || readOnly
               ? NotePreview(
@@ -414,16 +524,26 @@ class NotePaneState extends ConsumerState<NotePane> {
                   onToggleTask: readOnly || _saver == null ? null : _onPreviewToggle,
                 )
               : Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
                   child: TextField(
                     key: const Key('note-editor'),
                     controller: _text,
+                    // Refused text takes no more edits until it is copied or discarded.
+                    readOnly: failure != null,
                     maxLines: null,
                     expands: true,
                     textAlignVertical: TextAlignVertical.top,
                     keyboardType: TextInputType.multiline,
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 14, height: 1.4),
-                    decoration: const InputDecoration(border: InputBorder.none, hintText: 'Start writing…'),
+                    style: noteBodyStyle(context),
+                    cursorWidth: 2,
+                    decoration: const InputDecoration(
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      filled: false,
+                      contentPadding: EdgeInsets.only(top: 16, bottom: 120),
+                      hintText: 'Start writing…',
+                    ),
                     onChanged: (t) => _saver?.edit(t),
                   ),
                 ),
@@ -450,9 +570,17 @@ class SaveStatusChip extends StatelessWidget {
     required this.readOnly,
     required this.onRetry,
     required this.onResolve,
+    this.waiting = false,
+    this.failed = false,
   });
   final AutosaveState? state;
   final bool readOnly;
+
+  /// M10: the text is saved on this device and waits for the server.
+  final bool waiting;
+
+  /// M10: the server refused this note's offline text for good (see [SyncFailedBar]).
+  final bool failed;
   final VoidCallback onRetry;
   final VoidCallback onResolve;
 
@@ -462,7 +590,9 @@ class SaveStatusChip extends StatelessWidget {
     if (readOnly) return _label(context, Icons.lock_outline, 'Read-only', scheme.outline);
     final s = state;
     if (s == null) return const SizedBox.shrink();
+    if (failed) return _label(context, Icons.error_outline, 'Couldn’t sync', scheme.error);
     return switch (s.status) {
+      AutosaveStatus.saved when waiting => _label(context, Icons.cloud_upload_outlined, 'Waiting to sync', scheme.outline),
       AutosaveStatus.saved => _label(context, Icons.check, 'Saved', scheme.outline),
       AutosaveStatus.dirty => _label(context, Icons.edit_note, 'Unsaved', scheme.outline),
       AutosaveStatus.saving => _label(context, Icons.sync, 'Saving…', scheme.outline),
@@ -490,4 +620,53 @@ class SaveStatusChip extends StatelessWidget {
           Text(text, style: TextStyle(color: color)),
         ]),
       );
+}
+
+/// M10: this note's offline text was refused by the server for good. It stays on the
+/// device until the user copies it somewhere or discards it (back to the server's copy).
+class SyncFailedBar extends StatelessWidget {
+  const SyncFailedBar({
+    super.key,
+    required this.status,
+    required this.code,
+    required this.isCreate,
+    required this.onCopy,
+    required this.onDiscard,
+  });
+  final int status;
+  final String code;
+  final bool isCreate;
+  final VoidCallback onCopy;
+  final VoidCallback onDiscard;
+
+  String get _why => switch (status) {
+        403 => 'you can no longer edit this vault',
+        413 => 'it is too large',
+        404 => 'the vault is gone',
+        _ => 'the server refused it',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final what = isCreate ? 'This new note' : 'This change';
+    return Container(
+      key: const Key('sync-failed'),
+      color: scheme.errorContainer,
+      padding: const EdgeInsets.fromLTRB(20, 8, 8, 8),
+      child: Row(children: [
+        Icon(Icons.error_outline, color: scheme.onErrorContainer),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            '$what couldn’t be saved to the server: $_why ($status $code). '
+            'Copy the text to keep it, or discard it.',
+            style: TextStyle(color: scheme.onErrorContainer),
+          ),
+        ),
+        TextButton(onPressed: onCopy, child: const Text('Copy text')),
+        TextButton(onPressed: onDiscard, child: const Text('Discard')),
+      ]),
+    );
+  }
 }

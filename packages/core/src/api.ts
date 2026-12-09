@@ -102,7 +102,10 @@ export type ErrorCode =
   | 'job_not_found'
   | 'import_too_large'
   | 'invalid_archive'
-  | 'job_running';
+  | 'job_running'
+  | 'connection_not_found'
+  | 'connection_expired'
+  | 'connection_state';
 export type ApiError = { error: ErrorCode | (string & {}) };
 
 /** Max note body size accepted by PUT/POST (bytes, UTF-8). */
@@ -262,9 +265,18 @@ export type DeleteAccountRes = { deletedVaults: string[] };
  *          The page URL is https://<domain>/p/<token>.
  *
  * Export / import (asynchronous jobs)
- *   POST   /api/vaults/{vaultId}/export                       -> 202 JobRes            (viewer)
- *          Zip of all notes (current versions, at their paths) + attachments under
- *          'attachments/<name>'.
+ *   POST   /api/vaults/{vaultId}/export      ExportReq?       -> 202 JobRes            (viewer)
+ *          No body (or no `folder`): zip of all notes (current versions, at their paths) +
+ *          every attachment under 'attachments/<name>' (ATTACHMENTS_DIR).
+ *          With `folder`: only the notes under that folder (any depth, matched
+ *          case-insensitively), at paths relative to it, + only the ready attachments those
+ *          notes embed (`![[name]]` outside code; alias and '#…' dropped; names matched
+ *          case-insensitively), same 'attachments/<name>' layout. `folder` is normalized like
+ *          a vault path (normalizePath): not a string -> 400 'invalid_body'; invalid ->
+ *          400 'invalid_path'. A folder with no notes (or that does not exist) gives an empty
+ *          zip. The job carries the normalized `folder`; its download is named
+ *          '<folder's last segment>.zip' (vault export: 'notes-export-<YYYY-MM-DD>.zip').
+ *          Folder exports share the vault's one-export-at-a-time lock (409 'job_running').
  *   POST   /api/vaults/{vaultId}/import          ImportReq    -> 201 ImportStartRes    (editor)
  *          Presigned POST for a .zip of at most MAX_IMPORT_BYTES ('import_too_large').
  *   POST   /api/vaults/{vaultId}/import/{jobId}/start         -> 202 JobRes            (editor)
@@ -318,12 +330,18 @@ export type PublicNote = { title: string; body: string; updatedAt: string };
 
 export const MAX_IMPORT_BYTES = 500 * 1024 * 1024;
 export type ImportReq = { size: number };
+/** Optional body of POST export: `folder` limits the export to one folder. */
+export type ExportReq = { folder?: string };
+/** Zip folder of attachments in vault and folder exports (and client note zips). */
+export const ATTACHMENTS_DIR = 'attachments';
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed';
 export type Job = {
   id: string;
   kind: 'export' | 'import';
   status: JobStatus;
   createdAt: string;
+  /** Folder export: the normalized folder path. Absent for a vault export and imports. */
+  folder?: string;
   /** Export: presigned download URL once done (expires with the zip). */
   url?: string;
   error?: ErrorCode | (string & {});
@@ -333,3 +351,89 @@ export type JobRes = { job: Job };
 /** 409 body of POST export / import while a job of that kind is queued or running. */
 export type JobRunningRes = { error: 'job_running'; jobId: string };
 export type ImportStartRes = { job: Job; upload: { url: string; fields: Record<string, string> } };
+
+/* ------------------------------------------------------------------------------------------
+ * M10 — offline-first and live sync
+ *
+ * Clients keep a local copy of each vault (tree + note bodies) and an outbox of offline
+ * writes, and poll for changes. Two server additions; nothing else changes.
+ *
+ *   GET  /api/vaults/{vaultId}/tree   (unchanged body) now sends `ETag: "<hex>"` (a hash of
+ *        the exact response body; strong, quoted). A request with a matching
+ *        `If-None-Match` gets 304 with no body. Clients poll it about every 30 s while
+ *        visible/foregrounded, and at once on focus/online/resume.
+ *   POST /api/vaults/{vaultId}/notes-batch   NotesBatchReq -> NotesBatchRes   (viewer)
+ *        Up to MAX_BATCH_NOTES ids (deduped; more -> 400 invalid_body). Returns current
+ *        notes (same shape as GET note, pinned to their current version). Ids that don't
+ *        exist, are trashed or are not in this vault go to `missing`. If the response would
+ *        exceed BATCH_RESPONSE_BYTES, the remaining ids go to `deferred` (in request
+ *        order) and the client asks again for them. At least one note is always returned
+ *        when any exist, even if it alone exceeds the budget.
+ *
+ * Client sync model (web and Flutter, same rules):
+ *  - The local store is per signed-in user (keyed by user id) and is wiped on sign-out
+ *    and on account deletion, like drafts.
+ *  - Sync: fetch tree (If-None-Match). For every note whose version differs from the local
+ *    copy (or is missing locally), fetch bodies via notes-batch; delete local notes absent
+ *    from the tree (unless they have pending outbox entries). Attachments are not cached
+ *    beyond what the browser/http cache already keeps.
+ *  - Offline writes allowed: edit an existing note's body, create a new note. Everything
+ *    else (rename/move, delete/trash, folders, uploads, publish, pins, members, settings,
+ *    import/export, history/restore) is online-only and disabled while offline.
+ *  - Outbox entries: { kind:'save', noteId, baseVersion, body } (coalesced per note: last
+ *    body wins, baseVersion is the first) and { kind:'create', tempId, path, body }.
+ *    Replayed in order when online: save -> PUT with If-Match baseVersion; a 409
+ *    version_conflict goes to the existing conflict flow (the local text becomes a draft;
+ *    nothing is silently overwritten). create -> POST notes; 409 path_taken retries as
+ *    "<name> 2.md", "<name> 3.md"...; then later outbox entries/open editors referring to
+ *    tempId switch to the real id.
+ *  - Reads while offline come from the local copy; full-text search, backlinks, tags,
+ *    tasks, trash and history need the network (title search works offline).
+ * ---------------------------------------------------------------------------------------- */
+export const MAX_BATCH_NOTES = 100;
+/** Server-side budget for one notes-batch response (Lambda's limit is 6 MB). */
+export const BATCH_RESPONSE_BYTES = 4 * 1024 * 1024;
+export type NotesBatchReq = { ids: string[] };
+export type NotesBatchRes = { notes: Note[]; missing: string[]; deferred: string[] };
+
+/* ------------------------------------------------------------------------------------------
+ * MCP connections — one-time approval of each Claude connection
+ *
+ * A connection is one sign-in of Claude (the MCP client) to Notes; refreshing its tokens keeps
+ * the same connection, signing in again (re-adding the connector, or after the 30-day refresh
+ * token expired) makes a new one. The first tool call of an unknown connection stores it as
+ * 'pending' and the tool answers with instructions; tools run only once the user approved it
+ * here. initialize and tools/list are never gated.
+ *
+ *   GET  /api/mcp/connections                         -> 200 McpConnectionsRes
+ *        The caller's connections: pending first, then newest first. A pending connection
+ *        can be approved for 24 h after it was requested (it is hidden after that; the next
+ *        tool call from the same connection requests it again). At most MAX_PENDING_MCP
+ *        pending connections per user; further ones are refused by the tool until some are
+ *        approved or revoked. Approved and revoked connections disappear 31 days after they
+ *        were created / revoked, when no token of theirs can still be valid.
+ *   POST /api/mcp/connections/{connectionId}/approve  -> 200 McpConnectionRes
+ *        pending -> approved. 409 'connection_expired' once the 24 h have passed.
+ *   POST /api/mcp/connections/{connectionId}/revoke   -> 200 McpConnectionRes
+ *        pending | approved -> revoked. Claude must be re-connected (signed in again) and the
+ *        new connection approved to use the notes again.
+ *        Both: 404 'connection_not_found' for an unknown id (or another user's);
+ *        409 'connection_state' for any other transition (e.g. approving a revoked one).
+ *   These routes accept only web/app tokens: an MCP token cannot approve its own connection.
+ *   Account deletion removes every connection.
+ * ---------------------------------------------------------------------------------------- */
+export const MAX_PENDING_MCP = 10;
+export type McpConnectionStatus = 'pending' | 'approved' | 'revoked';
+export type McpConnection = {
+  /** The connection's id (its sign-in's origin_jti); not secret. */
+  id: string;
+  status: McpConnectionStatus;
+  /** When Claude first used it (for pending: last requested). */
+  createdAt: string;
+  approvedAt?: string;
+  revokedAt?: string;
+  /** Last tool call, recorded at most every 5 minutes. */
+  lastUsedAt?: string;
+};
+export type McpConnectionsRes = { connections: McpConnection[] };
+export type McpConnectionRes = { connection: McpConnection };

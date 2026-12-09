@@ -29,6 +29,8 @@ class VaultPicker extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // M10: offline changes not yet sent, per vault.
+    final waiting = ref.watch(pendingByVaultProvider).value ?? const {};
     return Scaffold(
       appBar: AppBar(title: const Text('Vaults'), actions: const [AccountMenu()]),
       floatingActionButton: FloatingActionButton.extended(
@@ -48,6 +50,7 @@ class VaultPicker extends ConsumerWidget {
                       ListTile(
                         leading: const Icon(Icons.folder_outlined),
                         title: Text(v.name),
+                        subtitle: (waiting[v.id] ?? 0) > 0 ? Text('${waiting[v.id]} waiting to sync') : null,
                         trailing: Chip(label: Text(v.role.name), visualDensity: VisualDensity.compact),
                         onTap: () => openVault(context, v),
                       ),

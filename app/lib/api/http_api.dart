@@ -70,8 +70,9 @@ class HttpNotesApi implements NotesApi {
       if (res.statusCode == 401) {
         if (_accountDeleted(res)) return _onAccountDeleted();
         // A freshly refreshed token is still refused: the session is unusable. Signing out
-        // sends the AuthGate back to the sign-in screen.
-        await auth.signOut();
+        // sends the AuthGate back to the sign-in screen; not the user's choice, so offline
+        // edits are kept for when they sign in again.
+        await auth.signOut(reason: SignOutReason.expired);
         throw UnauthorizedException();
       }
     }
@@ -179,6 +180,19 @@ class HttpNotesApi implements NotesApi {
 
   @override
   Future<Tree> tree(String vaultId) async => Tree.fromJson(await _get('${_vault(vaultId)}/tree'));
+
+  @override
+  Future<TreeFetch> treeSince(String vaultId, {String? ifNoneMatch}) async {
+    final res = await _raw('GET', '${_vault(vaultId)}/tree',
+        headers: ifNoneMatch == null ? const {} : {'If-None-Match': ifNoneMatch});
+    if (res.statusCode == 304) return const TreeNotModified();
+    if (!_ok(res)) throw _errorFor(res);
+    return TreeChanged(Tree.fromJson(_json(res)), res.headers['etag']);
+  }
+
+  @override
+  Future<NotesBatchRes> notesBatch(String vaultId, List<String> ids) async =>
+      NotesBatchRes.fromJson(await _write('POST', '${_vault(vaultId)}/notes-batch', {'ids': ids}));
 
   @override
   Future<String> createFolder(String vaultId, String path) async =>
@@ -378,7 +392,13 @@ class HttpNotesApi implements NotesApi {
   static Job _job(Map<String, dynamic> j) => Job.fromJson((j['job'] as Map<String, dynamic>?) ?? j);
 
   @override
-  Future<Job> startExport(String vaultId) async => _job(_json(await _send('POST', '${_vault(vaultId)}/export')));
+  Future<Job> startExport(String vaultId, {String? folder}) async {
+    final path = '${_vault(vaultId)}/export';
+    if (folder == null) return _job(_json(await _send('POST', path)));
+    // Folder export: the export start request plus `folder` (packages/core/src/api.ts, added
+    // alongside the backend's folder filter). The whole folder contract lives here.
+    return _job(await _write('POST', path, {'folder': folder}));
+  }
 
   @override
   Future<Job> job(String vaultId, String jobId) async => _job(await _get('${_vault(vaultId)}/jobs/${_enc(jobId)}'));

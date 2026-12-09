@@ -10,12 +10,15 @@ import {
   extractTasks,
   type HistoryEntry,
   type Job,
+  MAX_BATCH_NOTES,
   MAX_IMPORT_BYTES,
   MAX_PINS,
+  type McpConnection,
   type Me,
   type Note,
   type NoteMeta,
   normalizePath,
+  pathKey,
   type Role,
   type TrashedNote,
   type Tree,
@@ -23,9 +26,11 @@ import {
   type VaultSummary,
   type VaultTask,
 } from '@notes/core';
+import { strToU8, zipSync } from 'fflate';
 import type { Fetcher } from '../api';
 import { setUploadTransport } from '../files/upload';
 import { parseWikilink, resolveWikilink } from '../links';
+import { browserOffline } from '../offline/net';
 import { setPublicFileResolver } from '../public/publicFiles';
 import { mockSearch } from '../search/mockSearch';
 import { createMockSharing } from '../sharing/mock';
@@ -58,6 +63,8 @@ type Vault = {
 
 /** Dev knobs: tests set jobMs to 0 so export/import jobs finish at once. */
 export const mockTiming = { jobMs: 1500 };
+/** M10: the notes-batch response budget (BATCH_RESPONSE_BYTES on the server); tests shrink it. */
+export const mockLimits = { batchBytes: 4 * 1024 * 1024 };
 const TRASH_MS = 30 * 86_400_000;
 /** token -> where the published note lives. */
 const published = new Map<string, { vaultId: string; noteId: string }>();
@@ -188,8 +195,14 @@ function cleanFolder(raw: unknown): string | undefined {
     return undefined;
   }
 }
-function newJob(v: Vault, kind: Job['kind'], done: (job: Job) => Job): Job {
-  const job: Job = { id: newId('j'), kind, status: 'queued', createdAt: now() };
+function newJob(v: Vault, kind: Job['kind'], done: (job: Job) => Job, folder?: string): Job {
+  const job: Job = {
+    id: newId('j'),
+    kind,
+    status: 'queued',
+    createdAt: now(),
+    ...(folder === undefined ? {} : { folder }),
+  };
   jobs.set(job.id, {
     ...job,
     vaultId: v.id,
@@ -198,6 +211,22 @@ function newJob(v: Vault, kind: Job['kind'], done: (job: Job) => Job): Job {
   });
   return job;
 }
+/**
+ * What the mock's export zips: the notes (under `folder`, at paths relative to it, when
+ * given). Attachments are left out: the mock keeps their bytes as Blobs, read asynchronously.
+ */
+export function mockExportEntries(vaultId: string, folder?: string): Record<string, string> {
+  const v = vaults.get(vaultId);
+  if (!v) return {};
+  const prefix = folder === undefined ? '' : `${pathKey(folder)}/`;
+  const out: Record<string, string> = {};
+  for (const n of v.notes.values()) {
+    if (!pathKey(n.path).startsWith(prefix)) continue;
+    out[n.path.slice(prefix.length)] = latest(n).body;
+  }
+  return out;
+}
+
 /** Jobs run while nobody looks: queued, then running until readyAt, then done(). */
 function jobState(id: string, vaultId: string): Job | undefined {
   const j = jobs.get(id);
@@ -277,6 +306,8 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     return json(200, out);
   }
   if (seg[0] === 'public' && method === 'GET') return handlePublic(seg.slice(1));
+  if (seg[0] === 'mcp' && seg[1] === 'connections')
+    return handleMcpConnections(method, seg.slice(2));
   if (seg[0] !== 'vaults') return err(404, 'not_found');
   if (seg.length === 1 && method === 'POST') {
     const name = String(body.name ?? '').trim();
@@ -326,8 +357,18 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   }
   if (res === 'tree' && method === 'GET') {
     const out: Tree = { folders: [...v.folders].sort(), notes: [...v.notes.values()].map(metaOf) };
-    return json(200, out);
+    // M10: a strong ETag over the exact body; a matching If-None-Match gets 304.
+    const text = JSON.stringify(out);
+    const etag = `"${fnv1a(text)}"`;
+    if (headers.get('If-None-Match') === etag) {
+      return new Response(null, { status: 304, headers: { ETag: etag } });
+    }
+    return new Response(text, {
+      status: 200,
+      headers: { 'content-type': 'application/json', ETag: etag },
+    });
   }
+  if (res === 'notes-batch' && method === 'POST') return notesBatch(v, body);
   if (res === 'tags' && method === 'GET') {
     const counts = new Map<string, number>();
     for (const n of v.notes.values())
@@ -373,11 +414,31 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     return json(200, { noteIds: v.pins });
   }
   if (res === 'export' && method === 'POST') {
-    const job = newJob(v, 'export', (j) => ({
-      ...j,
-      status: 'done',
-      url: URL.createObjectURL(new Blob(['mock export'], { type: 'application/zip' })),
-    }));
+    let folder: string | undefined;
+    if (body.folder !== undefined) {
+      if (typeof body.folder !== 'string') return err(400, 'invalid_body');
+      try {
+        folder = normalizePath(body.folder);
+      } catch {
+        return err(400, 'invalid_path');
+      }
+    }
+    const job = newJob(
+      v,
+      'export',
+      (j) => {
+        const files = Object.fromEntries(
+          Object.entries(mockExportEntries(v.id, folder)).map(([p, b]) => [p, strToU8(b)]),
+        );
+        const zip = zipSync(files) as Uint8Array<ArrayBuffer>;
+        return {
+          ...j,
+          status: 'done',
+          url: URL.createObjectURL(new Blob([zip], { type: 'application/zip' })),
+        };
+      },
+      folder,
+    );
     return json(202, { job });
   }
   if (res === 'import') return handleImport(v, need, seg.slice(3), method, body);
@@ -492,6 +553,50 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   return err(404, 'not_found');
 }
 
+/** 32-bit FNV-1a as hex: enough to tell tree bodies apart in the mock. */
+function fnv1a(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+/** M10: POST notes-batch. Deduped ids; over budget -> the rest are deferred, in order. */
+function notesBatch(v: Vault, body: Record<string, unknown>): Response {
+  const raw = body.ids;
+  if (!Array.isArray(raw) || raw.some((x) => typeof x !== 'string')) {
+    return err(400, 'invalid_body');
+  }
+  const ids = [...new Set(raw as string[])];
+  if (ids.length > MAX_BATCH_NOTES) return err(400, 'invalid_body');
+  const notes: Note[] = [];
+  const missing: string[] = [];
+  const deferred: string[] = [];
+  let bytes = 0;
+  for (const id of ids) {
+    if (deferred.length) {
+      deferred.push(id);
+      continue;
+    }
+    const n = v.notes.get(id);
+    if (!n) {
+      missing.push(id);
+      continue;
+    }
+    const note = noteOf(n);
+    const size = JSON.stringify(note).length;
+    if (notes.length > 0 && bytes + size > mockLimits.batchBytes) {
+      deferred.push(id);
+      continue;
+    }
+    bytes += size;
+    notes.push(note);
+  }
+  return json(200, { notes, missing, deferred });
+}
+
 function handleTrash(
   v: Vault,
   need: (r: Role) => boolean,
@@ -582,6 +687,55 @@ function handleImport(
   return json(202, { job: jobState(jobId, v.id) });
 }
 
+/** Claude connections: one pending (to try Approve) and one approved, like a fresh sign-in. */
+const HOUR = 3_600_000;
+const mcpConns: McpConnection[] = [
+  {
+    id: 'conn-pending',
+    status: 'pending',
+    createdAt: new Date(Date.now() - 2 * 60_000).toISOString(),
+  },
+  {
+    id: 'conn-approved',
+    status: 'approved',
+    createdAt: new Date(Date.now() - 72 * HOUR).toISOString(),
+    approvedAt: new Date(Date.now() - 72 * HOUR).toISOString(),
+    lastUsedAt: new Date(Date.now() - 3 * HOUR).toISOString(),
+  },
+];
+
+/** GET /api/mcp/connections, POST .../{id}/approve|revoke (packages/core "MCP connections"). */
+function handleMcpConnections(method: string, rest: string[]): Response {
+  if (rest.length === 0 && method === 'GET') {
+    const live = mcpConns.filter(
+      (c) => c.status !== 'pending' || Date.now() - Date.parse(c.createdAt) < 24 * HOUR,
+    );
+    const rank = (c: McpConnection) => (c.status === 'pending' ? 0 : 1);
+    const connections = [...live].sort(
+      (a, b) => rank(a) - rank(b) || b.createdAt.localeCompare(a.createdAt),
+    );
+    return json(200, { connections });
+  }
+  const [id, action] = rest;
+  if (rest.length !== 2 || method !== 'POST' || (action !== 'approve' && action !== 'revoke')) {
+    return err(404, 'not_found');
+  }
+  const i = mcpConns.findIndex((c) => c.id === id);
+  const c = mcpConns[i];
+  if (!c) return err(404, 'connection_not_found');
+  let next: McpConnection;
+  if (action === 'approve') {
+    if (c.status !== 'pending') return err(409, 'connection_state');
+    if (Date.now() - Date.parse(c.createdAt) >= 24 * HOUR) return err(409, 'connection_expired');
+    next = { ...c, status: 'approved', approvedAt: now() };
+  } else {
+    if (c.status === 'revoked') return err(409, 'connection_state');
+    next = { ...c, status: 'revoked', revokedAt: now() };
+  }
+  mcpConns[i] = next;
+  return json(200, { connection: next });
+}
+
 /** GET /api/public/{token}[/files/{name}]: no auth, like the real route. */
 function handlePublic(rest: string[]): Response {
   const [token, files, name] = rest;
@@ -622,7 +776,10 @@ export function simulateRemoteEdit(noteId?: string): string {
 }
 
 export const mockFetch: Fetcher = async (path, init = {}) => {
+  // M10: the in-memory API is "unreachable" while the browser is offline (devtools, airplane).
+  if (browserOffline()) throw new TypeError('Failed to fetch');
   await new Promise((r) => setTimeout(r, 120 + Math.random() * 120));
+  if (browserOffline()) throw new TypeError('Failed to fetch');
   return handle(path, init);
 };
 
