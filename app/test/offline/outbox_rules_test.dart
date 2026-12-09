@@ -125,6 +125,27 @@ void main() {
     });
   });
 
+  group('refused text blocks the note (R8)', () {
+    const refused = SyncFailure(403, 'forbidden');
+    test('a move never folds into a failed save or create', () {
+      final o = <OutboxEntry>[
+        save(body: 'x', failure: refused),
+        const CreateEntry(tempId: 'local:1', path: 'a.md', body: 'b', failure: refused),
+      ];
+      expect(withMove(o, 'n1', baseVersion: 2, basePath: 'A/x.md', path: 'B.md'), o);
+      expect(withMove(o, 'local:1', baseVersion: 0, basePath: '', path: 'z.md'), o);
+    });
+
+    test('a delete never folds into a failed save or create', () {
+      final o = <OutboxEntry>[
+        save(body: 'x', failure: refused),
+        const CreateEntry(tempId: 'local:1', path: 'a.md', body: 'b', failure: refused),
+      ];
+      expect(withDelete(o, 'n1', baseVersion: 2, basePath: 'A/x.md'), o);
+      expect(withDelete(o, 'local:1', baseVersion: 0, basePath: ''), o);
+    });
+  });
+
   group('withDelete / withoutDelete', () {
     test('delete of an untouched note makes a bare deleted save; undo removes it', () {
       var o = withDelete([], 'n1', baseVersion: 2, basePath: 'A/x.md');

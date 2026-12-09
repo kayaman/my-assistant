@@ -114,6 +114,10 @@ class NoteGone extends SyncEvent {
 const _retryBase = Duration(seconds: 5);
 const _retryMax = Duration(minutes: 1);
 
+/// The base path of a note whose path is not known (an entry written before M11a whose
+/// note isn't held).
+const recoveredPath = 'Recovered.md';
+
 /// How many `<name> N.md` names a replayed create tries.
 const _maxCreateAttempts = 50;
 
@@ -208,7 +212,7 @@ class VaultSync {
   /// 'Recovered.md'), and store the outbox back once.
   Future<void> _fillBasePaths() async {
     if (!_outbox.any((e) => e is SaveEntry && e.basePath.isEmpty)) return;
-    String pathOf(String id) => _local?.tree.notes.where((n) => n.id == id).firstOrNull?.path ?? 'Recovered.md';
+    String pathOf(String id) => _local?.tree.notes.where((n) => n.id == id).firstOrNull?.path ?? recoveredPath;
     await _update((list) => [
           for (final e in list) e is SaveEntry && e.basePath.isEmpty ? e.copyWith(basePath: pathOf(e.noteId)) : e,
         ]);
@@ -343,8 +347,18 @@ class VaultSync {
         list[si] = s.copyWith(body: body);
         joined = Saved(_metaFor(id, s.baseVersion));
       } else {
-        // Saving over a waiting conflict is the user resolving it (keep mine / merge).
-        list.removeAt(si);
+        // Saving over a waiting conflict is the user resolving it (keep mine / merge),
+        // against the server's version. A pending move or delete stays, the text joins it;
+        // a pending move gives way to a rename made elsewhere.
+        final server = s.conflict!;
+        final renamedThere = server.path != s.basePath && s.basePath != recoveredPath;
+        final rest = s.copyWith(clearConflict: true, clearPath: renamedThere);
+        if (rest.path == null && !rest.deleted) {
+          list.removeAt(si);
+        } else {
+          list[si] = rest.copyWith(baseVersion: version, basePath: server.path, body: body);
+          joined = Saved(_metaFor(id, version));
+        }
       }
       return list;
     });
@@ -368,6 +382,9 @@ class VaultSync {
       }
     }
     var base = version;
+    var basePath = _metaFor(id, version).path;
+    if (basePath.isEmpty) basePath = (await store.readNote(id))?.path ?? '';
+    if (basePath.isEmpty) basePath = recoveredPath;
     await _update((list) {
       final si = list.indexWhere((e) => e is SaveEntry && e.noteId == id && e.conflict == null && e.failure == null);
       if (si >= 0) {
@@ -376,7 +393,7 @@ class VaultSync {
         base = s.baseVersion;
         list[si] = s.copyWith(body: body);
       } else {
-        list.add(SaveEntry(noteId: id, baseVersion: version, basePath: _metaFor(id, version).path, body: body));
+        list.add(SaveEntry(noteId: id, baseVersion: version, basePath: basePath, body: body));
       }
       return list;
     });
@@ -613,17 +630,24 @@ class VaultSync {
       r = await api.saveNote(vaultId, entry.noteId, entry.baseVersion, sent);
       _markOnline();
     } on NotFoundException {
-      // Deleted on the server while edited here: keep the text as a new note at its last
-      // known path rather than lose it.
-      final path = (await store.readNote(entry.noteId))?.path ?? _metaFor(entry.noteId, 0).path;
+      // Deleted on the server while edited here: keep the text as a new note at the path it
+      // is meant to have rather than lose it (unless it was deleted here too meanwhile).
+      var gone = false;
       // Looked up after the await: the outbox may have moved (entries dropped, text typed).
       await _update((list) {
         final i = _saveAt(list, entry.noteId);
         if (i < 0) return null;
         final cur = list[i] as SaveEntry;
-        list[i] = CreateEntry(tempId: entry.noteId, path: path.isEmpty ? 'Recovered.md' : path, body: cur.body ?? sent);
+        if (cur.deleted) {
+          gone = true;
+          list.removeAt(i);
+          return list;
+        }
+        final path = cur.path ?? cur.basePath;
+        list[i] = CreateEntry(tempId: entry.noteId, path: path.isEmpty ? recoveredPath : path, body: cur.body ?? sent);
         return list;
       });
+      if (gone) await _gone(entry.noteId);
       return;
     }
     switch (r) {
@@ -632,11 +656,15 @@ class VaultSync {
           final i = _saveAt(list, entry.noteId);
           if (i < 0) return null;
           final cur = list[i] as SaveEntry;
-          if (cur.conflict == null && cur.body != entry.body) {
-            // Typed meanwhile: the rest goes next, over the version just made.
-            list[i] = cur.copyWith(baseVersion: meta.version);
-          } else {
+          // Typed meanwhile: the rest goes next, over the version just made. A pending move
+          // or delete stays, over that version too.
+          final rest = cur.conflict == null && cur.body != entry.body
+              ? cur.copyWith(baseVersion: meta.version)
+              : cur.copyWith(baseVersion: meta.version, clearBody: true, clearConflict: true);
+          if (rest.body == null && rest.path == null && !rest.deleted) {
             list.removeAt(i);
+          } else {
+            list[i] = rest;
           }
           return list;
         });
@@ -653,6 +681,9 @@ class VaultSync {
             baseVersion: cur?.baseVersion ?? entry.baseVersion,
             basePath: cur?.basePath ?? entry.basePath,
             body: local,
+            // The text waits for the user; a pending move or delete is not held back.
+            path: cur?.path,
+            deleted: cur?.deleted ?? false,
             conflict: current,
           );
           if (i >= 0) {
@@ -688,7 +719,7 @@ class VaultSync {
       final cur = list[i] as CreateEntry;
       if (cur.body != entry.body) {
         // Typed while the POST was out: save the rest over the new note next.
-        list[i] = SaveEntry(noteId: created.id, baseVersion: created.version, body: cur.body);
+        list[i] = SaveEntry(noteId: created.id, baseVersion: created.version, basePath: created.path, body: cur.body);
       } else {
         list.removeAt(i);
       }
@@ -807,6 +838,23 @@ class VaultSync {
     }
     _local = LocalTree(tree: local.tree, etag: local.etag, have: have);
     await store.writeTree(_local!);
+  }
+
+  /// The note is no longer on the server: drop the local copy and its tree entry, and say so.
+  Future<void> _gone(String id) async {
+    await _forget([id]);
+    final local = _local;
+    if (local != null && local.tree.notes.any((n) => n.id == id)) {
+      _local = LocalTree(
+        tree: Tree(folders: local.tree.folders, notes: [for (final n in local.tree.notes) if (n.id != id) n]),
+        etag: local.etag,
+        have: local.have,
+      );
+      await store.writeTree(_local!);
+      final t = tree;
+      if (t != null) _emitTree(t);
+    }
+    _emit(NoteGone(id));
   }
 
   Future<void> _forget(List<String> ids) async {

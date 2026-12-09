@@ -84,37 +84,18 @@ void open(FakeAsync async, VaultSync e) {
 
 const offline = SocketException('no network');
 
-/// A store whose reads of notes wait for [gate] while one is set (to interleave work with
-/// an engine's awaits).
-class GatedStore implements VaultStore {
-  GatedStore(this.inner);
-  final VaultStore inner;
-  Completer<void>? gate;
+/// The outbox as stored now.
+List<OutboxEntry> stored(FakeAsync async) {
+  List<OutboxEntry>? box;
+  store.readOutbox().then((b) => box = b);
+  async.flushMicrotasks();
+  return box!;
+}
 
-  @override
-  Future<Note?> readNote(String id) async {
-    final g = gate;
-    if (g != null) await g.future;
-    return inner.readNote(id);
-  }
-
-  @override
-  Future<LocalTree?> readTree() => inner.readTree();
-  @override
-  Future<void> writeTree(LocalTree tree) => inner.writeTree(tree);
-  @override
-  Future<void> writeNotes(List<Note> notes) => inner.writeNotes(notes);
-  @override
-  Future<List<Note>> writeNewerNotes(List<Note> notes) => inner.writeNewerNotes(notes);
-  @override
-  Future<void> deleteNotes(List<String> ids) => inner.deleteNotes(ids);
-  @override
-  Future<List<OutboxEntry>> readOutbox() => inner.readOutbox();
-  @override
-  Future<void> writeOutbox(List<OutboxEntry> entries) => inner.writeOutbox(entries);
-  @override
-  Future<List<OutboxEntry>> updateOutbox(List<OutboxEntry>? Function(List<OutboxEntry> current) change) =>
-      inner.updateOutbox(change);
+/// Puts [entries] in the store's outbox (as if queued before this engine started).
+void seed(FakeAsync async, List<OutboxEntry> entries) {
+  store.writeOutbox(entries);
+  async.flushMicrotasks();
 }
 
 void main() {
@@ -710,11 +691,10 @@ void main() {
       });
     });
 
-    test('a deleted-meanwhile save keeps the right entry and the latest text when the outbox moves during the lookup', () {
+    test('a deleted-meanwhile save keeps the right entry and the latest text when the outbox moves during the PUT', () {
       fakeAsync((async) {
-        final gated = GatedStore(store);
         setServer([note('n0'), note('n1', version: 3)]);
-        final e = VaultSync(api: api, store: gated, vaultId: 'v1');
+        final e = engine();
         open(async, e);
         unawaited(e.syncNow());
         async.flushMicrotasks();
@@ -725,20 +705,19 @@ void main() {
         unawaited(e.save('n1', 3, 'mine'));
         async.flushMicrotasks();
         when(() => api.saveNote('v1', 'n0', 1, 'zero')).thenAnswer((_) async => Conflict(note('n0', version: 2)));
-        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenThrow(NotFoundException(404, 'not_found'));
+        final put = Completer<WriteResult>();
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenAnswer((_) => put.future);
         when(() => api.createNote('v1', any(), body: any(named: 'body')))
             .thenAnswer((inv) async => note('r1', body: inv.namedArguments[#body] as String));
         setServer([note('n0', version: 2)], etag: '"e2"');
-        gated.gate = Completer<void>();
         unawaited(e.syncNow());
         async.flushMicrotasks();
         expect(e.conflictFor('n0'), isNotNull);
-        // While the engine looks up n1's path: the n0 conflict is dropped and more is typed.
+        // While n1's PUT is out: the n0 conflict is dropped and more is typed.
         unawaited(e.dropConflict('n0'));
         unawaited(e.save('n1', 3, 'mine, more'));
         async.flushMicrotasks();
-        gated.gate!.complete();
-        gated.gate = null;
+        put.completeError(NotFoundException(404, 'not_found'));
         async.flushMicrotasks();
         verify(() => api.createNote('v1', 'n1.md', body: 'mine, more')).called(1);
         expect(e.status.pending, 0);
@@ -1022,6 +1001,142 @@ void main() {
         unawaited(e.syncNow());
         async.flushMicrotasks();
         expect(order, ['create', 'save']);
+        e.dispose();
+      });
+    });
+  });
+
+  group('records keep basePath, path and deleted (F1 fixes)', () {
+    setUp(() {
+      setServer([note('n1', version: 3, body: 'server')]);
+      // Follow-up sends end the run (no network), so each test sees the state it set up.
+      when(() => api.saveNote('v1', 'n1', any(), any(), path: 'Moved.md')).thenThrow(offline);
+      when(() => api.deleteNote('v1', 'n1', version: any(named: 'version'))).thenThrow(offline);
+    });
+
+    test('a save queued over a create that just posted has the created path as basePath', () {
+      fakeAsync((async) {
+        when(() => api.createNote('v1', 'A.md', body: '')).thenThrow(offline);
+        final e = engine();
+        open(async, e);
+        Note? temp;
+        e.create('A.md', body: '').then((x) => temp = x);
+        async.flushMicrotasks();
+        final post = Completer<Note>();
+        when(() => api.createNote('v1', 'A.md', body: '')).thenAnswer((_) => post.future);
+        when(() => api.saveNote('v1', 'r1', 1, 'typed')).thenThrow(offline);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        unawaited(e.save(temp!.id, 0, 'typed'));
+        async.flushMicrotasks();
+        post.complete(note('r1', path: 'A.md', body: ''));
+        async.flushMicrotasks();
+        final s = stored(async).single as SaveEntry;
+        expect((s.noteId, s.basePath, s.body), ('r1', 'A.md', 'typed'));
+        e.dispose();
+      });
+    });
+
+    test('an offline save of a note not in the tree takes its stored path, else Recovered.md', () {
+      fakeAsync((async) {
+        store.writeNotes([note('n9', path: 'Q/n9.md')]);
+        async.flushMicrotasks();
+        when(() => api.saveNote('v1', any(), any(), any())).thenThrow(offline);
+        final e = engine();
+        open(async, e);
+        unawaited(e.save('n9', 1, 'x'));
+        async.flushMicrotasks();
+        unawaited(e.save('n8', 1, 'y'));
+        async.flushMicrotasks();
+        final box = stored(async).cast<SaveEntry>();
+        expect([for (final s in box) (s.noteId, s.basePath)], [('n9', 'Q/n9.md'), ('n8', 'Recovered.md')]);
+        e.dispose();
+      });
+    });
+
+    test('a replayed save that conflicts keeps its pending path', () {
+      fakeAsync((async) {
+        seed(async, [const SaveEntry(noteId: 'n1', baseVersion: 3, basePath: 'n1.md', body: 'mine', path: 'Moved.md')]);
+        final theirs = note('n1', version: 6, body: 'theirs');
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenAnswer((_) async => Conflict(theirs));
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        final s = stored(async).single as SaveEntry;
+        expect((s.body, s.path, s.conflict?.version), ('mine', 'Moved.md', 6));
+        e.dispose();
+      });
+    });
+
+    test('a replayed save that conflicts keeps a delete made while it was sent', () {
+      fakeAsync((async) {
+        seed(async, [const SaveEntry(noteId: 'n1', baseVersion: 3, basePath: 'n1.md', body: 'mine')]);
+        final put = Completer<WriteResult>();
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenAnswer((_) => put.future);
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        store.updateOutbox((l) => [for (final x in l) (x as SaveEntry).copyWith(deleted: true)]);
+        async.flushMicrotasks();
+        put.complete(Conflict(note('n1', version: 6, body: 'theirs')));
+        async.flushMicrotasks();
+        final s = stored(async).single as SaveEntry;
+        expect((s.deleted, s.conflict?.version), (true, 6));
+        e.dispose();
+      });
+    });
+
+    test('a replayed save that gets through keeps a pending path, rebased on the new version', () {
+      fakeAsync((async) {
+        seed(async, [const SaveEntry(noteId: 'n1', baseVersion: 3, basePath: 'n1.md', body: 'mine', path: 'Moved.md')]);
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenAnswer((_) async => Saved(meta('n1', version: 4)));
+        final e = engine();
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        final s = stored(async).single as SaveEntry;
+        expect((s.body, s.path, s.baseVersion, s.basePath), (null, 'Moved.md', 4, 'n1.md'));
+        e.dispose();
+      });
+    });
+
+    test('a 404 on a record deleted while it was sent is gone, not recreated', () {
+      fakeAsync((async) {
+        seed(async, [const SaveEntry(noteId: 'n1', baseVersion: 3, basePath: 'n1.md', body: 'mine')]);
+        final put = Completer<WriteResult>();
+        when(() => api.saveNote('v1', 'n1', 3, 'mine')).thenAnswer((_) => put.future);
+        final e = engine();
+        final events = <SyncEvent>[];
+        e.events.listen(events.add);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        store.updateOutbox((l) => [for (final x in l) (x as SaveEntry).copyWith(deleted: true)]);
+        async.flushMicrotasks();
+        put.completeError(NotFoundException(404, 'not_found'));
+        async.flushMicrotasks();
+        verifyNever(() => api.createNote(any(), any(), body: any(named: 'body')));
+        expect(stored(async), isEmpty);
+        expect(events.whereType<NoteGone>().single.noteId, 'n1');
+        e.dispose();
+      });
+    });
+
+    test('keep mine over a waiting conflict keeps its pending path', () {
+      fakeAsync((async) {
+        final theirs = note('n1', version: 6, body: 'theirs');
+        seed(async, [
+          SaveEntry(noteId: 'n1', baseVersion: 3, basePath: 'n1.md', body: 'mine', path: 'Moved.md', conflict: theirs),
+        ]);
+        when(() => api.saveNote('v1', 'n1', 6, 'mine')).thenThrow(offline);
+        final e = engine();
+        open(async, e);
+        unawaited(e.save('n1', 6, 'mine'));
+        async.flushMicrotasks();
+        final s = stored(async).single as SaveEntry;
+        expect((s.body, s.path, s.baseVersion, s.conflict), ('mine', 'Moved.md', 6, null));
         e.dispose();
       });
     });

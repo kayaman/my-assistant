@@ -43,11 +43,14 @@ List<OutboxEntry> withMove(List<OutboxEntry> o, String noteId,
     {required int baseVersion, required String basePath, required String path}) {
   final list = [...o];
   final i = _indexOf(list, noteId);
+  // Text the server refused for good blocks the note: nothing folds into it (R8).
+  if (i >= 0 && list[i].failure != null) return o;
   if (i >= 0 && list[i] is CreateEntry) {
     list[i] = (list[i] as CreateEntry).copyWith(path: path);
     return list;
   }
   final s = i >= 0 ? list[i] as SaveEntry : SaveEntry(noteId: noteId, baseVersion: baseVersion, basePath: basePath);
+  // Deliberately case-sensitive: a case-only rename is a real change.
   final next = path == s.basePath ? s.copyWith(clearPath: true) : s.copyWith(path: path);
   if (i >= 0) {
     if (_isEmpty(next)) {
@@ -65,6 +68,8 @@ List<OutboxEntry> withMove(List<OutboxEntry> o, String noteId,
 List<OutboxEntry> withDelete(List<OutboxEntry> o, String noteId, {required int baseVersion, required String basePath}) {
   final list = [...o];
   final i = _indexOf(list, noteId);
+  // Text the server refused for good blocks the note: nothing folds into it (R8).
+  if (i >= 0 && list[i].failure != null) return o;
   if (i < 0) {
     list.add(SaveEntry(noteId: noteId, baseVersion: baseVersion, basePath: basePath, deleted: true));
   } else if (list[i] case final CreateEntry c) {
