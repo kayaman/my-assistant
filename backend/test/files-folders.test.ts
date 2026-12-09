@@ -92,3 +92,57 @@ describe('GET files', () => {
     expect(got).toEqual(['|A.png', '|y.png', 'a|x.png', 'b|z.png']);
   });
 });
+
+const MOVE = 'PATCH /api/vaults/{vaultId}/files/{fileId}';
+const move = (fileId: string, body: unknown, sub = 'u1') =>
+  call(MOVE, { params: { fileId }, body, sub });
+
+describe('PATCH files/{fileId} (move)', () => {
+  it('moves a file to another folder, swapping the name lock', async () => {
+    mkFile(w, 'f1', 'Photo.jpg');
+    await mkFolder('Trip');
+    const res = await move('f1', { folder: 'trip' }, 'u2');
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ id: 'f1', name: 'Photo.jpg', folder: 'Trip' });
+    expect(w.table.get('VAULT#v1', 'FILENAME#photo.jpg')).toBeUndefined();
+    expect(w.table.get('VAULT#v1', 'FILENAME#trip/photo.jpg')).toMatchObject({ fileId: 'f1' });
+    expect(w.table.get('VAULT#v1', 'FILE#f1')).toMatchObject({
+      folder: 'Trip',
+      nameKey: 'trip/photo.jpg',
+    });
+    // The root name is free again; back to the root works.
+    const back = await move('f1', { folder: '' });
+    expect(back.json).toMatchObject({ folder: '' });
+    expect(w.table.get('VAULT#v1', 'FILENAME#photo.jpg')).toMatchObject({ fileId: 'f1' });
+    expect(w.table.get('VAULT#v1', 'FILENAME#trip/photo.jpg')).toBeUndefined();
+  });
+
+  it('moving to the folder it is already in is a no-op 200', async () => {
+    await mkFolder('Trip');
+    mkFileIn(w, 'f1', 'Trip', 'a.png');
+    const res = await move('f1', { folder: 'TRIP' });
+    expect(res.status).toBe(200);
+    expect(res.json.folder).toBe('Trip');
+    expect(w.table.get('VAULT#v1', 'FILENAME#trip/a.png')).toMatchObject({ fileId: 'f1' });
+  });
+
+  it('409 path_taken when the target folder has that name', async () => {
+    await mkFolder('Trip');
+    mkFile(w, 'f1', 'a.png');
+    mkFileIn(w, 'f2', 'Trip', 'A.PNG');
+    const res = await move('f1', { folder: 'Trip' });
+    expect(res.status).toBe(409);
+    expect(res.json).toEqual({ error: 'path_taken' });
+    expect(w.table.get('VAULT#v1', 'FILENAME#a.png')).toMatchObject({ fileId: 'f1' });
+    expect(w.table.get('VAULT#v1', 'FILE#f1')).not.toHaveProperty('folder');
+  });
+
+  it('404 folder_not_found or unknown file, 400 bad body, 403 viewer', async () => {
+    mkFile(w, 'f1', 'a.png');
+    expect((await move('f1', { folder: 'Nope' })).json).toEqual({ error: 'folder_not_found' });
+    expect((await move('nope', { folder: '' })).status).toBe(404);
+    expect((await move('f1', {})).status).toBe(400);
+    expect((await move('f1', { folder: '../x' })).status).toBe(400);
+    expect((await move('f1', { folder: '' }, 'u3')).status).toBe(403);
+  });
+});

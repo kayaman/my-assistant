@@ -416,7 +416,8 @@ export class NotesStack extends Stack {
       [`${v}/files`, [GET, POST]],
       [`${v}/files/{fileId}/complete`, [POST]],
       [`${v}/files/{fileId}/url`, [GET]],
-      [`${v}/files/{fileId}`, [DELETE]],
+      // M11b: PATCH moves a file to another folder.
+      [`${v}/files/{fileId}`, [PATCH, DELETE]],
     ];
     for (const [path, methods] of notesRoutes) {
       api.addRoutes({ path, methods, integration: apiInt, authorizer });

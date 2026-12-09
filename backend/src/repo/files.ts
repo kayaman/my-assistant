@@ -315,6 +315,66 @@ export async function listFiles(v: string): Promise<FileMeta[]> {
   return items.map(toFileMeta).sort(byFolderThenName);
 }
 
+/**
+ * PATCH files/{id} { folder }: moves the file, swapping its name lock in one transaction
+ * conditioned on the lock and folder we read. Same folder: a no-op. 404 'not_found' /
+ * 'folder_not_found', 409 'path_taken' when the target folder has that name.
+ */
+export async function moveFile(v: string, id: string, input: unknown): Promise<FileMeta> {
+  if (typeof input !== 'string') throw new HttpError(400, 'invalid_body');
+  const { folder, check } = await fileFolder(v, input);
+  const item = await getFileItem(v, id);
+  const nameKey = fileNameKey(folder, item.name);
+  if (nameKey === item.nameKey && folder === (item.folder ?? '')) return toFileMeta(item);
+  const sameKey = nameKey === item.nameKey; // only the folder's casing changes
+  try {
+    await transact([
+      {
+        Update: {
+          TableName: TABLE,
+          Key: keys.file(v, id),
+          UpdateExpression: 'SET #folder = :folder, #nameKey = :nk',
+          ConditionExpression: '#nameKey = :old',
+          ExpressionAttributeNames: { '#folder': 'folder', '#nameKey': 'nameKey' },
+          ExpressionAttributeValues: { ':folder': folder, ':nk': nameKey, ':old': item.nameKey },
+        },
+      },
+      vaultLive(v),
+      ...(sameKey
+        ? []
+        : ([
+            {
+              Delete: {
+                TableName: TABLE,
+                Key: keys.fileName(v, item.nameKey),
+                ConditionExpression: 'fileId = :id',
+                ExpressionAttributeValues: { ':id': id },
+              },
+            },
+            {
+              Put: {
+                TableName: TABLE,
+                Item: { ...keys.fileName(v, nameKey), type: 'FileName', fileId: id },
+                ConditionExpression: 'attribute_not_exists(PK)',
+              },
+            },
+          ] satisfies TxItem[])),
+      ...(check ? [check] : []),
+    ]);
+  } catch (err) {
+    if (canceledAt(err, 1)) throw new HttpError(403, 'forbidden');
+    // Moved or deleted meanwhile.
+    if (canceledAt(err, 0) || (!sameKey && canceledAt(err, 2))) {
+      throw new HttpError(404, 'not_found');
+    }
+    if (!sameKey && canceledAt(err, 3)) throw new HttpError(409, 'path_taken');
+    if (canceledAt(err, sameKey ? 2 : 4)) throw new HttpError(404, 'folder_not_found');
+    if (isTxConflict(err)) throw new HttpError(503, 'busy');
+    throw err;
+  }
+  return toFileMeta({ ...item, folder, nameKey });
+}
+
 /** A URL_TTL presigned GET of a file's object, with downloadHeaders' disposition and type. */
 export function signedFileUrl(v: string, item: FileItem, download: boolean): Promise<string> {
   const h = downloadHeaders(item.name, item.contentType, download);
