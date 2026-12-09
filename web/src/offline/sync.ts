@@ -25,7 +25,15 @@
  *   `notes-leader:<userId>`, requested while visible) polls on a timer. What a run does
  *   (note events, tree changes, the sync time) goes to the other tabs on a BroadcastChannel.
  */
-import { MAX_BATCH_NOTES, type Note, type NoteMeta, type Tree } from '@notes/core';
+import {
+  isNotePath,
+  MAX_BATCH_NOTES,
+  type Note,
+  type NoteMeta,
+  normalizePath,
+  pathKey,
+  type Tree,
+} from '@notes/core';
 import {
   type Api,
   ApiError,
@@ -102,6 +110,17 @@ export type NoteEvent =
     };
 
 export type SaveResult = WriteResult | { kind: 'queued' };
+export type MoveResult =
+  | { kind: 'moved'; meta: NoteMeta }
+  | { kind: 'queued' }
+  | { kind: 'conflict'; current: Note };
+export type TrashResult =
+  | { kind: 'deleted' }
+  | { kind: 'queued' }
+  | { kind: 'conflict'; current: Note };
+
+/** Rename, move and delete are refused on a note whose change the server refused. */
+export const BLOCKED_MESSAGE = 'Resolve this note’s unsent change first';
 
 export type DraftPort = {
   stash: (vaultId: string, noteId: string, draft: Draft) => void;
@@ -193,6 +212,27 @@ const numbered = (path: string, i: number) => path.replace(/(\.md)?$/i, ` ${i}.m
 const FALLBACK_PATH = 'Recovered note.md';
 const refersTo = (e: OutboxEntry, id: string) => noteIdOf(e) === id;
 const metaOf = ({ body: _b, ...meta }: Note): NoteMeta => meta;
+/** The path normalized as the server would, or a 400 invalid_path. */
+const cleanPath = (input: string, note: boolean): string => {
+  let p: string;
+  try {
+    p = normalizePath(input);
+  } catch {
+    throw new ApiError(400, 'invalid_path');
+  }
+  if (isNotePath(p) !== note) throw new ApiError(400, 'invalid_path');
+  return p;
+};
+/** The folder and every folder above it, outermost first. */
+const withAncestors = (folder: string): string[] => {
+  const parts = folder.split('/');
+  return parts.map((_, i) => parts.slice(0, i + 1).join('/'));
+};
+const under = (path: string, folder: string) => pathKey(path).startsWith(`${pathKey(folder)}/`);
+
+/** Adds a folder unless one differing only in case is there (the server keeps that one). */
+const addFolder = (folders: string[], f: string): string[] =>
+  folders.some((x) => pathKey(x) === pathKey(f)) ? folders : [...folders, f];
 
 type Listener<T> = (value: T) => void;
 
@@ -985,48 +1025,236 @@ export class SyncEngine {
     return note;
   }
 
+  /**
+   * Rename or move a note. Online with nothing queued for it: a PUT with the held text.
+   * Otherwise (or after a dropped connection) queued; the tree shows the new path at once.
+   * A path another note has in the local view is refused (PathTakenError); a case-only
+   * rename of the note itself is a real rename.
+   */
+  async move(vaultId: string, noteId: string, version: number, path: string): Promise<MoveResult> {
+    const { store, api } = this.deps;
+    const id = this.resolve(vaultId, noteId);
+    const aliases = id === noteId ? [] : [noteId];
+    if (await this.blocked(vaultId, noteId)) throw new Error(BLOCKED_MESSAGE);
+    const p = cleanPath(path, true);
+    const tree = await this.readTree(vaultId);
+    const ids = new Set([id, ...aliases]);
+    if (tree?.notes.some((n) => !ids.has(n.id) && pathKey(n.path) === pathKey(p))) {
+      throw new PathTakenError(409, 'path_taken');
+    }
+    if (this.online && !id.startsWith('tmp-') && !(await this.queuedFor(vaultId, id, aliases))) {
+      try {
+        let held = await store.getNote(vaultId, id);
+        if (!held) {
+          held = await api.getNote(vaultId, id);
+          if (held.version !== version) {
+            await store.putNotes(vaultId, [held]);
+            return { kind: 'conflict', current: held };
+          }
+        }
+        const r = await api.saveNote(vaultId, id, version, { body: held.body, path: p });
+        this.markReachable();
+        if (r.kind === 'conflict') {
+          await store.putNotes(vaultId, [r.conflict.current]);
+          return { kind: 'conflict', current: r.conflict.current };
+        }
+        await store.markWritten(vaultId, [id], this.now());
+        await store.putNotes(vaultId, [{ ...r.meta, body: held.body }]);
+        await this.patchTree(vaultId, (t) => ({
+          ...t,
+          notes: t.notes.map((n) => (n.id === id ? r.meta : n)),
+        }));
+        await this.emitTree(vaultId);
+        return { kind: 'moved', meta: r.meta };
+      } catch (e) {
+        if (!isNetworkError(e)) throw e;
+        this.markUnreachable();
+      }
+    }
+    await store.queueMove(vaultId, id, await this.base(vaultId, id, version), p, aliases);
+    await this.queued(vaultId);
+    return { kind: 'queued' };
+  }
+
+  /**
+   * Delete a note (to the server's trash). Online with nothing queued for it: a DELETE
+   * guarded by `version`; else queued and hidden from the tree until sent (`undoTrash`).
+   */
+  async trash(vaultId: string, noteId: string, version: number): Promise<TrashResult> {
+    const { store, api } = this.deps;
+    const id = this.resolve(vaultId, noteId);
+    const aliases = id === noteId ? [] : [noteId];
+    if (await this.blocked(vaultId, noteId)) throw new Error(BLOCKED_MESSAGE);
+    if (this.online && !id.startsWith('tmp-') && !(await this.queuedFor(vaultId, id, aliases))) {
+      try {
+        let r: DeleteResult;
+        try {
+          r = await api.deleteNote(vaultId, id, version);
+        } catch (e) {
+          if (!(e instanceof NotFoundError)) throw e;
+          r = { kind: 'deleted' }; // already gone
+        }
+        this.markReachable();
+        if (r.kind === 'conflict') {
+          await store.putNotes(vaultId, [r.conflict.current]);
+          return { kind: 'conflict', current: r.conflict.current };
+        }
+        await store.deleteNotes(vaultId, [id]);
+        await this.patchTree(vaultId, (t) => ({ ...t, notes: t.notes.filter((n) => n.id !== id) }));
+        await this.emitTree(vaultId);
+        return { kind: 'deleted' };
+      } catch (e) {
+        if (!isNetworkError(e)) throw e;
+        this.markUnreachable();
+      }
+    }
+    await store.queueDelete(vaultId, id, await this.base(vaultId, id, version), aliases);
+    await this.queued(vaultId);
+    return { kind: 'queued' };
+  }
+
+  /** Take back a queued delete (the note and its unsent text return); true if there was one. */
+  async undoTrash(vaultId: string, noteId: string): Promise<boolean> {
+    const id = this.resolve(vaultId, noteId);
+    const aliases = id === noteId ? [] : [noteId];
+    const found = await this.deps.store.cancelDelete(vaultId, id, aliases);
+    if (found) await this.queued(vaultId);
+    return found;
+  }
+
+  /** Create a folder (and its ancestors): on the server when online and nothing is queued. */
+  async createFolder(vaultId: string, path: string): Promise<'created' | 'queued'> {
+    const p = cleanPath(path, false);
+    if (this.online && !(await this.vaultQueued(vaultId))) {
+      try {
+        const { path: made } = await this.deps.api.createFolder(vaultId, { path: p });
+        this.markReachable();
+        await this.patchTree(vaultId, (t) => ({ ...t, folders: addFolder(t.folders, made) }));
+        await this.emitTree(vaultId);
+        return 'created';
+      } catch (e) {
+        if (!isNetworkError(e)) throw e;
+        this.markUnreachable();
+      }
+    }
+    await this.deps.store.queueFolder(vaultId, 'mkdir', p);
+    await this.queued(vaultId);
+    return 'queued';
+  }
+
+  /**
+   * Delete an empty folder: on the server when online and nothing is queued; else queued,
+   * refused (409 folder_not_empty) when the local view has anything inside it.
+   */
+  async deleteFolder(vaultId: string, path: string): Promise<'deleted' | 'queued'> {
+    const p = cleanPath(path, false);
+    if (this.online && !(await this.vaultQueued(vaultId))) {
+      try {
+        try {
+          await this.deps.api.deleteFolder(vaultId, p);
+        } catch (e) {
+          if (!(e instanceof NotFoundError)) throw e; // already gone
+        }
+        this.markReachable();
+        await this.patchTree(vaultId, (t) => ({
+          ...t,
+          folders: t.folders.filter((f) => pathKey(f) !== pathKey(p)),
+        }));
+        await this.emitTree(vaultId);
+        return 'deleted';
+      } catch (e) {
+        if (!isNetworkError(e)) throw e;
+        this.markUnreachable();
+      }
+    }
+    const tree = await this.readTree(vaultId);
+    if (tree?.notes.some((n) => under(n.path, p)) || tree?.folders.some((f) => under(f, p))) {
+      throw new ApiError(409, 'folder_not_empty');
+    }
+    await this.deps.store.queueFolder(vaultId, 'rmdir', p);
+    await this.queued(vaultId);
+    return 'queued';
+  }
+
+  /** The note has text that hasn't reached the server (deleting it would discard it). */
+  async hasUnsentText(vaultId: string, noteId: string): Promise<boolean> {
+    const ids = this.idsOf(vaultId, noteId);
+    return (await this.deps.store.outbox(vaultId)).some(
+      (i) =>
+        !i.failed &&
+        ids.some((x) => refersTo(i.entry, x)) &&
+        ((i.entry.kind === 'save' && i.entry.body !== undefined) ||
+          (i.entry.kind === 'create' && i.entry.body !== '')),
+    );
+  }
+
+  /** The note's change was refused for good: no rename, move or delete until it's resolved. */
+  async blocked(vaultId: string, noteId: string): Promise<boolean> {
+    const ids = this.idsOf(vaultId, noteId);
+    return (await this.deps.store.outbox(vaultId)).some(
+      (i) => i.failed && ids.some((x) => refersTo(i.entry, x)),
+    );
+  }
+
   // ---------------------------------------------------------------- reads
 
-  /** The stored tree plus notes created offline; undefined if nothing is held. */
+  /**
+   * The stored tree with the pending changes on top: notes created offline added, renamed
+   * ones moved, deleted ones hidden, folders created or deleted offline added or removed.
+   * Changes the server refused (failed) are not applied, except creates (only held here).
+   * Undefined if nothing is held.
+   */
   async readTree(vaultId: string): Promise<Tree | undefined> {
     const { store } = this.deps;
     const stored = await store.getTree(vaultId);
-    const creates = (await store.outbox(vaultId)).flatMap((i) =>
-      i.entry.kind === 'create' ? [i.entry] : [],
-    );
-    if (!stored && creates.length === 0) return undefined;
+    const outbox = await store.outbox(vaultId);
+    if (!stored && outbox.length === 0) return undefined;
     const base = stored?.tree ?? { folders: [], notes: [] };
-    const extra: NoteMeta[] = [];
-    // Written here moments ago but not in the (eventually consistent) tree yet.
-    const listed = new Set(base.notes.map((n) => n.id));
+    let notes = [...base.notes];
+    // Written here moments ago: the (eventually consistent) tree may lack it or be older.
+    const listed = new Map(notes.map((n, i) => [n.id, i]));
     for (const id of await store.recentWrites(vaultId, this.now() - RECENT_WRITE_MS)) {
-      if (listed.has(id)) continue;
       const held = await store.getNote(vaultId, id);
-      if (held) extra.push(metaOf(held));
+      if (!held) continue;
+      const at = listed.get(id);
+      if (at === undefined) notes.push(metaOf(held));
+      else if ((notes[at]?.version ?? 0) < held.version) notes[at] = metaOf(held);
     }
-    for (const c of creates) {
-      const held = await store.getNote(vaultId, c.tempId);
-      const meta = held ? metaOf(held) : undefined;
-      extra.push({
-        id: c.tempId,
-        path: c.path,
-        title: titleOf(c.path),
-        tags: meta?.tags ?? [],
-        version: meta?.version ?? 0,
-        updatedAt: meta?.updatedAt ?? new Date().toISOString(),
-        updatedBy: meta?.updatedBy ?? this.deps.userId ?? '',
-      });
+    const hidden = new Set<string>();
+    const moved = new Map<string, string>();
+    let folders = [...base.folders];
+    for (const { entry: e, failed } of outbox) {
+      if (e.kind === 'create') {
+        notes = notes.filter((n) => n.id !== e.tempId);
+        if (e.deleted) continue;
+        const meta = await store.getNote(vaultId, e.tempId);
+        notes.push({
+          id: e.tempId,
+          path: e.path,
+          title: titleOf(e.path),
+          tags: meta?.tags ?? [],
+          version: meta?.version ?? 0,
+          updatedAt: meta?.updatedAt ?? new Date().toISOString(),
+          updatedBy: meta?.updatedBy ?? this.deps.userId ?? '',
+        });
+      } else if (failed) continue;
+      else if (e.kind === 'save') {
+        if (e.deleted) hidden.add(e.noteId);
+        else if (e.path !== undefined) moved.set(e.noteId, e.path);
+      } else if (e.kind === 'mkdir') {
+        folders = withAncestors(e.path).reduce(addFolder, folders);
+      } else folders = folders.filter((f) => pathKey(f) !== pathKey(e.path));
     }
-    const ids = new Set(extra.map((n) => n.id));
-    const folders = new Set(base.folders);
-    for (const n of extra) {
+    notes = notes.flatMap((n) => {
+      if (hidden.has(n.id)) return [];
+      const p = moved.get(n.id);
+      return p === undefined ? [n] : [{ ...n, path: p, title: titleOf(p) }];
+    });
+    for (const n of notes) {
       const parts = n.path.split('/').slice(0, -1);
-      for (let i = 1; i <= parts.length; i++) folders.add(parts.slice(0, i).join('/'));
+      if (parts.length) folders = withAncestors(parts.join('/')).reduce(addFolder, folders);
     }
-    return {
-      folders: [...folders].sort(),
-      notes: [...base.notes.filter((n) => !ids.has(n.id)), ...extra],
-    };
+    return { folders: folders.sort(), notes };
   }
 
   /** The local copy with any queued text applied (`pending`), or undefined. */
@@ -1043,8 +1271,16 @@ export class SyncEngine {
     if (!note) return undefined;
     if (!entry) return { note, pending: false };
     if (entry.kind === 'save') {
+      // A pending rename shows (a refused one doesn't: the server keeps the old path).
+      const path = (!items.find((i) => i.entry === entry)?.failed && entry.path) || note.path;
       return {
-        note: { ...note, body: entry.body ?? note.body, version: entry.baseVersion },
+        note: {
+          ...note,
+          path,
+          title: path === note.path ? note.title : titleOf(path),
+          body: entry.body ?? note.body,
+          version: entry.baseVersion,
+        },
         pending: true,
       };
     }
@@ -1104,6 +1340,48 @@ export class SyncEngine {
   }
 
   // ---------------------------------------------------------------- helpers
+
+  /** The note's ids: as given, and the real one when a temp id was created meanwhile. */
+  private idsOf(vaultId: string, noteId: string): string[] {
+    const id = this.resolve(vaultId, noteId);
+    return id === noteId ? [id] : [id, noteId];
+  }
+
+  /** Something unsent (not failed) is queued for the note under any of its ids. */
+  private async queuedFor(vaultId: string, id: string, aliases: string[]): Promise<boolean> {
+    const pending = await this.pendingIds(vaultId);
+    return [id, ...aliases].some((x) => pending.has(x));
+  }
+
+  /** Anything unsent is queued for the vault: folder changes then wait their phase. */
+  private async vaultQueued(vaultId: string): Promise<boolean> {
+    return (await this.deps.store.outbox(vaultId)).some((i) => !i.failed);
+  }
+
+  /** The server's version and path a queued move or delete is based on. */
+  private async base(
+    vaultId: string,
+    id: string,
+    version: number,
+  ): Promise<{ version: number; path: string }> {
+    const held = await this.deps.store.getNote(vaultId, id);
+    const listed = (await this.deps.store.getTree(vaultId))?.tree.notes.find((n) => n.id === id);
+    return { version, path: held?.path ?? listed?.path ?? FALLBACK_PATH };
+  }
+
+  /** After queueing: recount (telling the other tabs), show the tree, and send if online. */
+  private async queued(vaultId: string): Promise<void> {
+    this.setStatus({ online: this.online });
+    await this.countPending(true);
+    await this.emitTree(vaultId);
+    if (this.online) void this.sync();
+  }
+
+  /** Apply a direct write to the stored tree; its ETag is dropped so the next pull refetches. */
+  private async patchTree(vaultId: string, fn: (t: Tree) => Tree): Promise<void> {
+    const stored = await this.deps.store.getTree(vaultId);
+    if (stored) await this.deps.store.putTree(vaultId, fn(stored.tree));
+  }
 
   private async pendingIds(vaultId: string): Promise<Set<string>> {
     const items = await this.deps.store.outbox(vaultId);
