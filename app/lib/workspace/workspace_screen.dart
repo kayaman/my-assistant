@@ -23,7 +23,7 @@ import '../features/sharing/members_screen.dart';
 import '../features/tasks/tasks_screen.dart';
 import '../features/transfer/transfer.dart';
 import '../features/trash/trash_screen.dart';
-import '../offline/outbox.dart' show isTempId;
+import '../offline/outbox.dart' show FolderOp, isTempId;
 import '../offline/sync_engine.dart';
 import '../providers.dart';
 import '../settings/app_settings.dart';
@@ -139,6 +139,51 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     }
   }
 
+  /// Refused folder changes, each with Discard (from the sync chip): the lasting way back
+  /// after the notice is gone.
+  Future<void> _showFailedFolders() async {
+    final sync = _sync;
+    if (sync == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final failed = sync.failedFolders();
+          if (failed.isEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (context.mounted) Navigator.of(context).pop();
+            });
+          }
+          return AlertDialog(
+            key: const Key('failed-folders'),
+            title: const Text('Folder changes that couldn’t sync'),
+            content: SizedBox(
+              width: 360,
+              child: ListView(shrinkWrap: true, children: [
+                for (final f in failed)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(f.op == FolderOp.mkdir ? Icons.create_new_folder_outlined : Icons.folder_delete_outlined),
+                    title: Text(f.path),
+                    subtitle: Text(f.op == FolderOp.mkdir ? 'New folder' : 'Delete folder'),
+                    trailing: TextButton(
+                      key: ValueKey('discard-folder:${f.path}'),
+                      onPressed: () async {
+                        await sync.discardFailedFolder(f.path);
+                        setDialogState(() {});
+                      },
+                      child: const Text('Discard'),
+                    ),
+                  ),
+              ]),
+            ),
+            actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close'))],
+          );
+        },
+      ),
+    );
+  }
+
   /// Refused folder changes already told (by path key), so each is told once.
   final _toldFolders = <String>{};
 
@@ -152,6 +197,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     if (fresh.isEmpty) return;
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
       content: const Text('A folder change couldn’t sync.'),
+      // A notice only: the sync chip lists refused folder changes until they are discarded.
+      persist: false,
       action: SnackBarAction(
         label: 'Discard',
         onPressed: () async {
@@ -555,11 +602,20 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       );
       if (!discard) return;
     }
-    _trashing = meta.id;
+    // Only around the calls that may emit NoteGone, not across a dialog.
+    Future<WriteResult> send(int? over) async {
+      _trashing = meta.id;
+      try {
+        return sync != null
+            ? await sync.trash(meta.id, over ?? version)
+            : await _api.deleteNote(_vault.id, meta.id, version: over);
+      } finally {
+        if (_trashing == meta.id) _trashing = null;
+      }
+    }
+
     try {
-      var r = sync != null
-          ? await sync.trash(meta.id, version)
-          : await _api.deleteNote(_vault.id, meta.id, version: version);
+      var r = await send(version);
       while (r is Conflict) {
         if (!mounted) return;
         final current = r.current;
@@ -573,9 +629,9 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         );
         if (!anyway) return;
         // Only an explicit "anyway" goes over the newer version (no If-Match without the engine).
-        r = sync != null ? await sync.trash(meta.id, current.version) : await _api.deleteNote(_vault.id, meta.id);
+        r = await send(sync != null ? current.version : null);
       }
-      // A trash that went through emits no news for the open note: close it here.
+      // Close the open note here: its NoteGone (if any) was ours, not news.
       if (meta.id == _openId) {
         _pane?.discard();
         _closeNote();
@@ -588,8 +644,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(
           content: Text('Moved “${meta.title}” to the trash.'),
-          // Times out like any notice, so what replay tells later (kept, renamed) shows.
+          // Times out, so what replay tells later (kept, renamed) shows; inside the grace
+          // period a note made offline stays undoable (R11).
           persist: false,
+          duration: const Duration(milliseconds: undoGraceMs - 2000),
           action: SnackBarAction(label: 'Undo', onPressed: () => _undoTrash(sync, api, meta)),
         ));
     } on NotFoundException {
@@ -598,8 +656,6 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       _toast(blockedHint);
     } catch (e) {
       _toast('Couldn’t move the note to the trash: $e');
-    } finally {
-      if (_trashing == meta.id) _trashing = null;
     }
   }
 
@@ -612,6 +668,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         _refreshTree();
         return;
       }
+      // A note made offline never reached the server's trash (R11).
+      if (isTempId(meta.id)) return _toast('Couldn’t undo; the note was already removed.');
       final restored = await api.restoreNote(_vault.id, meta.id);
       _refreshTree();
       if (restored.path != meta.path) _toast('Restored as “${restored.path}”.');
@@ -1127,16 +1185,18 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         .where((e) => e.key != _vault.id)
         .fold<int>(0, (a, e) => a + e.value);
     final strip = !wide && sync != null && describeSync(sync, elsewhere: elsewhere) != null;
+    // Refused folder changes are discarded from the chip (M11a).
+    final folderFix = (_sync?.failedFolders().isNotEmpty ?? false) ? _showFailedFolders : null;
     final appBar = AppBar(
       title: Text(_vault.name),
       bottom: strip
           ? PreferredSize(
               preferredSize: const Size.fromHeight(28),
-              child: SyncStatusChip(status: sync, elsewhere: elsewhere, banner: true),
+              child: SyncStatusChip(status: sync, elsewhere: elsewhere, banner: true, onTap: folderFix),
             )
           : null,
       actions: [
-        if (wide && sync != null) SyncStatusChip(status: sync, elsewhere: elsewhere),
+        if (wide && sync != null) SyncStatusChip(status: sync, elsewhere: elsewhere, onTap: folderFix),
         IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: _openSearch),
         if (_canEdit) IconButton(tooltip: 'Today’s note', icon: const Icon(Icons.today), onPressed: _openDaily),
         if (wide) ...[
@@ -1215,7 +1275,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     return (
       Icons.error_outline,
       '${s.failed} couldn’t sync',
-      'The server refused changes made offline. Open the note to copy or discard them.',
+      'The server refused changes made offline. Open the note to copy or discard them; '
+          'tap here for folder changes.',
     );
   }
   if (s.conflicts > 0) {
@@ -1232,8 +1293,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 /// ([banner]) on phones, where the app bar has no room left. Nothing while online with
 /// nothing waiting.
 class SyncStatusChip extends StatelessWidget {
-  const SyncStatusChip({super.key, required this.status, this.elsewhere = 0, this.banner = false});
+  const SyncStatusChip({super.key, required this.status, this.elsewhere = 0, this.banner = false, this.onTap});
   final SyncStatus status;
+
+  /// Set while there is something to act on here (refused folder changes, M11a).
+  final VoidCallback? onTap;
 
   /// Changes waiting in other vaults.
   final int elsewhere;
@@ -1246,8 +1310,10 @@ class SyncStatusChip extends StatelessWidget {
     final (icon, label, tip) = shown;
     final scheme = Theme.of(context).colorScheme;
     final color = status.online ? scheme.primary : scheme.error;
+    final tap = onTap;
+    Widget tappable(Widget child) => tap == null ? child : InkWell(onTap: tap, child: child);
     if (banner) {
-      return Tooltip(
+      return tappable(Tooltip(
         message: tip,
         child: Container(
           key: const Key('sync-status'),
@@ -1260,18 +1326,25 @@ class SyncStatusChip extends StatelessWidget {
             Expanded(child: Text(label, overflow: TextOverflow.ellipsis)),
           ]),
         ),
-      );
+      ));
     }
     return Tooltip(
       message: tip,
       child: Padding(
         key: const Key('sync-status'),
         padding: const EdgeInsets.symmetric(horizontal: 8),
-        child: Chip(
-          avatar: Icon(icon, size: 16, color: color),
-          label: Text(label),
-          visualDensity: VisualDensity.compact,
-        ),
+        child: tap == null
+            ? Chip(
+                avatar: Icon(icon, size: 16, color: color),
+                label: Text(label),
+                visualDensity: VisualDensity.compact,
+              )
+            : ActionChip(
+                avatar: Icon(icon, size: 16, color: color),
+                label: Text(label),
+                visualDensity: VisualDensity.compact,
+                onPressed: tap,
+              ),
       ),
     );
   }

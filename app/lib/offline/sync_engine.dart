@@ -142,6 +142,9 @@ const _retryMax = Duration(minutes: 1);
 /// note isn't held).
 const recoveredPath = 'Recovered.md';
 
+/// How long a note made offline and then deleted can still be taken back (R11), in ms.
+const undoGraceMs = 10000;
+
 /// How many `<name> N.md` names a replayed create tries.
 const _maxCreateAttempts = 50;
 
@@ -624,7 +627,8 @@ class VaultSync {
       }
     }
     final basePath = await _serverPath(id);
-    await _update((list) => withDelete(list, id, baseVersion: version, basePath: basePath));
+    await _update((list) => withDelete(list, id,
+        baseVersion: version, basePath: basePath, now: _now().millisecondsSinceEpoch));
     _queued();
     return const Deleted();
   }
@@ -902,9 +906,13 @@ class VaultSync {
   Future<Object?> _replay() async {
     // The stored outbox is the truth (another engine may have changed it).
     _outbox = [...await store.readOutbox()];
-    // Notes created and deleted offline: never sent.
-    if (_outbox.any((e) => e is CreateEntry && e.deleted)) {
-      await _update((list) => list..removeWhere((e) => e is CreateEntry && e.deleted));
+    // Notes created and deleted offline: never sent, dropped once Undo's grace period is
+    // over (R11); until then they wait (phase 0), so Undo still finds them.
+    final now = _now().millisecondsSinceEpoch;
+    bool expired(OutboxEntry e) =>
+        e is CreateEntry && e.deleted && (e.deletedAt == null || now - e.deletedAt! >= undoGraceMs);
+    if (_outbox.any(expired)) {
+      await _update((list) => list..removeWhere(expired));
       final t = tree;
       if (t != null) _emitTree(t);
     }

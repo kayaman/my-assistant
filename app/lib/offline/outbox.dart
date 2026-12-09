@@ -60,6 +60,7 @@ sealed class OutboxEntry {
             path: j['path'] as String,
             body: j['body'] as String,
             deleted: j['deleted'] == true,
+            deletedAt: (j['deletedAt'] as num?)?.toInt(),
             failure: failure,
           ),
         'mkdir' => FolderEntry(op: FolderOp.mkdir, path: j['path'] as String, failure: failure),
@@ -143,7 +144,14 @@ class SaveEntry extends OutboxEntry {
 }
 
 class CreateEntry extends OutboxEntry {
-  const CreateEntry({required this.tempId, required this.path, required this.body, this.deleted = false, this.failure});
+  const CreateEntry({
+    required this.tempId,
+    required this.path,
+    required this.body,
+    this.deleted = false,
+    this.deletedAt,
+    this.failure,
+  });
   final String tempId;
   final String path;
   final String body;
@@ -151,17 +159,30 @@ class CreateEntry extends OutboxEntry {
   /// Deleted before it was sent: never sent, kept only so undo can restore it.
   final bool deleted;
 
+  /// When it was deleted (epoch ms): it is dropped for good only after the undo grace
+  /// period (R11), so an Undo shortly after still finds it.
+  final int? deletedAt;
+
   @override
   final SyncFailure? failure;
 
   @override
   String get noteId => tempId;
 
-  CreateEntry copyWith({String? path, String? body, bool? deleted, SyncFailure? failure}) => CreateEntry(
+  CreateEntry copyWith({
+    String? path,
+    String? body,
+    bool? deleted,
+    int? deletedAt,
+    bool clearDeletedAt = false,
+    SyncFailure? failure,
+  }) =>
+      CreateEntry(
         tempId: tempId,
         path: path ?? this.path,
         body: body ?? this.body,
         deleted: deleted ?? this.deleted,
+        deletedAt: clearDeletedAt ? null : deletedAt ?? this.deletedAt,
         failure: failure ?? this.failure,
       );
 
@@ -172,6 +193,7 @@ class CreateEntry extends OutboxEntry {
         'path': path,
         'body': body,
         if (deleted) 'deleted': true,
+        if (deletedAt != null) 'deletedAt': deletedAt,
         if (failure != null) 'failure': failure!.toJson(),
       };
 }

@@ -164,11 +164,16 @@ void main() {
 
     test('a created note is marked deleted, and undo restores it', () {
       var o = withDelete(const [CreateEntry(tempId: 'local:1', path: 'a.md', body: 'b')], 'local:1',
-          baseVersion: 0, basePath: '');
+          baseVersion: 0, basePath: '', now: 1234);
       expect((o.single as CreateEntry).deleted, isTrue);
+      expect((o.single as CreateEntry).deletedAt, 1234);
       expect(nextToReplay(o, {}), isNull);
+      final json = (o.single as CreateEntry).toJson();
+      expect(json['deletedAt'], 1234);
+      expect((OutboxEntry.fromJson(json)! as CreateEntry).deletedAt, 1234);
       o = withoutDelete(o, 'local:1');
       expect((o.single as CreateEntry).deleted, isFalse);
+      expect((o.single as CreateEntry).deletedAt, isNull);
     });
   });
 

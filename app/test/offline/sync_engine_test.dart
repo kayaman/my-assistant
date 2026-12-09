@@ -1658,6 +1658,52 @@ void main() {
       });
     });
 
+    test('a note made and deleted offline waits out the undo grace period, then is dropped (R11)', () {
+      fakeAsync((async) {
+        var clock = DateTime.fromMillisecondsSinceEpoch(1000000);
+        final e = VaultSync(api: api, store: store, vaultId: 'v1', now: () => clock);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        seed(async, [CreateEntry(tempId: 'local:1', path: 'c.md', body: 'c', deleted: true, deletedAt: 1000000)]);
+        // A replay inside the grace period: kept, so Undo still finds it.
+        clock = clock.add(const Duration(milliseconds: undoGraceMs - 1));
+        sync(async, e);
+        expect((stored(async).single as CreateEntry).deleted, isTrue);
+        // Past it: dropped, never sent.
+        clock = clock.add(const Duration(milliseconds: 1));
+        sync(async, e);
+        expect(stored(async), isEmpty);
+        verifyNever(() => api.createNote(any(), any(), body: any(named: 'body')));
+        e.dispose();
+      });
+    });
+
+    test('undo of a note made offline after a replay inside the grace period brings it back', () {
+      fakeAsync((async) {
+        var clock = DateTime.fromMillisecondsSinceEpoch(5000000);
+        final e = VaultSync(api: api, store: store, vaultId: 'v1', now: () => clock);
+        open(async, e);
+        unawaited(e.syncNow());
+        async.flushMicrotasks();
+        seed(async, [const CreateEntry(tempId: 'local:1', path: 'c.md', body: 'c')]);
+        // Offline: the create waits.
+        when(() => api.createNote(any(), any(), body: any(named: 'body'))).thenThrow(offline);
+        unawaited(e.trash('local:1', 0));
+        async.flushMicrotasks();
+        expect((stored(async).single as CreateEntry).deletedAt, 5000000);
+        clock = clock.add(const Duration(seconds: 5));
+        sync(async, e);
+        bool? undone;
+        e.undoTrash('local:1').then((x) => undone = x);
+        async.flushMicrotasks();
+        expect(undone, isTrue);
+        final back = stored(async).single as CreateEntry;
+        expect((back.deleted, back.deletedAt, back.body), (false, null, 'c'));
+        e.dispose();
+      });
+    });
+
     test('mkdir then a create inside it: folder POST comes first', () {
       fakeAsync((async) {
         final e = started(async);

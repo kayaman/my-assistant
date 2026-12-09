@@ -65,7 +65,10 @@ List<OutboxEntry> withMove(List<OutboxEntry> o, String noteId,
 }
 
 /// A delete: marks the note's record deleted (a bare save is made when there is none).
-List<OutboxEntry> withDelete(List<OutboxEntry> o, String noteId, {required int baseVersion, required String basePath}) {
+/// A delete. A note made offline is only marked, at [now] (epoch ms; default the clock),
+/// so it can be taken back within the undo grace period.
+List<OutboxEntry> withDelete(List<OutboxEntry> o, String noteId,
+    {required int baseVersion, required String basePath, int? now}) {
   final list = [...o];
   final i = _indexOf(list, noteId);
   // Text the server refused for good blocks the note: nothing folds into it (R8).
@@ -73,7 +76,7 @@ List<OutboxEntry> withDelete(List<OutboxEntry> o, String noteId, {required int b
   if (i < 0) {
     list.add(SaveEntry(noteId: noteId, baseVersion: baseVersion, basePath: basePath, deleted: true));
   } else if (list[i] case final CreateEntry c) {
-    list[i] = c.copyWith(deleted: true);
+    list[i] = c.copyWith(deleted: true, deletedAt: now ?? DateTime.now().millisecondsSinceEpoch);
   } else if (list[i] case final SaveEntry s) {
     list[i] = s.copyWith(deleted: true);
   }
@@ -86,7 +89,7 @@ List<OutboxEntry> withoutDelete(List<OutboxEntry> o, String noteId) {
   final i = _indexOf(list, noteId);
   if (i < 0) return list;
   if (list[i] case final CreateEntry c) {
-    list[i] = c.copyWith(deleted: false);
+    list[i] = c.copyWith(deleted: false, clearDeletedAt: true);
   } else if (list[i] case final SaveEntry s) {
     final next = s.copyWith(deleted: false);
     if (_isEmpty(next)) {

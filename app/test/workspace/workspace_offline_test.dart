@@ -332,6 +332,7 @@ void main() {
     for (final label in ['Pin', 'Publish to the web']) {
       expect(menuItem(tester, label).enabled, isFalse, reason: label);
     }
+    expect(find.text(onlineOnlyHint), findsNWidgets(2)); // pin and publish say why
     for (final label in ['Share…', 'Rename or move', 'Move to trash']) {
       expect(menuItem(tester, label).enabled, isTrue, reason: label);
     }
@@ -548,6 +549,98 @@ void main() {
     await tester.pumpAndSettle();
     expect(await storage.vault('u1', 'v1').readOutbox(), isEmpty);
     expect(chip, findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('a refused folder change can always be discarded from the sync chip', (tester) async {
+    await pump(tester);
+    await unmount(tester);
+    await storage.vault('u1', 'v1').writeOutbox(const [
+      FolderEntry(op: FolderOp.mkdir, path: 'Bad', failure: SyncFailure(400, 'invalid_path')),
+    ]);
+    await pump(tester);
+    // The notice times out like any other.
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.text('A folder change couldn’t sync.'), findsNothing);
+    expect(tester.widget<Tooltip>(find.ancestor(of: chip, matching: find.byType(Tooltip)).first).message,
+        contains('folder'));
+    await tester.tap(chip);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('failed-folders')), findsOneWidget);
+    expect(find.text('Bad'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('discard-folder:Bad')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('failed-folders')), findsNothing);
+    expect(await storage.vault('u1', 'v1').readOutbox(), isEmpty);
+    expect(chip, findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('undo of a note made offline and trashed brings it back after a retry tick (R11)', (tester) async {
+    await pump(tester);
+    goOffline();
+    await poll(tester);
+    await tester.tap(find.byKey(const Key('new-note')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Fresh');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('note-editor')), 'made offline');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    final id = (await storage.vault('u1', 'v1').readOutbox()).whereType<CreateEntry>().single.tempId;
+    await noteAction(tester, id, 'Move to trash');
+    await tester.tap(find.widgetWithText(FilledButton, 'Move to trash'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('note:$id')), findsNothing);
+    await tester.pump(const Duration(seconds: 5)); // a retry tick replays meanwhile
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('note:$id')), findsOneWidget);
+    verifyNever(() => api.restoreNote(any(), any()));
+    await openNote(tester, 'Fresh');
+    expect(find.text('made offline'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('undo of a note made offline that is already gone says so (no restore)', (tester) async {
+    await pump(tester);
+    goOffline();
+    await poll(tester);
+    await tester.tap(find.byKey(const Key('new-note')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Fresh');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    final id = (await storage.vault('u1', 'v1').readOutbox()).whereType<CreateEntry>().single.tempId;
+    await noteAction(tester, id, 'Move to trash');
+    // Dropped meanwhile (another engine, or past the grace period).
+    await storage.vault('u1', 'v1').writeOutbox(const []);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Couldn’t undo; the note was already removed.'), findsOneWidget);
+    verifyNever(() => api.restoreNote(any(), any()));
+    await unmount(tester);
+  });
+
+  testWidgets('undo of a trash with unsent text brings the text back', (tester) async {
+    await pump(tester);
+    await openNote(tester, 'Ideas');
+    goOffline();
+    await tester.enterText(find.byKey(const Key('note-editor')), 'Written offline');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    await noteAction(tester, 'n1', 'Move to trash');
+    await tester.tap(find.widgetWithText(FilledButton, 'Move to trash'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('note:n1')), findsNothing);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    await openNote(tester, 'Ideas');
+    expect(find.text('Written offline'), findsOneWidget);
+    expect(find.text('Offline · 1 waiting'), findsOneWidget);
     await unmount(tester);
   });
 

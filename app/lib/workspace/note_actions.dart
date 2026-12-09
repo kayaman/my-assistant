@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 
 import '../api/models.dart';
+import '../providers.dart' show onlineOnlyHint;
 
 /// Why rename, move and trash are off for a note (M11a).
 const blockedHint = 'Resolve this note’s unsent change first';
@@ -43,27 +44,28 @@ class NoteActionsMenu extends StatelessWidget {
       onSelected: onSelected,
       itemBuilder: (_) => [
         if (pinned)
-          PopupMenuItem(value: NoteAction.unpin, enabled: online, child: const Text('Unpin'))
+          _item(NoteAction.unpin, 'Unpin', online, onlineOnlyHint)
         else
-          PopupMenuItem(value: NoteAction.pin, enabled: online, child: const Text('Pin')),
+          _item(NoteAction.pin, 'Pin', online, onlineOnlyHint),
         const PopupMenuItem(value: NoteAction.share, child: Text('Share…')),
         if (published) const PopupMenuItem(value: NoteAction.copyLink, child: Text('Copy public link')),
         // The sheet it opens disables what needs the server.
         const PopupMenuItem(value: NoteAction.download, child: Text('Download…')),
         if (canEdit) ...[
           const PopupMenuDivider(),
-          _item(NoteAction.rename, 'Rename or move', canMove),
+          _item(NoteAction.rename, 'Rename or move', canMove, blockedHint),
           if (published)
-            PopupMenuItem(value: NoteAction.unpublish, enabled: online, child: const Text('Stop publishing'))
+            _item(NoteAction.unpublish, 'Stop publishing', online, onlineOnlyHint)
           else
-            PopupMenuItem(value: NoteAction.publish, enabled: online, child: const Text('Publish to the web')),
-          _item(NoteAction.trash, 'Move to trash', canTrash),
+            _item(NoteAction.publish, 'Publish to the web', online, onlineOnlyHint),
+          _item(NoteAction.trash, 'Move to trash', canTrash, blockedHint),
         ],
       ],
     );
   }
 
-  static PopupMenuItem<NoteAction> _item(NoteAction value, String label, bool enabled) => PopupMenuItem(
+  /// Disabled items say why ([hint]).
+  static PopupMenuItem<NoteAction> _item(NoteAction value, String label, bool enabled, String hint) => PopupMenuItem(
         value: value,
         enabled: enabled,
         child: enabled
@@ -72,7 +74,7 @@ class NoteActionsMenu extends StatelessWidget {
                 contentPadding: EdgeInsets.zero,
                 enabled: false,
                 title: Text(label),
-                subtitle: const Text(blockedHint),
+                subtitle: Text(hint),
               ),
       );
 }
