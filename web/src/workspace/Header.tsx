@@ -179,7 +179,7 @@ function SyncChip({ status }: { status: SyncStatus }) {
   const { text, tone } = syncLabel(status);
   const title =
     tone === 'offline'
-      ? 'You’re offline. Edits and new notes are kept on this device and sync when you’re back.'
+      ? 'Changes made offline are kept on this device and sent when you’re back online.'
       : tone === 'error'
         ? 'The server refused some changes made offline. Open the note to copy or discard them.'
         : status.lastSyncedAt

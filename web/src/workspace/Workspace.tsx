@@ -1,6 +1,6 @@
 import newsreaderFont from '@fontsource-variable/newsreader/files/newsreader-latin-opsz-normal.woff2?url';
 import type { FileMeta, FilesRes, Me, Note, NoteMeta, Tree } from '@notes/core';
-import { roleAtLeast } from '@notes/core';
+import { roleAtLeast, titleFromPath } from '@notes/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, PathTakenError } from '../api';
@@ -11,6 +11,7 @@ import type { LinkContext } from '../editor/livePreview';
 import { FilesSection } from '../files/FilesSection';
 import { useAttachments } from '../files/useAttachments';
 import { newNotePathFor, resolveWikilink } from '../links';
+import { BLOCKED_MESSAGE } from '../offline/sync';
 import { needsServerFor, onlineOnly, shareAction, treeQueryFn } from '../offline/ui';
 import { useSyncEngine, useSyncStatus } from '../offline/useSync';
 import { outline } from '../outline';
@@ -44,6 +45,8 @@ type Dialog =
   | { kind: 'move' }
   /** `changed`: the delete hit a 409 because someone saved the note since it was opened. */
   | { kind: 'delete'; changed?: Note }
+  /** M11a: deleting a note whose text hasn't synced yet discards that text: ask first. */
+  | { kind: 'discardDelete' }
   | { kind: 'history' }
   | { kind: 'switcher'; mode?: PaletteMode }
   | { kind: 'share' }
@@ -272,7 +275,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     return () => clearTimeout(t);
   }, [toast]);
 
-  /** M9: DELETE moves to the trash; Undo restores (and reopens) the note. */
+  /**
+   * M9: DELETE moves to the trash; Undo restores (and reopens) the note. M11a: a delete
+   * still queued is taken back on this device; one already sent comes back from the trash.
+   */
   const undoTrashNote = (id: string, title: string) =>
     setToast({
       text: `Moved “${title}” to the trash.`,
@@ -281,15 +287,17 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         run: () => {
           if (!vaultId) return;
           setToast(undefined);
-          void api
-            .restoreTrashedNote(vaultId, id)
-            .then((meta) => {
-              onMeta(meta);
-              void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
-              openNote(meta.id);
-              if (meta.title !== title) setToast(`Restored as “${meta.title}”.`);
-            })
-            .catch(alertError);
+          void (async () => {
+            if (engine && (await engine.undoTrash(vaultId, id))) {
+              openNote(id);
+              return;
+            }
+            const meta = await api.restoreTrashedNote(vaultId, id);
+            onMeta(meta);
+            void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
+            openNote(meta.id);
+            if (meta.title !== title) setToast(`Restored as “${meta.title}”.`);
+          })().catch(alertError);
         },
       },
     });
@@ -326,18 +334,27 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       },
     });
   };
-  /** Move the open note to the trash; If-Match guards against trashing unseen changes. */
-  const trashNote = async (force = false) => {
-    if (!vaultId || !noteId) return;
-    let version: number | undefined;
-    if (!force) {
+  /**
+   * Move the open note to the trash, through the sync engine (M11a: queued offline). Its
+   * version guards against trashing unseen changes; `changed` is "anyway" after that 409.
+   * Unsent text would be discarded, so that asks first (`confirmed` once answered).
+   */
+  const trashNote = async (opts: { changed?: Note; confirmed?: boolean } = {}) => {
+    if (!vaultId || !noteId || !engine) return;
+    let version = opts.changed?.version;
+    if (version === undefined) {
       // Save pending edits first so our own autosave can't look like someone else's.
       await ctl.current?.flush();
-      version = ctl.current?.current()?.version;
+      version = ctl.current?.current()?.version ?? currentMeta?.version;
+      if (version === undefined) return;
+      if (!opts.confirmed && (await engine.hasUnsentText(vaultId, noteId))) {
+        setDialog({ kind: 'discardDelete' });
+        return;
+      }
     }
-    const r = await api.deleteNote(vaultId, noteId, version);
+    const r = await engine.trash(vaultId, noteId, version);
     if (r.kind === 'conflict') {
-      setDialog({ kind: 'delete', changed: r.conflict.current });
+      setDialog({ kind: 'delete', changed: r.current });
       return;
     }
     ctl.current?.discard();
@@ -350,6 +367,24 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     navigate({ vaultId });
     undoTrashNote(noteId, currentMeta?.title ?? 'the note');
   };
+
+  /** M11a: rename, move and trash wait while the server refuses this note's change. */
+  const [blocked, setBlocked] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a refusal changes the failed count
+  useEffect(() => {
+    if (!engine || !vaultId || !noteId) return setBlocked(false);
+    let live = true;
+    void engine
+      .blocked(vaultId, noteId)
+      .then((b) => live && setBlocked(b))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [engine, vaultId, noteId, syncStatus.failed]);
+  /** Rename, move and trash work offline (M11a), but not on a note with a refused change. */
+  const unlessBlocked = <T extends object>(item: T) =>
+    blocked ? { ...item, disabled: true as const, hint: BLOCKED_MESSAGE } : item;
 
   // Names for "Deleted by …" in the trash.
   const membersQ = useQuery({
@@ -437,6 +472,18 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         const cur = routeRef.current;
         if (e.kind === 'created' && cur.vaultId === e.vaultId && cur.noteId === e.tempId) {
           navigate({ vaultId: e.vaultId, noteId: e.note.id }, { replace: true });
+        } else if (e.kind === 'kept') {
+          setToast(`“${e.note.title}” was changed on another device, so it was kept.`);
+        } else if (e.kind === 'moved' && e.path !== e.requested) {
+          setToast(
+            `“${titleFromPath(e.requested)}” was saved as “${titleFromPath(e.path)}”, because that name was taken.`,
+          );
+        } else if (e.kind === 'recreated') {
+          setToast(
+            `“${e.note.title}” was deleted on another device; your changes were saved as a new note.`,
+          );
+        } else if (e.kind === 'failed' && e.noteId === '') {
+          setToast('A folder change couldn’t sync.');
         } else if (e.kind === 'failed' && cur.noteId !== e.noteId) {
           setToast('Some offline changes couldn’t sync. Open the note to copy or discard them.');
         } else if (e.kind === 'conflict' && cur.noteId !== e.noteId) {
@@ -540,10 +587,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     ? [
         ...(canEdit
           ? [
-              onlineOnly(
-                { label: 'Move or rename…', onSelect: () => setDialog({ kind: 'move' }) },
-                localOnly,
-              ),
+              unlessBlocked({
+                label: 'Move or rename…',
+                onSelect: () => setDialog({ kind: 'move' }),
+              }),
             ]
           : []),
         ...(canEdit
@@ -594,14 +641,11 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         ...(canEdit
           ? [
               { separator: true as const },
-              onlineOnly(
-                {
-                  label: 'Move to trash',
-                  danger: true,
-                  onSelect: () => void trashNote().catch(alertError),
-                },
-                localOnly,
-              ),
+              unlessBlocked({
+                label: 'Move to trash',
+                danger: true,
+                onSelect: () => void trashNote().catch(alertError),
+              }),
             ]
           : []),
       ]
@@ -762,7 +806,6 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             noteId={noteId}
             readOnly={!canEdit}
             sync={engine}
-            offline={localOnly}
             links={links}
             linksKey={linksKey}
             focusTitle={focusTitleFor === noteId}
@@ -911,7 +954,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             const p = raw.replace(/^\/+|\/+$/g, '');
             if (!p) return 'Enter a folder name.';
             if (treeQ.data?.folders.includes(p)) return `“${p}” already exists.`;
-            await api.createFolder(vaultId, { path: p });
+            // M11a: through the engine, so it works offline too.
+            if (engine) await engine.createFolder(vaultId, p);
+            else await api.createFolder(vaultId, { path: p });
             await qc.invalidateQueries({ queryKey: ['tree', vaultId] });
             close();
             return undefined;
@@ -927,7 +972,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           onClose={close}
           onConfirm={async () => {
             try {
-              await api.deleteFolder(vaultId, dialog.path);
+              if (engine) await engine.deleteFolder(vaultId, dialog.path);
+              else await api.deleteFolder(vaultId, dialog.path);
             } catch (e) {
               if (e instanceof ApiError && e.status === 409) {
                 throw new Error(
@@ -974,7 +1020,17 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           confirmLabel="Move to trash anyway"
           danger
           onClose={close}
-          onConfirm={() => trashNote(true)}
+          onConfirm={() => trashNote({ changed: dialog.changed })}
+        />
+      )}
+      {dialog?.kind === 'discardDelete' && vaultId && noteId && (
+        <ConfirmDialog
+          title="Delete this note?"
+          message={<p>This note has changes that haven’t synced yet. Deleting it discards them.</p>}
+          confirmLabel="Move to trash"
+          danger
+          onClose={close}
+          onConfirm={() => trashNote({ confirmed: true })}
         />
       )}
       {dialog?.kind === 'deleteAccount' && <DeleteAccountDialog me={me} onClose={close} />}

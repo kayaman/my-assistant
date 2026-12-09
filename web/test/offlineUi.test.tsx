@@ -136,8 +136,8 @@ describe('online-only actions', () => {
     updatedBy: '',
   });
 
-  function sidebar(offline: boolean) {
-    const vault = vs('v', 'Personal', 'owner');
+  function sidebar(offline: boolean, role: 'owner' | 'viewer' = 'owner') {
+    const vault = vs('v', 'Personal', role);
     return renderToStaticMarkup(
       <QueryClientProvider client={new QueryClient()}>
         <Sidebar
@@ -149,7 +149,7 @@ describe('online-only actions', () => {
           tagFilter={undefined}
           currentNoteId={undefined}
           currentPath={undefined}
-          canEdit
+          canEdit={role !== 'viewer'}
           offline={offline}
           onDaily={noop}
           onView={noop}
@@ -169,17 +169,24 @@ describe('online-only actions', () => {
   const tag = (html: string, needle: string) =>
     [...html.matchAll(/<button[^>]*>/g)].map((m) => m[0]).find((b) => b.includes(needle)) ?? '';
 
-  it('sidebar: folders, tasks and trash are disabled offline; new notes and today’s note are not', () => {
+  it('sidebar: tasks and trash are disabled offline; folders, new notes and today’s note are not', () => {
     const off = sidebar(true);
-    expect(tag(off, 'aria-label="New folder"')).toContain('disabled');
-    expect(tag(off, 'aria-label="New folder"')).toContain(`title="${OFFLINE_HINT}"`);
+    expect(tag(off, 'aria-label="New folder"')).not.toContain('disabled');
     expect(off).toMatch(/<button[^>]*disabled=""[^>]*title="Not available offline"[^>]*>.*?Tasks/);
     expect(off).toMatch(/<button[^>]*disabled=""[^>]*title="Not available offline"[^>]*>.*?Trash/);
-    expect(tag(off, 'aria-label="Delete empty folder Empty"')).toContain('disabled');
+    expect(tag(off, 'aria-label="Delete empty folder Empty"')).not.toContain('disabled');
     expect(off).toMatch(/<button[^>]*class="btn btn-quiet"[^>]*>(?:(?!disabled).)*New note/);
 
     const on = sidebar(false);
     expect(tag(on, 'aria-label="New folder"')).not.toContain('disabled');
+  });
+
+  it('sidebar: viewers get no folder actions, online or offline', () => {
+    for (const offline of [true, false]) {
+      const html = sidebar(offline, 'viewer');
+      expect(tag(html, 'aria-label="New folder"')).toBe('');
+      expect(tag(html, 'aria-label="Delete empty folder Empty"')).toBe('');
+    }
   });
 
   it('vault settings can’t be saved offline (appearance stays local)', () => {
