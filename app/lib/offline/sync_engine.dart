@@ -875,7 +875,10 @@ class VaultSync {
       if (changed && tree != null) _emitTree(tree!);
       // M11b: bring the attachments kept offline in line with the tree, in the background.
       final held = _local?.tree;
-      if (pull && held != null && held.filesListed) unawaited(attachments.reconcile(held.files));
+      // A failure (the device's storage) is tried again after the next sync.
+      if (pull && held != null && held.filesListed) {
+        unawaited(attachments.reconcile(held.files).catchError((Object _) {}));
+      }
     } on UnauthorizedException catch (e) {
       // The session is gone; the auth flow takes over. No more polling until reactivated.
       _stopped = true;
