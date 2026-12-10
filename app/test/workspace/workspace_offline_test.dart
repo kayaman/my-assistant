@@ -378,7 +378,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(menuItem(tester, 'Rename or move').enabled, isFalse);
     expect(menuItem(tester, 'Move to trash').enabled, isFalse);
-    expect(find.text('Resolve this note’s unsent change first'), findsNWidgets(2));
+    expect(menuItem(tester, 'Move to folder…').enabled, isFalse);
+    expect(find.text('Resolve this note’s unsent change first'), findsNWidgets(3));
     await closeMenu(tester);
     await unmount(tester);
   });
