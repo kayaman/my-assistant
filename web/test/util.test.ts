@@ -68,6 +68,12 @@ describe('buildTree', () => {
       expect(projects.children.map((x) => x.name)).toEqual(['deep', 'a']);
     }
   });
+  it('puts the Prompts folder first at the root only', () => {
+    const t = buildTree(['Archive', 'prompts', 'Archive/Prompts'], [n('Archive/Prompts/x.md')]);
+    expect(t.map((x) => x.name)).toEqual(['prompts', 'Archive']);
+    const archive = t[1]!;
+    if (archive.kind === 'folder') expect(archive.children.map((x) => x.name)).toEqual(['Prompts']);
+  });
   it('infers folders missing from the folder list', () => {
     const t = buildTree([], [n('x/y/z.md')]);
     expect(t[0]).toMatchObject({ kind: 'folder', path: 'x' });

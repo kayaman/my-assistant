@@ -1,6 +1,10 @@
 import type { NoteMeta, TreeFile } from '@notes/core';
 import { describe, expect, it, vi } from 'vitest';
-import { folderDeleteSummary, restoreFolderContents, trashFolder } from '../src/workspace/folderDelete';
+import {
+  folderDeleteSummary,
+  restoreFolderContents,
+  trashFolder,
+} from '../src/workspace/folderDelete';
 
 const n = (id: string, path: string) => ({ id, path, title: id }) as NoteMeta;
 const f = (id: string, folder: string) => ({ id, name: `${id}.png`, folder }) as TreeFile;

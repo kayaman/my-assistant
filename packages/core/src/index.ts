@@ -5,5 +5,6 @@ export * from './markdown';
 export * from './members';
 export * from './notetext';
 export * from './paths';
+export * from './prompts';
 export * from './roles';
 export * from './trail';

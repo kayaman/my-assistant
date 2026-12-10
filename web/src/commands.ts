@@ -21,6 +21,8 @@ export type CommandGroup = 'Create' | 'Note' | 'View' | 'Vault' | 'App';
 /** Callbacks the shell supplies. Each is optional: a command without its callback is hidden. */
 export type CommandCallbacks = {
   newNote?: () => void;
+  /** A note in Prompts/ from the starter text. */
+  newPrompt?: () => void;
   newFolder?: () => void;
   daily?: () => void;
   /** "Rename note…" (today's "Move or rename…" dialog). */
@@ -126,6 +128,15 @@ export const COMMANDS: readonly Command[] = [
     needs: 'newNote',
     when: canEdit,
     run: (c) => c.newNote?.(),
+  },
+  {
+    id: 'newPrompt',
+    label: 'New prompt',
+    group: 'Create',
+    keywords: ['create', 'add', 'template', 'saved prompt'],
+    needs: 'newPrompt',
+    when: canEdit,
+    run: (c) => c.newPrompt?.(),
   },
   {
     id: 'newFolder',

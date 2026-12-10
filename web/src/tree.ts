@@ -1,4 +1,4 @@
-import type { NoteMeta, TreeFile } from '@notes/core';
+import { type NoteMeta, PROMPTS_FOLDER, type TreeFile } from '@notes/core';
 
 export type TreeNode =
   | { kind: 'folder'; name: string; path: string; children: TreeNode[] }
@@ -12,7 +12,7 @@ type Folder = Extract<TreeNode, { kind: 'folder' }>;
 
 /**
  * Nest the flat `GET /tree` lists. Folders sort before notes, notes before attachments
- * (M11b), each alphabetically. With `tag`, only notes carrying it are kept, and only folders
+ * (M11b), each alphabetically; the Prompts folder comes first. With `tag`, only notes carrying it are kept, and only folders
  * that contain one.
  */
 export function buildTree(
@@ -66,11 +66,16 @@ export function buildTree(
     }
   }
 
+  // The vault's saved prompts come first: the Prompts folder heads the root.
+  const first = (n: TreeNode) =>
+    n.kind === 'folder' && n.path.toLowerCase() === PROMPTS_FOLDER.toLowerCase() ? 0 : 1;
   const sort = (nodes: TreeNode[]) => {
     nodes.sort((a, b) =>
-      a.kind !== b.kind
-        ? ORDER[a.kind] - ORDER[b.kind]
-        : a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
+      first(a) !== first(b)
+        ? first(a) - first(b)
+        : a.kind !== b.kind
+          ? ORDER[a.kind] - ORDER[b.kind]
+          : a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
     );
     for (const n of nodes) if (n.kind === 'folder') sort(n.children);
   };
