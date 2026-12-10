@@ -6,3 +6,4 @@ export * from './members';
 export * from './notetext';
 export * from './paths';
 export * from './roles';
+export * from './trail';
