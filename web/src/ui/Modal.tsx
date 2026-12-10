@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { Icon } from './Icon';
 
 type Props = {
@@ -16,6 +16,10 @@ type Props = {
  * In-app modal on top of the native <dialog>: focus is trapped, Escape closes, and focus
  * returns to the opener afterwards.
  */
+const noSubscribe = () => () => {};
+const notStatic = () => false;
+const isStatic = () => true;
+
 export function Modal({
   title,
   onClose,
@@ -29,12 +33,18 @@ export function Modal({
   const titleId = useId();
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  // The content mounts only once the dialog is open: an element in a closed <dialog> can't take
+  // focus, so `autoFocus` inside it would be lost to showModal() focusing the Close button.
+  // Rendered to static HTML (no effects, nothing to focus), the content is there at once.
+  const [shown, setShown] = useState(false);
+  const staticRender = useSyncExternalStore(noSubscribe, notStatic, isStatic);
 
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
     const opener = document.activeElement as HTMLElement | null;
     if (!d.open) d.showModal();
+    setShown(true);
     const cancel = (e: Event) => {
       e.preventDefault();
       closeRef.current();
@@ -64,7 +74,7 @@ export function Modal({
             <Icon name="close" />
           </button>
         </header>
-        {children}
+        {(shown || staticRender) && children}
       </div>
     </dialog>
   );
