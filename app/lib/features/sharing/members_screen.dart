@@ -1,6 +1,8 @@
 // Vault sharing (M7). The owner invites, changes roles and removes; everyone else sees the
 // list and can leave. The server orders the list (owner, active by name, invites).
 import 'package:flutter/material.dart';
+
+import '../../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/api.dart';
@@ -33,9 +35,9 @@ String sharingError(Object e) {
         return 'The vault is busy right now. Please try again.';
     }
     if (e.status == 403) return 'Only the vault owner can manage who has access.';
-    return 'Something went wrong (${e.code}). Please try again.';
+    return friendlyError(e);
   }
-  return e.toString();
+  return friendlyError(e);
 }
 
 const _roleLabel = {Role.owner: 'Owner', Role.editor: 'Editor', Role.viewer: 'Viewer'};

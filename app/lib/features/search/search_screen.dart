@@ -3,6 +3,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/models.dart';
@@ -243,7 +245,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text("Couldn't search: $_error", textAlign: TextAlign.center),
+              Text(couldnt('search', _error!), textAlign: TextAlign.center),
               const SizedBox(height: 8),
               FilledButton(onPressed: _run, child: const Text('Try again')),
             ],

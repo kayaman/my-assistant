@@ -269,7 +269,12 @@ void main() {
     );
     await pumpWorkspace(tester, editorVault);
     await failSaves(tester);
+    // M13: the Search button opens the command sheet; full-text search is its "Search in notes".
     await tester.tap(find.byTooltip('Search'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('command-field')), '>search in');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('cmd:searchText')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('search-field')), 'todo');
     await tester.pump(const Duration(milliseconds: 300));

@@ -34,6 +34,7 @@ import '../offline/outbox.dart' show FolderOp, isTempId;
 import '../offline/sync_engine.dart';
 import '../providers.dart';
 import '../settings/app_settings.dart';
+import '../settings/settings_screen.dart' show openSettings;
 import '../theme/app_theme.dart';
 import 'dialogs.dart';
 import 'folder_move.dart';
@@ -42,6 +43,10 @@ import 'history_screen.dart';
 import 'note_actions.dart';
 import 'note_pane.dart';
 import 'note_tree.dart';
+import 'command_sheet.dart';
+import 'commands.dart';
+import 'error_text.dart';
+import 'peek_sheet.dart' show peekExcerpt;
 import 'skeleton.dart';
 import 'trail/rail.dart';
 import 'trail/spine.dart';
@@ -487,7 +492,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         _toast('Couldn’t create “${parseWikilink(raw).target}”: that name is taken.');
       }
     } catch (e) {
-      _toast('Couldn’t create the note: $e');
+      _toast(couldnt('create the note', e));
     }
   }
 
@@ -607,7 +612,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     try {
       tpl = await _readNote(picked.id);
     } catch (e) {
-      return _toast('Couldn’t read the template: $e');
+      return _toast(couldnt('read the template', e));
     }
     if (mounted) await _newNote('', template: tpl);
   }
@@ -646,7 +651,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         try {
           body = applyTemplate((await _readNote(tpl.id)).body, now: now, title: titleFromPath(path));
         } catch (e) {
-          _toast('Couldn’t read the daily template: $e');
+          _toast(couldnt('read the daily template', e));
         }
       }
     }
@@ -659,7 +664,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       final again = tree.notes.where((n) => pathKey(n.path) == pathKey(path)).firstOrNull;
       if (again != null) await _open(again.id);
     } catch (e) {
-      _toast('Couldn’t create today’s note: $e');
+      _toast(couldnt('create today’s note', e));
     }
   }
 
@@ -759,9 +764,9 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     } on PathTakenException {
       _toast('${folderLabel(folder)} already has a file named “${f.name}”.');
     } on NotFoundException catch (e) {
-      _toast(e.code == 'folder_not_found' ? 'That folder no longer exists.' : 'Couldn’t move “${f.name}”: $e');
+      _toast(e.code == 'folder_not_found' ? 'That folder no longer exists.' : couldnt('move “${f.name}”', e));
     } catch (e) {
-      _toast('Couldn’t move “${f.name}”: $e');
+      _toast(couldnt('move “${f.name}”', e));
     }
     if (!mounted) return;
     _refreshTree();
@@ -892,7 +897,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       _toast(
         isNetworkError(e)
             ? 'The connection dropped. If the move had started, it finishes on the server.'
-            : 'Couldn’t move the folder: $e',
+            : couldnt('move the folder', e),
       );
     } finally {
       _folderMoving = false;
@@ -1005,7 +1010,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     } on StateError {
       _toast(blockedHint);
     } catch (e) {
-      _toast('Couldn’t move the note to the trash: $e');
+      _toast(couldnt('move the note to the trash', e));
     }
   }
 
@@ -1026,7 +1031,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       _refreshTree();
       if (restored.path != meta.path) _toast('Restored as “${restored.path}”.');
     } catch (e) {
-      _toast('Couldn’t restore “${meta.title}”: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('restore “${meta.title}”', e));
     }
   }
 
@@ -1085,7 +1090,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     } catch (e) {
       if (seq != _pinSeq) return;
       pins.set(before);
-      _toast('Couldn’t ${pin ? 'pin' : 'unpin'} “${meta.title}”: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('${pin ? 'pin' : 'unpin'} “${meta.title}”', e));
     }
   }
 
@@ -1096,7 +1101,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       await ref.read(copyTextProvider)(r.url);
       _toast('Published. Anyone with the link can read it; link copied.');
     } catch (e) {
-      _toast('Couldn’t publish “${meta.title}”: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('publish “${meta.title}”', e));
     }
   }
 
@@ -1106,7 +1111,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       _refreshTree();
       _toast('“${meta.title}” is no longer published. The old link stops working.');
     } catch (e) {
-      _toast('Couldn’t stop publishing: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('stop publishing', e));
     }
   }
 
@@ -1130,7 +1135,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       final text = meta.id == _openId && pane != null ? pane.text : null;
       await share(text ?? (await _readNote(meta.id)).body, subject: meta.title);
     } catch (e) {
-      _toast('Couldn’t share “${meta.title}”: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('share “${meta.title}”', e));
     }
   }
 
@@ -1143,7 +1148,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       final text = meta.id == _openId && pane != null ? pane.text : null;
       body = text ?? (await _readNote(meta.id)).body;
     } catch (e) {
-      return _toast('Couldn’t read “${meta.title}”: ${e is ApiException ? e.code : e}');
+      return _toast(couldnt('read “${meta.title}”', e));
     }
     if (!mounted) return;
     final format = await showNoteDownloadSheet(
@@ -1294,7 +1299,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         );
         _refreshTree();
       } else {
-        _toast('Couldn’t delete the folder: $e');
+        _toast(couldnt('delete the folder', e));
       }
     }
   }
@@ -1355,7 +1360,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     _closeDrawers();
     final open = widget.onOpenCommands;
     if (open != null) return open(context, this);
-    _openSearch();
+    _openCommandSheet();
   }
 
   /// An attachment tapped in the tree: like the Files screen (the device's copy first).
@@ -1367,7 +1372,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     try {
       await openAttachment(ref, _vault.id, meta);
     } catch (e) {
-      _toast('Couldn’t open “${f.name}”: $e');
+      _toast(couldnt('open “${f.name}”', e));
     }
   }
 
@@ -1386,7 +1391,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
             : 'Attachments in $where are no longer kept on this device.',
       );
     } catch (e) {
-      _toast('Couldn’t change what is kept offline: $e');
+      _toast(couldnt('change what is kept offline', e));
     }
   }
 
@@ -1415,6 +1420,103 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         ),
       ),
     );
+  }
+
+  /* ── M13: command sheet and desktop shortcuts (wiring) ── */
+
+  /// The registry's view of the workspace. The trail callbacks (focus, read, open beside,
+  /// close column, go to heading) and switchVault come with the M13 shell.
+  CommandCtx _commandCtx() {
+    final id = _openId;
+    final meta = id == null ? null : _metaOf(id);
+    final tree = ref.read(treeProvider(_vault.id)).value;
+    final folder = meta == null ? '' : parentFolder(meta.path);
+    final held = _sync != null && (tree?.filesListed ?? false)
+        ? ref.read(attachmentStateProvider(_vault.id)).value ?? const AttachmentState()
+        : null;
+    final kept = held?.keeps(folder);
+    final settings = ref.read(settingsProvider.notifier);
+    VoidCallback? onNote(void Function(NoteMeta m) f) => meta == null ? null : () => f(meta);
+    return CommandCtx(
+      role: _vault.role,
+      offline: !_online,
+      noteId: meta?.id,
+      noteTitle: meta?.title,
+      pinned: meta != null && _pins.contains(meta.id),
+      published: meta?.publicToken != null,
+      blocked: meta != null && (_sync?.isBlocked(meta.id) ?? false),
+      keptOffline: meta == null ? null : kept,
+      keptVia: kept == true && !held!.marked(folder) ? parentFolder(folder) : null,
+      themeMode: ref.read(settingsProvider).themeMode,
+      apple: isApplePlatform,
+      newNote: () => _newNote(''),
+      newFromTemplate: _newFromTemplate,
+      newFolder: () => _newFolder(''),
+      daily: _openDaily,
+      rename: onNote(_rename),
+      moveTo: onNote(_pickFolderForNote),
+      togglePin: onNote((m) => _setPinned(m, !_pins.contains(m.id))),
+      trash: onNote(_trash),
+      share: onNote(_share),
+      download: onNote(_download),
+      copyLink: onNote(_copyLink),
+      togglePublish: onNote((m) => m.publicToken != null ? _unpublish(m) : _publish(m)),
+      history: _openHistory,
+      toggleKeptOffline: kept == null ? null : () => _keepOffline(folder, !kept),
+      searchText: _openSearch,
+      files: _openFiles,
+      tasks: () => _onVaultAction(_VaultAction.tasks),
+      openTrash: () => _onVaultAction(_VaultAction.trash),
+      shareVault: () => _onVaultAction(_VaultAction.members),
+      exportVault: () => _onVaultAction(_VaultAction.export),
+      importVault: () => _onVaultAction(_VaultAction.import),
+      setTheme: settings.setThemeMode,
+      settings: () => openSettings(context, vault: _vault),
+      toggleFocus: id == null ? null : toggleFocus,
+      toggleRead: id == null ? null : toggleRead,
+      openBeside: id == null ? null : _pickNoteBeside,
+      closeColumn: id == null ? null : () => closeColumn(),
+      goToHeading: id == null ? null : () => goToHeading(),
+      showShortcuts: () => showShortcutsDialog(context, commands: buildCommands(_commandCtx()), apple: isApplePlatform),
+    );
+  }
+
+  /// "Open link beside…": pick a note; it opens as a new column after the trail.
+  Future<void> _pickNoteBeside() {
+    final ctx = _commandCtx();
+    return showCommandSheet(
+      context,
+      notes: _notes,
+      recent: ref.read(settingsProvider).recentIn(_vault.id),
+      commands: const [],
+      ctx: ctx,
+      onOpen: openBeside,
+    );
+  }
+
+  Future<void> _openCommandSheet() {
+    final ctx = _commandCtx();
+    return showCommandSheet(
+      context,
+      notes: _notes,
+      recent: ref.read(settingsProvider).recentIn(_vault.id),
+      commands: buildCommands(ctx),
+      ctx: ctx,
+      onOpen: _open,
+    );
+  }
+
+  Widget _withCommands(Widget child) => CommandShortcuts(
+        ctx: _commandCtx(),
+        onPalette: _openCommands,
+        enabled: isDesktopPlatform,
+        child: child,
+      );
+
+  /// Link previews read the local copy first (offline too), then the server.
+  Future<String> _peekExcerpt(String raw) async {
+    final hit = resolveNoteLink(raw, _notes, _pathOfColumn(_trail.active));
+    return hit == null ? '' : peekExcerpt(_readNote(hit.id));
   }
 
   /* ── layout ── */
@@ -1661,6 +1763,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
           onPreviewChanged: (on) => ref.read(readModeProvider.notifier).set(id, on),
           isResolved: (raw) => _isResolvedFrom(i, raw),
           onWikilink: _openTarget,
+          peek: _peekExcerpt,
           onMeta: _onMeta,
           onLinksChanged: _onLinksChanged,
           onMissing: _onMissing,
@@ -1868,7 +1971,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         child: _sidebar(online),
       ),
     );
-    return Scaffold(
+    return _withCommands(Scaffold(
       key: _scaffoldKey,
       backgroundColor: t.bg,
       body: Row(
@@ -1944,7 +2047,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
           ),
         ],
       ),
-    );
+    ));
   }
 
   Widget _phone(Trail trail, bool online, Widget? banner) {

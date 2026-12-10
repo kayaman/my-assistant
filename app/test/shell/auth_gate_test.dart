@@ -9,6 +9,7 @@ import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
 import 'package:notes_app/app.dart';
 import 'package:notes_app/auth/auth.dart';
+import 'package:notes_app/auth/oauth.dart' show AuthException;
 import 'package:notes_app/offline/offline_store.dart';
 import 'package:notes_app/offline/outbox.dart';
 import 'package:notes_app/providers.dart';
@@ -62,7 +63,7 @@ void main() {
 
   testWidgets('sign-in failure shows the error', (t) async {
     when(() => auth.current).thenReturn(const SignedOut());
-    when(() => auth.signIn()).thenThrow(Exception('Sign-in timed out.'));
+    when(() => auth.signIn()).thenThrow(const AuthException('Sign-in timed out.'));
     await t.pumpWidget(app());
     await t.pumpAndSettle();
     await t.tap(find.text('Sign in with Google'));

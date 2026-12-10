@@ -701,7 +701,12 @@ void main() {
     await pump(tester);
     goOffline();
     await poll(tester);
+    // M13: the Search button opens the command sheet; full-text search is its "Search in notes".
     await tester.tap(find.byTooltip('Search'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('command-field')), '>search in');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('cmd:searchText')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'ide');
     await tester.pump(searchDebounce);
@@ -822,7 +827,8 @@ void main() {
 
     await openNote(tester, 'Ideas');
     expect(find.textContaining('couldn’t be saved'), findsOneWidget);
-    expect(find.textContaining('413'), findsOneWidget);
+    expect(find.textContaining('it is too large'), findsOneWidget);
+    expect(find.textContaining('413'), findsNothing); // no raw status codes (M13)
     expect(find.text('Too big text'), findsOneWidget);
     // Nothing more joins it: the editor is read-only until it is copied or discarded.
     expect(tester.widget<TextField>(find.byKey(const Key('note-editor'))).readOnly, isTrue);

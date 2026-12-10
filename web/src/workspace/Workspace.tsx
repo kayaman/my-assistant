@@ -102,7 +102,7 @@ type Dialog =
   /** M13: "Go to heading" (was the right panel's outline). */
   | { kind: 'outline' }
   | { kind: 'history' }
-  | { kind: 'switcher'; mode?: PaletteMode }
+  | { kind: 'switcher'; mode?: PaletteMode; beside?: boolean }
   | { kind: 'share' }
   | { kind: 'deleteAccount' }
   | { kind: 'settings' }
@@ -1049,7 +1049,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       settings: () => setDialog({ kind: 'settings' }),
       toggleFocus,
       toggleRead,
-      openBeside: noteId ? () => openNote(noteId, { beside: true }) : undefined,
+      // "Open link beside…": pick a note; it opens as a new column after the trail.
+      openBeside: noteId ? () => setDialog({ kind: 'switcher', beside: true }) : undefined,
       goToHeading: headings.length ? () => setDialog({ kind: 'outline' }) : undefined,
       closeColumn: hasColumn ? () => closeColumn() : undefined,
     },
@@ -1485,7 +1486,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             notes={notes}
             recent={recentIds.vaultId === vaultId ? recentIds.ids : []}
             canCreate={canEdit}
-            onOpen={openNote}
+            onOpen={(id) => openNote(id, dialog.beside ? { beside: true } : undefined)}
             onCreate={(q) => void createNoteAt(newNotePathFor(q)).catch(alertError)}
             templatesFolder={vault?.settings.templatesFolder}
             onTemplate={(template) => setDialog({ kind: 'fromTemplate', template })}

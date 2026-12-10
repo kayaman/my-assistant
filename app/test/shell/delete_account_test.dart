@@ -165,7 +165,7 @@ void main() {
     await tapVisible(t, deleteButton());
     await t.pumpAndSettle();
 
-    expect(find.textContaining('Could not delete'), findsOneWidget);
+    expect(find.textContaining('Couldn’t delete your account'), findsOneWidget);
     expect(find.text('Try again'), findsOneWidget);
     verifyNever(() => auth.signOut(accountDeleted: true));
 

@@ -1,6 +1,8 @@
 // Version history of one note: list, read-only preview, restore (editor+).
 // Port of web/src/workspace/HistoryDrawer.tsx.
 import 'package:flutter/material.dart';
+
+import 'error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/models.dart';
@@ -50,7 +52,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
     try {
       err = await widget.onRestore(v);
     } catch (e) {
-      err = 'Couldn’t restore: $e';
+      err = couldnt('restore', e);
     }
     if (!mounted) return;
     setState(() => _busy = false);
@@ -75,7 +77,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
       body: FutureBuilder<List<HistoryEntry>>(
         future: _versions,
         builder: (context, snap) {
-          if (snap.hasError) return Center(child: Text('Couldn’t load the history: ${snap.error}'));
+          if (snap.hasError) return Center(child: Text(couldnt('load the history', snap.error!)));
           final versions = snap.data;
           if (versions == null) return const Center(child: CircularProgressIndicator());
           if (versions.isEmpty) return const Center(child: Text('No versions yet.'));

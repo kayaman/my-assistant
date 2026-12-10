@@ -1,5 +1,7 @@
 // Signed-in home: loads /me, then the vault picker, or the only vault directly.
 import 'package:flutter/material.dart';
+
+import '../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
@@ -95,7 +97,7 @@ class _LoadError extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final detail = error is ApiException ? (error as ApiException).code : '$error';
+    final detail = friendlyError(error);
     return Scaffold(
       body: Center(
         child: Padding(

@@ -117,7 +117,7 @@ void main() {
     await tester.enterText(find.byKey(const Key('search-field')), 'x');
     await tester.pump(searchDebounce);
     await tester.pump();
-    expect(find.textContaining("Couldn't search"), findsOneWidget);
+    expect(find.textContaining('Couldn’t search'), findsOneWidget);
 
     await tester.tap(find.text('Try again'));
     await tester.pump();

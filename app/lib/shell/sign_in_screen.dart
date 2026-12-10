@@ -2,10 +2,11 @@
 // Apple's HIG wants its button at least as prominent as the others, so on iOS/macOS it goes
 // first; elsewhere Google (the primary provider) leads.
 import 'package:flutter/material.dart';
+
+import '../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../auth/auth.dart';
-import '../auth/oauth.dart';
 import '../providers.dart';
 import '../theme/brand_mark.dart';
 
@@ -33,7 +34,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
       await ref.read(authProvider).signIn(provider: provider);
       // On success the AuthGate swaps this screen out.
     } catch (e) {
-      if (mounted) setState(() => _error = e is AuthException ? e.message : '$e');
+      if (mounted) setState(() => _error = friendlyError(e));
     } finally {
       if (mounted) setState(() => _busy = null);
     }

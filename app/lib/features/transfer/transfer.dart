@@ -7,6 +7,8 @@ import 'dart:async';
 
 import 'package:file_picker/file_picker.dart' as fp;
 import 'package:flutter/material.dart';
+
+import '../../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/api.dart';
@@ -85,7 +87,7 @@ Future<void> importVault(BuildContext context, WidgetRef ref, VaultSummary vault
   try {
     zip = await ref.read(pickZipProvider)();
   } catch (e) {
-    messenger.showSnackBar(SnackBar(content: Text('Couldn’t open the file picker: $e')));
+    messenger.showSnackBar(SnackBar(content: Text(couldnt('open the file picker', e))));
     return;
   }
   if (zip == null || !context.mounted) return;
@@ -173,7 +175,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
     } on UnauthorizedException {
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
-      if (mounted) setState(() => _error = e is ApiException ? jobErrorText(e.code) : 'Something went wrong: $e');
+      if (mounted) setState(() => _error = e is ApiException ? jobErrorText(e.code) : friendlyError(e));
     }
   }
 
@@ -181,7 +183,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
     try {
       await ref.read(openUrlProvider)(Uri.parse(url));
     } catch (e) {
-      if (mounted) setState(() => _error = 'Couldn’t open the download: $e');
+      if (mounted) setState(() => _error = couldnt('open the download', e));
     }
   }
 

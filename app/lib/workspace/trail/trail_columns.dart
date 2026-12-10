@@ -314,16 +314,20 @@ class _LinkedFromState extends ConsumerState<LinkedFrom> {
                 : canOpen
                 ? () => setState(() => _open = !_open)
                 : null,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: NotesTokens.space5, vertical: NotesTokens.space3),
-              child: Row(
-                children: [
-                  Icon(Icons.subdirectory_arrow_left, size: 16, color: t.muted),
-                  const SizedBox(width: NotesTokens.space2),
-                  Expanded(child: Text(label, style: style)),
-                  if (links is AsyncError) Text('Try again', style: style.copyWith(color: t.accent)),
-                  if (canOpen) Icon(_open ? Icons.expand_more : Icons.expand_less, size: 18, color: t.muted),
-                ],
+            // At least 48 high: it is a tap target.
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: NotesTokens.space5, vertical: NotesTokens.space3),
+                child: Row(
+                  children: [
+                    Icon(Icons.subdirectory_arrow_left, size: 16, color: t.muted),
+                    const SizedBox(width: NotesTokens.space2),
+                    Expanded(child: Text(label, style: style)),
+                    if (links is AsyncError) Text('Try again', style: style.copyWith(color: t.accent)),
+                    if (canOpen) Icon(_open ? Icons.expand_more : Icons.expand_less, size: 18, color: t.muted),
+                  ],
+                ),
               ),
             ),
           ),

@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
@@ -21,8 +23,8 @@ class VaultPicker extends ConsumerWidget {
       // The AuthGate is already returning to sign-in.
     } catch (e) {
       if (context.mounted) {
-        final msg = e is ApiException ? e.code : '$e';
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not create the vault ($msg).')));
+        final msg = couldnt('create the vault', e);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       }
     }
   }

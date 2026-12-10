@@ -2,6 +2,8 @@
 // open/download (the device's copy first), copy embed, move to a folder, delete (editor+).
 import 'package:file_picker/file_picker.dart' as fp;
 import 'package:flutter/material.dart';
+
+import '../../workspace/error_text.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -154,7 +156,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     try {
       picked = await ref.read(pickFileProvider)();
     } catch (e) {
-      if (mounted) _snack("Couldn't open the file picker: $e");
+      if (mounted) _snack(couldnt('open the file picker', e));
       return;
     }
     if (picked == null || !mounted) return;
@@ -173,11 +175,11 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
         _snack(folder.isEmpty ? 'A file named “$name” already exists.' : '$folder already has a file named “$name”.');
       }
     } on NotFoundException catch (e) {
-      if (mounted) _snack(e.code == 'folder_not_found' ? 'The folder “$folder” no longer exists.' : 'Upload failed: $e');
+      if (mounted) _snack(e.code == 'folder_not_found' ? 'The folder “$folder” no longer exists.' : couldnt('upload the file', e));
     } on ForbiddenException {
       if (mounted) _snack('You need editor access to upload files.');
     } catch (e) {
-      if (mounted) _snack('Upload failed: $e');
+      if (mounted) _snack(couldnt('upload the file', e));
     } finally {
       if (mounted) setState(() => _uploading = null);
       _refresh(container, _vaultId);
@@ -188,7 +190,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     try {
       await openAttachment(ref, _vaultId, f, download: download);
     } catch (e) {
-      if (mounted) _snack("Couldn't open “${f.name}”: $e");
+      if (mounted) _snack(couldnt('open “${f.name}”', e));
     }
   }
 
@@ -218,9 +220,9 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     } on PathTakenException {
       if (mounted) _snack('${folderLabel(to)} already has a file named “${f.name}”.');
     } on NotFoundException catch (e) {
-      if (mounted) _snack(e.code == 'folder_not_found' ? 'That folder no longer exists.' : "Couldn't move “${f.name}”: $e");
+      if (mounted) _snack(e.code == 'folder_not_found' ? 'That folder no longer exists.' : couldnt('move “${f.name}”', e));
     } catch (e) {
-      if (mounted) _snack("Couldn't move “${f.name}”: $e");
+      if (mounted) _snack(couldnt('move “${f.name}”', e));
     }
     _refresh(container, _vaultId);
   }
@@ -243,7 +245,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                   final restored = await api.restoreFile(_vaultId, f.id);
                   if (mounted && restored.name != f.name) _snack('Restored as “${restored.name}”.');
                 } catch (e) {
-                  if (mounted) _snack("Couldn't restore “${f.name}”: $e");
+                  if (mounted) _snack(couldnt('restore “${f.name}”', e));
                 }
                 _refresh(container, _vaultId);
               },
@@ -251,7 +253,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
           ));
       }
     } catch (e) {
-      if (mounted) _snack("Couldn't move “${f.name}” to the trash: $e");
+      if (mounted) _snack(couldnt('move “${f.name}” to the trash', e));
     }
     _refresh(container, _vaultId);
   }
@@ -325,7 +327,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                 error: (e, _) => _scrollable(Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(online ? "Couldn't load the attachments: $e" : 'Attachments are $onlineOnlyHint.',
+                    Text(online ? couldnt('load the attachments', e) : 'Attachments are $onlineOnlyHint.',
                         textAlign: TextAlign.center),
                     if (online) ...[
                       const SizedBox(height: 8),

@@ -51,6 +51,7 @@ class NotePane extends ConsumerStatefulWidget {
     this.initialPreview = false,
     this.onPreviewChanged,
     this.guardPop = true,
+    this.peek,
   });
 
   /// M13: the trail column this pane is in (1-based), shown in its header.
@@ -92,6 +93,9 @@ class NotePane extends ConsumerStatefulWidget {
 
   /// M10: the note, created offline under [oldId], now has its server id (`note.id`).
   final void Function(String oldId, Note note)? onRemapped;
+
+  /// M13: the start of the note a raw wikilink points at, for link previews.
+  final Future<String> Function(String raw)? peek;
 
   @override
   ConsumerState<NotePane> createState() => NotePaneState();
@@ -615,6 +619,7 @@ class NotePaneState extends ConsumerState<NotePane> {
                     body: _saver?.text ?? note.body,
                     isResolved: widget.isResolved,
                     onWikilink: widget.onWikilink,
+                    peek: widget.peek,
                     onToggleTask: readOnly || _saver == null ? null : _onPreviewToggle,
                   ),
                 )
@@ -767,7 +772,7 @@ class SyncFailedBar extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(
             child: Text(
-              '$what couldn’t be saved to the server: $_why ($status $code). '
+              '$what couldn’t be saved to the server: $_why. '
               'Copy the text to keep it, or discard it.',
               style: TextStyle(color: scheme.onErrorContainer),
             ),

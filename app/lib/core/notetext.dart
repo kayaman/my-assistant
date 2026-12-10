@@ -212,3 +212,82 @@ List<String> embedTargets(String body) {
   }
   return out;
 }
+
+/* ── preview excerpt (M13) ── */
+
+/// The lines after a leading frontmatter block (`---` … `---` or `...`); an unterminated
+/// block is not frontmatter. Port of splitNoteFrontmatter in packages/core/src/markdown.ts.
+List<String> _withoutFrontmatter(List<String> lines) {
+  if (lines.isEmpty || lines.first.trimRight() != '---') return lines;
+  for (var i = 1; i < lines.length; i++) {
+    final l = lines[i].trimRight();
+    if (l == '---' || l == '...') return lines.sublist(i + 1);
+  }
+  return lines;
+}
+
+final _headingMarks = RegExp(r'^\s{0,3}#{1,6}\s+');
+final _closingHeadingMarks = RegExp(r'\s#+\s*$');
+final _quoteMarks = RegExp(r'^(\s*>)+\s?');
+final _bulletMarks = RegExp(r'^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?');
+final _rule = RegExp(r'^\s*([-*_])(\s*\1){2,}\s*$');
+final _embedAny = RegExp(r'!\[\[[^\]\n]*\]\]');
+final _image = RegExp(r'!\[[^\]\n]*\]\([^)\n]*\)');
+final _wikilinkAny = RegExp(r'\[\[([^\]\[\n]*)\]\]');
+final _mdLink = RegExp(r'\[([^\]\n]*)\]\([^)\n]*\)');
+final _strongEtc = RegExp(r'\*\*|__|~~|`');
+final _singleEmphasis = RegExp(r'(^|[\s(])[*_]([^*_\s][^*_]*?)[*_](?=[\s).,;:!?]|$)');
+final _space = RegExp(r'\s+');
+final _trailingPunct = RegExp(r'[\s.,;:!?-]+$');
+
+final _blockStart = RegExp(r'^\s{0,3}#{1,6}\s|^\s*(?:[-*+]|\d+[.)])\s');
+final _endsSentence = RegExp(r'[.!?:;…]\s*$');
+
+/// One line of a preview without its markup. Headings and list items are separate thoughts:
+/// they end with a full stop so they don't run into the next line once newlines collapse.
+String _excerptLine(String line) {
+  final plain = line
+      .replaceFirst(_headingMarks, '')
+      .replaceFirst(_closingHeadingMarks, '')
+      .replaceFirst(_quoteMarks, '')
+      .replaceFirst(_bulletMarks, '')
+      .replaceFirst(_rule, '');
+  final block = _blockStart.hasMatch(line);
+  return block && plain.trim().isNotEmpty && !_endsSentence.hasMatch(plain) ? '${plain.trimRight()}.' : plain;
+}
+
+/// M13 link previews: the start of a note as plain text, at most [max] characters (plus an
+/// ellipsis when cut, on a word boundary). Frontmatter, fenced code, embeds and Markdown
+/// markup (headings, lists, tasks, quotes, emphasis, links) are dropped; whitespace
+/// collapses. Port of previewExcerpt in packages/core/src/notetext.ts; keep them in step.
+String previewExcerpt(String markdown, int max) {
+  final lines = [for (final l in _withoutFrontmatter(markdown.split('\n'))) _stripCr(l)];
+  final inFence = fenceMask(lines);
+  final kept = <String>[
+    for (var i = 0; i < lines.length; i++)
+      if (!inFence[i]) _excerptLine(lines[i]),
+  ];
+  final text = kept
+      .join(' ')
+      .replaceAll(_embedAny, '')
+      .replaceAll(_image, '')
+      .replaceAllMapped(_wikilinkAny, (m) {
+        final parts = (m[1] ?? '').split('|');
+        final alias = parts.length > 1 ? parts[1].trim() : '';
+        if (alias.isNotEmpty) return alias;
+        final target = parts[0].split('#');
+        final name = target[0].trim();
+        final heading = target.length > 1 ? target[1] : '';
+        return heading.isNotEmpty ? '$name › ${heading.trim()}' : name;
+      })
+      .replaceAllMapped(_mdLink, (m) => m[1] ?? '')
+      .replaceAll(_strongEtc, '')
+      .replaceAllMapped(_singleEmphasis, (m) => '${m[1]}${m[2]}')
+      .replaceAll(_space, ' ')
+      .trim();
+  if (text.length <= max) return text;
+  final cut = text.substring(0, max + 1);
+  final space = cut.lastIndexOf(' ');
+  final head = space > 0 ? cut.substring(0, space) : text.substring(0, max);
+  return '${head.replaceFirst(_trailingPunct, '')}…';
+}

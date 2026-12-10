@@ -59,5 +59,6 @@ describe('previewExcerpt', () => {
       'Milestones. Auth and vaults. Notes API. Done!',
     );
     expect(previewExcerpt('## Why?\n- yes: really\n', 240)).toBe('Why? yes: really.');
+    expect(previewExcerpt('# Head #\r\n***\r\nText', 240)).toBe('Head. Text');
   });
 });

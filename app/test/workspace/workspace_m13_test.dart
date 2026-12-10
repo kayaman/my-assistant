@@ -289,7 +289,12 @@ void main() {
 
   testWidgets('desktop search opens as a dialog over the trail', (tester) async {
     await pump(tester);
+    // M13: the Search button opens the command sheet; full-text search is its "Search in notes".
     await tester.tap(find.byTooltip('Search'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('command-field')), '>search in');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('cmd:searchText')));
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsOneWidget);
     expect(find.byKey(const Key('search-field')), findsOneWidget);

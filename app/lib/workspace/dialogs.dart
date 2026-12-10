@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'error_text.dart';
+
 /// A one-field form. [onSubmit] resolves with an error to show inline, or null to close.
 /// Resolves true when submitted successfully.
 Future<bool> showPromptDialog(
@@ -66,7 +68,7 @@ class _PromptDialogState extends State<_PromptDialog> {
     try {
       err = await widget.onSubmit(_ctl.text);
     } catch (e) {
-      err = 'Something went wrong: $e';
+      err = friendlyError(e);
     }
     if (!mounted) return;
     if (err == null) {

@@ -46,12 +46,21 @@ vi.mock('../src/editor/Editor', () => ({
   ),
 }));
 // The palette is another agent's; a stand-in reads the trail commands from inside the workspace.
+// The palette's last props, so a test can run its commands and pick a note.
+const palette = vi.hoisted(() => ({
+  props: undefined as
+    | { onOpen: (id: string) => void; commands?: { id: string; run: () => void }[] }
+    | undefined,
+}));
 vi.mock('../src/workspace/QuickSwitcher', () => ({
-  QuickSwitcher: () => (
-    <div className="fake-palette">
-      <Spy />
-    </div>
-  ),
+  QuickSwitcher: (props: NonNullable<typeof palette.props>) => {
+    palette.props = props;
+    return (
+      <div className="fake-palette">
+        <Spy />
+      </div>
+    );
+  },
 }));
 vi.mock('../src/api', async (orig) => {
   const real = await orig<typeof import('../src/api')>();
@@ -445,6 +454,20 @@ describe('focus and read mode', () => {
     await act(async () => commands?.closeColumn());
     await settle();
     expect(stored()).toEqual({ ids: ['n2'], active: 0, win: 0 });
+  });
+
+  it('"Open link beside…" asks for a note and opens it as a new last column', async () => {
+    await render(fakeEngine(), '/v/v/n/n2');
+    await key('k', { ctrlKey: true });
+    const beside = palette.props?.commands?.find((c) => c.id === 'openBeside');
+    if (!beside) throw new Error('no "Open link beside…" command');
+    await act(async () => beside.run());
+    await settle();
+    expect(document.querySelector('.fake-palette')).not.toBeNull();
+    expect(stored()).toEqual({ ids: ['n2'], active: 0, win: 0 });
+    await act(async () => palette.props?.onOpen('n4'));
+    await settle();
+    expect(stored()).toEqual({ ids: ['n2', 'n4'], active: 1, win: 0 });
   });
 });
 
