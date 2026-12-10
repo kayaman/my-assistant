@@ -14,6 +14,8 @@ type Props = {
   sync: SyncStatus;
   /** M11a: set while folder changes the server refused wait: the chip opens their list. */
   onFailedFolders?: () => void;
+  /** M12: a folder move job is running: the chip says "Moving folder…". */
+  movingFolder?: boolean;
   /** M9: the open note is published at /p/<token>. */
   published?: boolean;
   onPublished?: () => void;
@@ -93,7 +95,11 @@ export function Header(props: Props) {
       )}
 
       <SaveStatus status={props.status} online={online} onRetry={props.onRetrySave} />
-      <SyncChip status={props.sync} onFailedFolders={props.onFailedFolders} />
+      <SyncChip
+        status={props.sync}
+        movingFolder={props.movingFolder}
+        onFailedFolders={props.onFailedFolders}
+      />
 
       <div className="topbar-actions">
         <button
@@ -182,12 +188,14 @@ function SaveStatus({
  */
 function SyncChip({
   status,
+  movingFolder,
   onFailedFolders,
 }: {
   status: SyncStatus;
+  movingFolder?: boolean;
   onFailedFolders?: () => void;
 }) {
-  const { text, tone } = syncLabel(status);
+  const { text, tone } = syncLabel(status, { movingFolder });
   const folders = onFailedFolders ? ' Click here for folder changes.' : '';
   const title =
     tone === 'offline'

@@ -1,6 +1,6 @@
 import newsreaderFont from '@fontsource-variable/newsreader/files/newsreader-latin-opsz-normal.woff2?url';
 import type { FileMeta, Me, Note, NoteMeta, Tree } from '@notes/core';
-import { roleAtLeast, titleFromPath } from '@notes/core';
+import { parentFolder as dirname, roleAtLeast, titleFromPath } from '@notes/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, PathTakenError } from '../api';
@@ -10,8 +10,15 @@ import { downloadItems, downloadMarkdown, downloadZip, printNote } from '../down
 import type { LinkContext } from '../editor/livePreview';
 import { FilesSection } from '../files/FilesSection';
 import { folderLabel, moveErrorText, noteFolderOf } from '../files/fileList';
-import { MoveFileDialog } from '../files/MoveFileDialog';
 import { useAttachments } from '../files/useAttachments';
+import {
+  type MoveItem,
+  movedFolderPath,
+  movedNotePath,
+  nameOfItem,
+  renameTarget,
+  skippedText,
+} from '../folderMove';
 import { newNotePathFor, resolveWikilink } from '../links';
 import { BLOCKED_MESSAGE } from '../offline/sync';
 import { needsServerFor, onlineOnly, shareAction, treeQueryFn } from '../offline/ui';
@@ -28,6 +35,7 @@ import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { type FailedFolder, FailedFoldersDialog } from './FailedFoldersDialog';
 import { Header } from './Header';
 import { HistoryDrawer } from './HistoryDrawer';
+import { MoveToFolderDialog } from './MoveToFolderDialog';
 import { type NoteController, NotePane } from './NotePane';
 import { PublishDialog, publicUrl } from './PublishDialog';
 import { QuickSwitcher } from './QuickSwitcher';
@@ -38,6 +46,7 @@ import { Sidebar } from './Sidebar';
 import { TasksView } from './TasksView';
 import { ExportDialog, ImportDialog } from './TransferDialog';
 import { TrashView } from './TrashView';
+import { useFolderMove } from './useFolderMove';
 import { useRoute } from './useRoute';
 
 type Dialog =
@@ -46,7 +55,10 @@ type Dialog =
   | { kind: 'newFolder'; parent: string }
   | { kind: 'deleteFolder'; path: string }
   | { kind: 'move' }
-  | { kind: 'moveFile'; file: FileMeta }
+  /** M12 "Move to folder…" for a note, an attachment (M11b) or a folder. */
+  | { kind: 'moveTo'; item: MoveItem }
+  /** M12 "Rename folder…". */
+  | { kind: 'renameFolder'; path: string }
   /** `changed`: the delete hit a 409 because someone saved the note since it was opened. */
   | { kind: 'delete'; changed?: Note }
   /** M11a: deleting a note whose text hasn't synced yet discards that text: ask first. */
@@ -97,6 +109,9 @@ function local(): Storage | undefined {
 
 /** A toast is a message, optionally with one action (Undo). */
 type Toast = string | { text: string; action: { label: string; run: () => void } };
+
+/** The last segment of a folder path. */
+const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 const errText = (e: unknown) =>
   e instanceof ApiError ? `The server said “${e.code}” (${e.status}).` : String(e);
@@ -537,6 +552,98 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     [engine, navigate],
   );
 
+  // M12: folder moves and renames run as a server job (online only).
+  const folderMove = useFolderMove({
+    vaultId,
+    engine,
+    offline,
+    beforeMove: async () => {
+      await ctl.current?.flush();
+    },
+    onDone: (move, job) => {
+      lastWriteAt.current = Date.now();
+      for (const key of ['tree', 'files', 'tags', 'backlinks']) {
+        void qc.invalidateQueries({ queryKey: [key, move.vaultId] });
+      }
+      const renamed = dirname(move.from) === dirname(move.to);
+      const skipped = job.stats?.skipped ?? 0;
+      setToast(
+        (renamed
+          ? `Renamed “${basename(move.from)}” to “${basename(move.to)}”.`
+          : `Moved “${basename(move.from)}” to ${folderLabel(dirname(move.to))}.`) +
+          (skipped > 0 ? ` ${skippedText(skipped, move.from)}` : ''),
+      );
+    },
+    onFailed: (message, move) => {
+      void qc.invalidateQueries({ queryKey: ['tree', move.vaultId] });
+      if (!move.retry) {
+        setToast(message);
+        return;
+      }
+      // The server resumes a failed move when the same from/to is sent again.
+      setToast({
+        text: message,
+        action: {
+          label: 'Try again',
+          run: () => {
+            setToast(undefined);
+            void folderMove
+              .start(move.from, move.to)
+              .then((err) => err && setToast(err))
+              .catch(alertError);
+          },
+        },
+      });
+    },
+  });
+
+  /**
+   * M12: move a note into `folder`, keeping its name. The open note goes through its editor
+   * (saves first); others straight through the sync engine. Both work offline.
+   */
+  async function moveNoteTo(
+    item: Extract<MoveItem, { kind: 'note' }>,
+    folder: string,
+  ): Promise<string | undefined> {
+    if (!vaultId || !engine) return undefined;
+    const target = movedNotePath(item.path, folder);
+    let err: string | undefined;
+    if (item.id === noteId && ctl.current) {
+      err = await ctl.current.moveTo(target);
+    } else {
+      const meta = notes.find((n) => n.id === item.id);
+      if (!meta) return 'That note no longer exists.';
+      try {
+        const r = await engine.move(vaultId, item.id, meta.version, target);
+        if (r.kind === 'conflict') {
+          err = 'This note was changed on another device. Try again.';
+        } else if (r.kind === 'moved') onMeta(r.meta);
+      } catch (e) {
+        if (e instanceof PathTakenError) {
+          err = `There’s already a note at “${target.replace(/\.md$/, '')}”.`;
+        } else err = e instanceof Error ? e.message : String(e);
+      }
+    }
+    if (!err) setToast(`Moved “${item.title}” to ${folderLabel(folder)}.`);
+    return err;
+  }
+
+  /** M12: "Move to folder…" and drag-and-drop. Resolves with what went wrong, if anything. */
+  async function moveItemTo(item: MoveItem, folder: string): Promise<string | undefined> {
+    if (item.kind === 'note') return moveNoteTo(item, folder);
+    if (item.kind === 'folder')
+      return folderMove.start(item.path, movedFolderPath(item.path, folder));
+    const file = files.files?.find((f) => f.id === item.id);
+    if (!file) return 'That attachment no longer exists.';
+    try {
+      const moved = await files.move(file, folder);
+      setToast(`Moved “${moved.name}” to ${folderLabel(moved.folder)}.`);
+      return undefined;
+    } catch (e) {
+      return moveErrorText(e, item.name, folder);
+    }
+  }
+
   // Wikilinks: resolve against the tree; clicking a missing one creates it. The editor keeps
   // one LinkContext for its lifetime, so it reads the latest state through this ref.
   const notesRef = useRef(notes);
@@ -646,6 +753,15 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
                 label: 'Move or rename…',
                 onSelect: () => setDialog({ kind: 'move' }),
               }),
+              unlessBlocked({
+                label: 'Move to folder…',
+                onSelect: () =>
+                  path &&
+                  setDialog({
+                    kind: 'moveTo',
+                    item: { kind: 'note', id: noteId, path, title },
+                  }),
+              }),
             ]
           : []),
         ...(canEdit
@@ -724,6 +840,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         path={path}
         status={noteId ? status : undefined}
         sync={syncStatus}
+        movingFolder={!!folderMove.moving}
         onFailedFolders={
           failedFolders.length ? () => setDialog({ kind: 'failedFolders' }) : undefined
         }
@@ -797,6 +914,14 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           }}
           heldFiles={files.held}
           pinFor={files.pinFor}
+          onMoveItem={(item) => setDialog({ kind: 'moveTo', item })}
+          onRenameFolder={(p) => setDialog({ kind: 'renameFolder', path: p })}
+          onDropItem={(item, folder) =>
+            void moveItemTo(item, folder)
+              .then((err) => err && setToast(err))
+              .catch(alertError)
+          }
+          folderMoveBusy={!!folderMove.moving}
           onImport={canEdit ? () => setDialog({ kind: 'import' }) : undefined}
           onView={(v) => {
             if (!vaultId) return;
@@ -812,7 +937,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             held={files.held}
             onOpen={(f) => void files.open(f, false)}
             onDelete={trashFile}
-            onMove={(file) => setDialog({ kind: 'moveFile', file })}
+            onMove={(file) =>
+              setDialog({
+                kind: 'moveTo',
+                item: { kind: 'file', id: file.id, name: file.name, folder: file.folder ?? '' },
+              })
+            }
           />
         </Sidebar>
       )}
@@ -1058,20 +1188,35 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           }}
         />
       )}
-      {dialog?.kind === 'moveFile' && (
-        <MoveFileDialog
-          file={dialog.file}
+      {dialog?.kind === 'moveTo' && (
+        <MoveToFolderDialog
+          item={dialog.item}
           folders={treeQ.data?.folders ?? []}
+          notePaths={notes.map((n) => n.path)}
           onClose={close}
           onMove={async (folder) => {
-            try {
-              const moved = await files.move(dialog.file, folder);
+            const err = await moveItemTo(dialog.item, folder);
+            if (!err) close();
+            return err;
+          }}
+        />
+      )}
+      {dialog?.kind === 'renameFolder' && (
+        <PromptDialog
+          title={`Rename “${nameOfItem({ kind: 'folder', path: dialog.path })}”`}
+          label="Folder name"
+          initial={basename(dialog.path)}
+          submitLabel="Rename"
+          onClose={close}
+          onSubmit={async (name) => {
+            const to = renameTarget(dialog.path, name);
+            if (to === dialog.path) {
               close();
-              setToast(`Moved “${moved.name}” to ${folderLabel(moved.folder)}.`);
               return undefined;
-            } catch (e) {
-              return moveErrorText(e, dialog.file.name, folder);
             }
+            const err = await folderMove.start(dialog.path, to);
+            if (!err) close();
+            return err;
           }}
         />
       )}
