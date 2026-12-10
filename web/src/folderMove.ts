@@ -14,6 +14,8 @@ import {
 import { type Api, ApiError, NotFoundError, PathTakenError } from './api';
 import { pollJob } from './transfer';
 
+export { folderExists, prunePins, remapPins } from './offline/attachments';
+
 /** What can be moved into a folder. */
 export type MoveItem =
   | { kind: 'note'; id: string; path: string; title: string }
@@ -91,30 +93,6 @@ export function renameTarget(path: string, name: string): string {
   const parent = parentFolder(path);
   return parent ? `${parent}/${n}` : n;
 }
-
-/** Pins at or under `from` follow the folder to `to` (on the device that moved it). */
-export const remapPins = (pins: readonly string[], from: string, to: string): string[] =>
-  pins.map((p) => (p === '' ? p : remapPath(p, from, to)));
-
-type TreeLike = {
-  folders: readonly string[];
-  notes: readonly { path: string }[];
-  files?: readonly { folder: string }[];
-};
-
-/** The folder is in the tree: listed, or holding a note or attachment somewhere below it. */
-export function folderExists(tree: TreeLike, folder: string): boolean {
-  if (folder === '') return true;
-  return (
-    tree.folders.some((f) => isUnderFolder(f, folder)) ||
-    tree.notes.some((n) => isUnderFolder(n.path, folder)) ||
-    (tree.files ?? []).some((f) => f.folder !== '' && isUnderFolder(f.folder, folder))
-  );
-}
-
-/** Pins whose folder disappeared (moved or deleted elsewhere) are dropped. */
-export const prunePins = (pins: readonly string[], tree: TreeLike): string[] =>
-  pins.filter((p) => folderExists(tree, p));
 
 /** What a refused or failed folder move means for the user. */
 export function folderMoveErrorText(e: unknown, to: string): string {
