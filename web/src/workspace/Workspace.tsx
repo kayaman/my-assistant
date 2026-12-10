@@ -79,7 +79,9 @@ import {
   toggleReadSet,
 } from './trail/trailStore';
 import { useFolderMove } from './useFolderMove';
+import { loadPreviewBody } from './useLinkInteractions';
 import { useRoute } from './useRoute';
+import { useWorkspaceInteractions } from './useWorkspaceInteractions';
 
 type Dialog =
   | { kind: 'newVault' }
@@ -1015,6 +1017,81 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     goToHeading,
     openOutline: () => setDialog({ kind: 'outline' }),
   };
+  // ───── M13 interactions: palette actions, shortcuts, link previews (wiring only) ─────
+  // The shell (trail columns) adds toggleRead, toggleFocus, openBeside, goToHeading,
+  // closeColumn, switchVault and the previews' nextColumn / openBeside here.
+  const keptPin = noteId ? files.pinFor?.(noteFolder) : undefined;
+  const m13 = useWorkspaceInteractions({
+    commands: {
+      role: vault?.role,
+      offline,
+      noteId,
+      title,
+      pinned: !!noteId && pins.includes(noteId),
+      published: !!publishedToken,
+      blocked,
+      keptOffline: keptPin?.state,
+      theme: theme.mode,
+      vaultCount: me.vaults.length,
+      newNote: () => newNote(noteFolder),
+      newFolder: () => setDialog({ kind: 'newFolder', parent: noteFolder }),
+      daily: () => void dailyRef.current(),
+      rename: () => setDialog({ kind: 'move' }),
+      moveTo: () =>
+        noteId &&
+        path &&
+        setDialog({ kind: 'moveTo', item: { kind: 'note', id: noteId, path, title } }),
+      togglePin: () => noteId && void togglePinned(noteId),
+      trash: () => void trashNote().catch(alertError),
+      toggleKeptOffline: keptPin?.onToggle,
+      publish: () => setDialog({ kind: 'publish' }),
+      history: () => setDialog({ kind: 'history' }),
+      searchText: () => setDialog({ kind: 'switcher', mode: 'fulltext' }),
+      shareVault: () => setDialog({ kind: 'share' }),
+      exportVault: () => setDialog({ kind: 'export' }),
+      importVault: () => setDialog({ kind: 'import' }),
+      setTheme: (mode) => {
+        const next = { ...theme, mode };
+        setThemeState(next);
+        setTheme(next);
+      },
+      settings: () => setDialog({ kind: 'settings' }),
+      toggleFocus,
+      toggleRead,
+      openBeside: noteId ? () => openNote(noteId, { beside: true }) : undefined,
+      goToHeading: headings.length ? () => setDialog({ kind: 'outline' }) : undefined,
+      closeColumn: hasColumn ? () => closeColumn() : undefined,
+    },
+    links: {
+      resolve: (raw) =>
+        resolveWikilink(
+          raw,
+          notesRef.current,
+          pathOf(trailRef.current.ids[trailRef.current.active]),
+        ),
+      loadBody: (id) =>
+        loadPreviewBody(id, {
+          readLocal:
+            engine && vaultId
+              ? async (i) => (await engine.readNote(vaultId, i))?.note.body
+              : undefined,
+          fetchRemote: vaultId ? async (i) => (await api.getNote(vaultId, i)).body : undefined,
+          offline,
+        }),
+      follow: (raw) => actions.current.openTarget(raw, trailRef.current.active, {}),
+      nextColumn: () => (trailRef.current.ids.length ? trailRef.current.active + 2 : undefined),
+      openBeside: (raw) => {
+        const hit = resolveWikilink(
+          raw,
+          notesRef.current,
+          pathOf(trailRef.current.ids[trailRef.current.active]),
+        );
+        if (hit) openNote(hit.id, { beside: true });
+      },
+    },
+    editorExtensions: files.extensions,
+  });
+  // ───── end M13 interactions ─────
 
   /** M13: a tree row's full menu (rename, move, pin, delete). */
   const noteMenu = (n: NoteMeta): MenuItem[] => {
@@ -1240,7 +1317,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           onText={setText}
           onMeta={onMeta}
           onOpenNote={(nid) => openNote(nid, { from: index })}
-          editorExtensions={files.extensions}
+          editorExtensions={m13.editorExtensions}
           onMissing={() => {
             if (trashingRef.current === noteId) return;
             errorToast('That note no longer exists.');
@@ -1421,6 +1498,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             onCreate={(q) => void createNoteAt(newNotePathFor(q)).catch(alertError)}
             templatesFolder={vault?.settings.templatesFolder}
             onTemplate={(template) => setDialog({ kind: 'fromTemplate', template })}
+            commands={m13.commands}
             onClose={close}
           />
         )}
@@ -1751,6 +1829,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             onClose={close}
           />
         )}
+        {m13.overlay}
       </div>
     </TrailCommandsContext.Provider>
   );
