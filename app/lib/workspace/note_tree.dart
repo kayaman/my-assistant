@@ -1,6 +1,8 @@
 // The vault's folder/note tree (web/src/workspace/Sidebar.tsx). M12: notes, attachments
 // and folders can be long-pressed and dragged onto a folder or the vault root.
-import 'package:flutter/gestures.dart' show kTouchSlop;
+import 'dart:async';
+
+import 'package:flutter/gestures.dart' show kLongPressTimeout, kTouchSlop;
 import 'package:flutter/material.dart';
 
 import '../api/models.dart';
@@ -137,10 +139,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
 
   bool get _canDrag => widget.canEdit && widget.onDrop != null;
 
-  // A long press that doesn't move opens the row's menu instead of dropping it anywhere.
-  Offset? _downAt;
-  double _moved = 0;
-  bool _dragStarted = false;
+  /// A long press that didn't move opened a menu: the drag it also started drops nothing.
   bool _suppressDrop = false;
 
   @override
@@ -216,17 +215,26 @@ class _NoteTreeViewState extends State<NoteTreeView> {
     Widget child, {
     bool enabled = true,
     void Function(Offset at)? onMenu,
+    double? menuHeader,
   }) {
-    if (!_canDrag || !enabled) {
-      if (onMenu == null) return child;
-      return GestureDetector(onLongPressStart: (d) => onMenu(d.globalPosition), child: child);
-    }
-    final draggable = LongPressDraggable<TreeDragItem>(
+    Widget withMenu(Widget w) => onMenu == null
+        ? w
+        : _LongPressMenu(
+            header: menuHeader,
+            onDown: () => _suppressDrop = false,
+            onFired: (at) {
+              // The row didn't move: no drop, wherever the shifted rows put the finger.
+              _suppressDrop = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) onMenu(at);
+              });
+            },
+            child: w,
+          );
+    if (!_canDrag || !enabled) return withMenu(child);
+    return withMenu(LongPressDraggable<TreeDragItem>(
       data: item,
-      onDragStarted: () {
-        _dragStarted = true;
-        setState(() => _dragging = true);
-      },
+      onDragStarted: () => setState(() => _dragging = true),
       onDragEnd: (_) {
         _suppressDrop = false;
         if (mounted) setState(() => _dragging = false);
@@ -251,28 +259,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
       ),
       childWhenDragging: Opacity(opacity: 0.4, child: child),
       child: child,
-    );
-    if (onMenu == null) return draggable;
-    return Listener(
-      onPointerDown: (e) {
-        _downAt = e.position;
-        _moved = 0;
-        _dragStarted = false;
-      },
-      onPointerMove: (e) {
-        final d = (e.position - (_downAt ?? e.position)).distance;
-        if (d > _moved) _moved = d;
-      },
-      onPointerUp: (e) {
-        if (!_dragStarted || _moved >= kTouchSlop) return;
-        _suppressDrop = true;
-        final at = _downAt ?? e.position;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) onMenu(at);
-        });
-      },
-      child: draggable,
-    );
+    ));
   }
 
   /// The folder menu at a long press.
@@ -354,6 +341,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
           tile,
           enabled: widget.online,
           onMenu: (at) => _showFolderMenu(node.path, at),
+          menuHeader: 56,
         );
         return _canDrag ? _target(node.path, dragged) : dragged;
       case NoteNode(:final note):
@@ -467,4 +455,61 @@ class NoteShortcutSection extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Calls [onFired] when a press lasts [kLongPressTimeout] and is released without moving
+/// (the finger may sit on a row that a drag pushed aside). With [header], only presses that
+/// start within that many pixels from the top count (a folder's own row, not its children).
+class _LongPressMenu extends StatefulWidget {
+  const _LongPressMenu({required this.onFired, required this.child, this.onDown, this.header});
+  final void Function(Offset at) onFired;
+  final VoidCallback? onDown;
+  final double? header;
+  final Widget child;
+
+  @override
+  State<_LongPressMenu> createState() => _LongPressMenuState();
+}
+
+class _LongPressMenuState extends State<_LongPressMenu> {
+  Timer? _timer;
+  Offset? _down;
+  bool _armed = false;
+
+  void _cancel() {
+    _timer?.cancel();
+    _timer = null;
+    _down = null;
+    _armed = false;
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+        onPointerDown: (e) {
+          widget.onDown?.call();
+          _cancel();
+          final header = widget.header;
+          if (header != null && e.localPosition.dy > header) return;
+          _down = e.position;
+          _timer = Timer(kLongPressTimeout, () => _armed = true);
+        },
+        onPointerMove: (e) {
+          final down = _down;
+          if (down != null && (e.position - down).distance > kTouchSlop) _cancel();
+        },
+        onPointerUp: (e) {
+          final at = _down;
+          final fire = _armed && at != null;
+          _cancel();
+          if (fire) widget.onFired(at);
+        },
+        onPointerCancel: (_) => _cancel(),
+        child: widget.child,
+      );
 }

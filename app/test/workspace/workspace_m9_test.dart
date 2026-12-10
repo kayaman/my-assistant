@@ -145,7 +145,7 @@ void main() {
     when(() => api.createNote('v1', path, body: body)).thenAnswer((_) async => note(created, body));
     when(() => api.getNote('v1', 'd1')).thenAnswer((_) async => note(created, body));
     await pump(tester, vault);
-    await tester.tap(find.byKey(const Key('daily-empty')));
+    await tester.tap(find.byTooltip('Today’s note'));
     await tester.pumpAndSettle();
     verify(() => api.createNote('v1', path, body: body)).called(1);
     expect(find.text(path), findsOneWidget); // the open note's path header
