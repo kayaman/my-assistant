@@ -9,6 +9,7 @@
  *   GET    /api/vaults/{vaultId}/tree                          -> Tree               (viewer)
  *   POST   /api/vaults/{vaultId}/folders     CreateFolderReq   -> 201 { path }       (editor)
  *   DELETE /api/vaults/{vaultId}/folders?path=<path>           -> 204 | 409 not empty (editor)
+ *   POST   /api/vaults/{vaultId}/folders/move MoveFolderReq -> 202 JobRes (editor; M12, see below)
  *   POST   /api/vaults/{vaultId}/notes       CreateNoteReq     -> 201 Note | 409 path taken (editor)
  *   GET    /api/vaults/{vaultId}/notes/{noteId}                -> Note, header ETag: "<version>"
  *   PUT    /api/vaults/{vaultId}/notes/{noteId} SaveNoteReq    -> 200 NoteMeta       (editor)
@@ -324,6 +325,25 @@ export type DeleteAccountRes = { deletedVaults: string[] };
  *          is queued or running -> 409 JobRunningRes { error: 'job_running', jobId } (poll that
  *          job instead). A job whose worker died is reported failed with error 'timeout' once
  *          it has been running for over 16 minutes.
+ *
+ * Folder move / rename (M12, asynchronous job kind 'move')
+ *   POST   /api/vaults/{vaultId}/folders/move MoveFolderReq -> 202 JobRes            (editor)
+ *          Moves folder `from` with everything under it (notes, subfolders, ready and pending
+ *          attachments) to `to`. A rename is a move to the same parent with a new last segment;
+ *          a case-only rename ('a' -> 'A') only changes the display casing. Both are normalized
+ *          (normalizePath; not strings -> 400 'invalid_body', invalid -> 400 'invalid_path').
+ *          Checked before the job starts: checkFolderMove(from, to) -> 400 'invalid_path'
+ *          (same path, or `to` inside `from`); `from` not an existing folder -> 404
+ *          'folder_not_found'; a folder or note already at `to` (case-insensitive) -> 409
+ *          'path_taken' (folders are never merged); another move queued/running -> 409
+ *          JobRunningRes. Missing parents of `to` are created.
+ *          The worker moves every note with a path change (same as PUT with a new path: new
+ *          version, history entry, search update, [[path links]] in other notes rewritten),
+ *          every attachment as PATCH files/{id} would, then sweeps again (notes created under
+ *          `from` meanwhile) and removes the old folders. It is idempotent: a rerun finishes
+ *          a move a dead worker left half done. Trashed notes and files keep their old path;
+ *          restore already falls back to the root. Job carries `from`/`to`;
+ *          `stats.notes`/`stats.files` count what moved. Online-only in both clients.
  */
 export type VaultSettings = {
   /** Folder for daily notes; '' = vault root. */
@@ -372,17 +392,22 @@ export const ATTACHMENTS_DIR = 'attachments';
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed';
 export type Job = {
   id: string;
-  kind: 'export' | 'import';
+  kind: 'export' | 'import' | 'move';
   status: JobStatus;
   createdAt: string;
   /** Folder export: the normalized folder path. Absent for a vault export and imports. */
   folder?: string;
+  /** Folder move (M12): the folder moved and where it went (normalized). */
+  from?: string;
+  to?: string;
   /** Export: presigned download URL once done (expires with the zip). */
   url?: string;
   error?: ErrorCode | (string & {});
   stats?: { notes: number; files: number; skipped: number; renamed: number };
 };
 export type JobRes = { job: Job };
+/** Body of POST folders/move (M12). */
+export type MoveFolderReq = { from: string; to: string };
 /** 409 body of POST export / import while a job of that kind is queued or running. */
 export type JobRunningRes = { error: 'job_running'; jobId: string };
 export type ImportStartRes = { job: Job; upload: { url: string; fields: Record<string, string> } };
@@ -412,9 +437,11 @@ export type ImportStartRes = { job: Job; upload: { url: string; fields: Record<s
  *    copy (or is missing locally), fetch bodies via notes-batch; delete local notes absent
  *    from the tree (unless they have pending outbox entries). Attachments are not cached
  *    beyond what the browser/http cache already keeps.
- *  - Offline writes allowed: edit an existing note's body, create a new note. Everything
- *    else (rename/move, delete/trash, folders, uploads, publish, pins, members, settings,
- *    import/export, history/restore) is online-only and disabled while offline.
+ *  - Offline writes allowed: edit an existing note's body, create a new note; since M11a
+ *    also rename/move a note, delete/trash a note and create/delete folders (see the outbox
+ *    entries in the clients). Everything else (folder move/rename (M12), uploads, publish,
+ *    pins, members, settings, import/export, history/restore) is online-only and disabled
+ *    while offline.
  *  - Outbox entries: { kind:'save', noteId, baseVersion, body } (coalesced per note: last
  *    body wins, baseVersion is the first) and { kind:'create', tempId, path, body }.
  *    Replayed in order when online: save -> PUT with If-Match baseVersion; a 409
