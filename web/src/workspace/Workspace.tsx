@@ -812,6 +812,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   // Global shortcuts: Ctrl/⌘-K switcher, Ctrl/⌘-S save now.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Ctrl/⌘-. (focus), -E (read) and -W (close column) belong to the command registry
+      // (useCommandShortcuts); keys it handled are not handled again here.
+      if (e.defaultPrevented) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
         // M6: Ctrl/⌘-Shift-F opens the palette in full-text mode.
@@ -827,18 +830,6 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       } else if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void ctl.current?.flush();
-      } else if (mod && e.key === '.' && keys.current.hasColumn()) {
-        // M13 focus mode.
-        e.preventDefault();
-        keys.current.toggleFocus();
-      } else if (mod && e.key.toLowerCase() === 'e' && keys.current.hasColumn()) {
-        // M13 read mode.
-        e.preventDefault();
-        keys.current.toggleRead();
-      } else if (mod && e.key.toLowerCase() === 'w' && keys.current.hasColumn()) {
-        // M13: close the active column (where the browser lets a page have Ctrl/⌘-W).
-        e.preventDefault();
-        keys.current.closeColumn();
       }
     };
     // Esc leaves focus mode, unless something else (a menu, a dialog) took it first.

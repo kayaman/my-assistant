@@ -129,7 +129,7 @@ describe('hover card', () => {
     const c = card();
     expect(c?.getAttribute('aria-label')).toBe('Preview of Alpha');
     expect(c?.querySelector('.link-card-title')?.textContent).toBe('Alpha');
-    expect(c?.textContent).toContain('Alpha The first note, see Beta.');
+    expect(c?.textContent).toContain('Alpha. The first note, see Beta.');
     expect(c?.textContent).toContain('Click to open as column 2. Shift-click to replace this one.');
     const beside = [...(c?.querySelectorAll('button') ?? [])].find(
       (b) => b.textContent === 'Open beside',
