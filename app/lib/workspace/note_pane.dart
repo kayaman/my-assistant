@@ -387,6 +387,12 @@ class NotePaneState extends ConsumerState<NotePane> {
     if (!toggleTask(line, taskText, wantDone: !shownDone)) widget.onStaleTask?.call();
   }
 
+  /// M12: the note's folder was moved or renamed on the server; show it at [path] (its
+  /// new version arrives with the next sync).
+  void followPath(String path) {
+    if (mounted && _note != null && path != _path) setState(() => _path = path);
+  }
+
   /// Rename or move this note. Returns an error message to show, or null on success.
   Future<String?> moveTo(String newPath) async {
     final saver = _saver;

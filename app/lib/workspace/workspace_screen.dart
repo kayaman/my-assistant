@@ -31,6 +31,8 @@ import '../providers.dart';
 import '../settings/app_settings.dart';
 import '../theme/brand_mark.dart';
 import 'dialogs.dart';
+import 'folder_move.dart';
+import 'folder_picker.dart';
 import 'history_screen.dart';
 import 'note_actions.dart';
 import 'note_pane.dart';
@@ -539,17 +541,162 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
           return 'That isn’t a valid name.';
         }
         if (path == meta.path) return null;
-        final pane = _pane;
-        String? err;
-        if (meta.id == _openId && pane != null) {
-          err = await pane.moveTo(path);
-        } else {
-          err = await _moveClosed(meta, path);
-        }
-        if (err == null) _refreshTree();
-        return err;
+        return _moveNote(meta, path);
       },
     );
+  }
+
+  /// Rename or move [meta] to [path] (works offline); an error to show, or null.
+  Future<String?> _moveNote(NoteMeta meta, String path) async {
+    final pane = _pane;
+    final err = meta.id == _openId && pane != null ? await pane.moveTo(path) : await _moveClosed(meta, path);
+    if (err == null) _refreshTree();
+    return err;
+  }
+
+  /* ── M12: Move to folder…, Rename folder…, drag and drop ── */
+
+  Tree get _tree => ref.read(treeProvider(_vault.id)).value ?? const Tree(folders: [], notes: []);
+
+  static String _name(String path) => path.substring(path.lastIndexOf('/') + 1);
+
+  static String _join(String folder, String name) => folder.isEmpty ? name : '$folder/$name';
+
+  /// "Move to folder…" in the note menu; works offline like Rename or move.
+  Future<void> _pickFolderForNote(NoteMeta meta) async {
+    final to = await showFolderPicker(context, allFolders(_tree),
+        title: 'Move “${meta.title}” to', current: parentFolder(meta.path));
+    if (to != null && mounted) await _moveNoteInto(meta, to);
+  }
+
+  Future<void> _moveNoteInto(NoteMeta meta, String folder) async {
+    final err = await _moveNote(meta, _join(folder, _name(meta.path)));
+    _toast(err ?? 'Moved “${meta.title}” to ${folderLabel(folder)}.');
+  }
+
+  /// An attachment dropped on a folder (online only, like the Files screen's move).
+  Future<void> _moveFileInto(TreeFile f, String folder) async {
+    try {
+      await _api.moveFile(_vault.id, f.id, folder);
+      _toast('Moved “${f.name}” to ${folderLabel(folder)}.');
+    } on PathTakenException {
+      _toast('${folderLabel(folder)} already has a file named “${f.name}”.');
+    } on NotFoundException catch (e) {
+      _toast(e.code == 'folder_not_found' ? 'That folder no longer exists.' : 'Couldn’t move “${f.name}”: $e');
+    } catch (e) {
+      _toast('Couldn’t move “${f.name}”: $e');
+    }
+    if (!mounted) return;
+    _refreshTree();
+    ref.invalidate(filesProvider(_vault.id));
+  }
+
+  void _onDrop(TreeDragItem item, String folder) {
+    switch (item) {
+      case DraggedNote(:final note):
+        _moveNoteInto(note, folder);
+      case DraggedFile(:final file):
+        _moveFileInto(file, folder);
+      case DraggedFolder(:final path):
+        _moveFolder(path, _join(folder, _name(path)));
+    }
+  }
+
+  /// "Move to folder…" in the folder menu: anywhere but into itself.
+  Future<void> _pickFolderForFolder(String folder) async {
+    final to = await showFolderPicker(context, allFolders(_tree),
+        title: 'Move “${_name(folder)}” to', excludeSubtreeOf: folder, current: parentFolder(folder));
+    if (to != null && mounted) await _moveFolder(folder, _join(to, _name(folder)));
+  }
+
+  /// "Rename folder…": a new name in the same parent.
+  Future<void> _renameFolder(String folder) async {
+    final parent = parentFolder(folder);
+    String? to;
+    await showPromptDialog(
+      context,
+      title: 'Rename folder',
+      label: 'Name',
+      initial: _name(folder),
+      submitLabel: 'Rename',
+      onSubmit: (raw) async {
+        final name = raw.trim();
+        if (name.isEmpty) return 'Enter a name.';
+        if (name.contains('/') || name.contains(r'\')) return 'Names can’t contain “/”.';
+        String path;
+        try {
+          path = normalizePath(_join(parent, name));
+        } on InvalidPathException {
+          return 'That isn’t a valid name.';
+        }
+        if (path == folder) return null;
+        final clash = _folderMoveClash(folder, path);
+        if (clash != null) return clash;
+        to = path;
+        return null;
+      },
+    );
+    final target = to;
+    if (target != null && mounted) await _moveFolder(folder, target);
+  }
+
+  /// Why moving [from] to [to] can't work, seen from the local tree; null when it may.
+  String? _folderMoveClash(String from, String to) {
+    final invalid = checkFolderMove(from, to);
+    if (invalid != null) return folderMoveErrorText(invalid, to);
+    if (pathKey(from) == pathKey(to)) return null; // a case-only rename
+    final tree = _tree;
+    final key = pathKey(to);
+    if (allFolders(tree).any((f) => pathKey(f) == key) || tree.notes.any((n) => pathKey(n.path) == key)) {
+      return folderMoveErrorText('path_taken', to);
+    }
+    return null;
+  }
+
+  /// A folder move started here is running.
+  bool _folderMoving = false;
+
+  /// Moves (or renames) folder [from] to [to]: online only, one server job. The open note's
+  /// text is saved and the outbox sent first; the sync chip says "Moving folder…" meanwhile.
+  Future<void> _moveFolder(String from, String to) async {
+    if (!_online) return _toast('Moving a folder is $onlineOnlyHint.');
+    final clash = _folderMoveClash(from, to);
+    if (clash != null) return _toast(clash);
+    if (_folderMoving) return _toast(folderMoveErrorText('job_running', to));
+    _folderMoving = true;
+    try {
+      await _pane?.flush();
+      final sync = _sync;
+      final interval = ref.read(jobPollIntervalProvider);
+      final Job job;
+      if (sync != null) {
+        job = await sync.moveFolder(from, to, interval: interval);
+      } else {
+        _toast('Moving folder…');
+        job = await runFolderMoveJob(_api, _vault.id, from, to, interval);
+      }
+      if (!mounted) return;
+      _refreshTree();
+      if (job.status != JobStatus.done) return _toast(folderMoveErrorText(job.error, to));
+      final open = _pane?.path;
+      if (open != null && isUnderFolder(open, from)) _pane?.followPath(remapPath(open, from, to));
+      _toast(pathKey(parentFolder(from)) == pathKey(parentFolder(to))
+          ? 'Renamed “${_name(from)}” to “${_name(to)}”.'
+          : 'Moved “${_name(from)}” to ${folderLabel(parentFolder(to))}.');
+    } on ForbiddenException {
+      _toast('You need editor access to move folders.');
+    } on UnauthorizedException {
+      // The sign-in flow takes over.
+    } on ApiException catch (e) {
+      _toast(folderMoveErrorText(e.code, to));
+      _refreshTree();
+    } catch (e) {
+      _toast(isNetworkError(e)
+          ? 'The connection dropped. If the move had started, it finishes on the server.'
+          : 'Couldn’t move the folder: $e');
+    } finally {
+      _folderMoving = false;
+    }
   }
 
   Future<String?> _moveClosed(NoteMeta meta, String path) async {
@@ -698,6 +845,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         _download(meta);
       case NoteAction.rename:
         _rename(meta);
+      case NoteAction.moveToFolder:
+        _pickFolderForNote(meta);
       case NoteAction.publish:
         _publish(meta);
       case NoteAction.unpublish:
@@ -1036,6 +1185,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             onNewNote: _newNote,
             onNewFolder: _newFolder,
             onDeleteFolder: _deleteFolder,
+            onMoveFolder: _pickFolderForFolder,
+            onRenameFolder: _renameFolder,
+            // No dragging under a tag filter: the tree shows only part of each folder.
+            onDrop: tag == null ? _onDrop : null,
             onDownloadFolder: (folder) => exportFolder(context, _vault, folder),
             online: online,
             noteMenu: (n) => _noteMenu(n, pins),
@@ -1331,6 +1484,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
 (IconData, String, String)? _describeVault(SyncStatus s) {
   final waiting = s.pending - s.conflicts - s.failed;
+  final moving = s.moving;
+  if (moving != null && s.online) {
+    return (Icons.drive_file_move_outlined, 'Moving folder…', 'Moving “$moving” and everything in it.');
+  }
   if (!s.online) {
     return (
       Icons.cloud_off,
