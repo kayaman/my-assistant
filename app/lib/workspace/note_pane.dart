@@ -162,7 +162,7 @@ class NotePaneState extends ConsumerState<NotePane> {
       context,
       title: 'Discard unsaved changes to $title?',
       message: 'Your latest changes to “$title” haven’t reached the server. '
-          'Stay to retry or resolve them, or discard them and leave.',
+          'Stay to try again or resolve them, or discard them and leave.',
       confirmLabel: 'Discard',
       cancelLabel: 'Stay',
       danger: true,
@@ -636,7 +636,7 @@ class SaveStatusChip extends StatelessWidget {
           key: const Key('save-status'),
           onPressed: onRetry,
           icon: Icon(Icons.error_outline, color: scheme.error),
-          label: Text('Error — retry', style: TextStyle(color: scheme.error)),
+          label: Text('Not saved — try again', style: TextStyle(color: scheme.error)),
         ),
     };
   }

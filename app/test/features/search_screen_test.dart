@@ -119,7 +119,7 @@ void main() {
     await tester.pump();
     expect(find.textContaining("Couldn't search"), findsOneWidget);
 
-    await tester.tap(find.text('Retry'));
+    await tester.tap(find.text('Try again'));
     await tester.pump();
     expect(find.text('Title n1'), findsOneWidget);
   });

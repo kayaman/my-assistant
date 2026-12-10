@@ -247,7 +247,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                     ),
                     TextButton(
                       onPressed: () => ref.invalidate(trashProvider(_vaultId)),
-                      child: const Text('Retry'),
+                      child: const Text('Try again'),
                     ),
                   ],
                 ),

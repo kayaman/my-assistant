@@ -185,7 +185,7 @@ void main() {
     await tester.enterText(find.byKey(const Key('note-editor')), 'x');
     await tester.pump(const Duration(seconds: 1));
     await tester.pump();
-    expect(find.text('Error — retry'), findsOneWidget);
+    expect(find.text('Not saved — try again'), findsOneWidget);
   }
 
   Future<void> pumpPushedWorkspace(WidgetTester tester) async {
@@ -581,7 +581,7 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('a failed save shows Error — retry, and retry re-sends', (tester) async {
+  testWidgets('a failed save shows Not saved — try again, and retry re-sends', (tester) async {
     var fail = true;
     when(() => api.saveNote('v1', 'n1', 3, 'x')).thenAnswer((_) async {
       if (fail) throw ApiException(503, 'busy');
@@ -592,9 +592,9 @@ void main() {
     await tester.enterText(find.byKey(const Key('note-editor')), 'x');
     await tester.pump(const Duration(seconds: 1));
     await tester.pump();
-    expect(find.text('Error — retry'), findsOneWidget);
+    expect(find.text('Not saved — try again'), findsOneWidget);
     fail = false;
-    await tester.tap(find.text('Error — retry'));
+    await tester.tap(find.text('Not saved — try again'));
     await tester.pumpAndSettle();
     expect(find.text('Saved'), findsOneWidget);
     await unmount(tester);

@@ -165,7 +165,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                         padding: const EdgeInsets.all(24),
                         child: Column(children: [
                           Text('Couldn’t load the tasks: ${error is ApiException ? error.code : error}'),
-                          TextButton(onPressed: _reload, child: const Text('Retry')),
+                          TextButton(onPressed: _reload, child: const Text('Try again')),
                         ]),
                       ),
                     ],

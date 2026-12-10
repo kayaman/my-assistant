@@ -10,12 +10,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// One of the shared accent presets (same list as the web app; the first is the default).
 class AccentPreset {
-  const AccentPreset(this.name, this.color);
+  const AccentPreset(this.name, this.color, {this.dark});
   final String name;
   final Color color;
+
+  /// The tone used in dark mode, when the preset defines one (otherwise seeded from [color]).
+  final Color? dark;
 }
 
 const accentPresets = [
+  AccentPreset('Cobalt', Color(0xFF2545D3), dark: Color(0xFF8FA5FF)),
   AccentPreset('Teal', Color(0xFF1F5D77)),
   AccentPreset('Blue', Color(0xFF2563EB)),
   AccentPreset('Green', Color(0xFF2F7D4F)),
@@ -40,7 +44,7 @@ const maxRecent = 15;
 class AppSettings {
   const AppSettings({
     this.themeMode = ThemeMode.system,
-    this.accent = 'Teal',
+    this.accent = 'Cobalt',
     this.textSize = TextSize.medium,
     this.recent = const {},
     this.lastShareVault,
@@ -60,8 +64,10 @@ class AppSettings {
   /// The vault "Save to Notes" offers first.
   final String? lastShareVault;
 
-  Color get accentColor =>
-      accentPresets.firstWhere((p) => p.name == accent, orElse: () => accentPresets.first).color;
+  AccentPreset get accentPreset =>
+      accentPresets.firstWhere((p) => p.name == accent, orElse: () => accentPresets.first);
+
+  Color get accentColor => accentPreset.color;
 
   List<String> recentIn(String vaultId) => recent[vaultId] ?? const [];
 

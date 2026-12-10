@@ -244,7 +244,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             children: [
               Text("Couldn't search: $_error", textAlign: TextAlign.center),
               const SizedBox(height: 8),
-              FilledButton(onPressed: _run, child: const Text('Retry')),
+              FilledButton(onPressed: _run, child: const Text('Try again')),
             ],
           ),
         );
