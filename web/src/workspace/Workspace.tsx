@@ -1,4 +1,4 @@
-import newsreaderFont from '@fontsource-variable/newsreader/files/newsreader-latin-opsz-normal.woff2?url';
+import printFont from '@fontsource-variable/figtree/files/figtree-latin-wght-normal.woff2?url';
 import type { FileMeta, Me, Note, NoteMeta, Tree } from '@notes/core';
 import { parentFolder as dirname, roleAtLeast, titleFromPath } from '@notes/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -809,7 +809,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               files.files ?? [],
               noteFolder,
               signedUrl,
-              newsreaderFont,
+              printFont,
             ).catch((e) => setToast(`Couldn’t prepare the PDF. ${errText(e)}`)),
         }),
         ...(canEdit

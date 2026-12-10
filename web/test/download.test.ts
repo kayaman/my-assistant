@@ -184,7 +184,7 @@ describe('printDocument', () => {
     expect(doc).toMatch(/^<!doctype html>/i);
     expect(doc).toContain('<title>T &amp; co</title>');
     expect(doc).toContain('@page');
-    expect(doc).toContain('Newsreader');
+    expect(doc).toContain('Figtree');
     expect(doc).toContain("url('font.woff2')");
     expect(doc).not.toMatch(/<script/i);
   });

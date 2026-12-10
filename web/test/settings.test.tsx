@@ -19,10 +19,10 @@ describe('Appearance', () => {
     for (const label of ['System', 'Light', 'Dark', 'Small', 'Medium', 'Large']) {
       expect(html).toContain(label);
     }
-    expect(html.match(/name="accent"/g)).toHaveLength(6);
+    expect(html.match(/name="accent"/g)).toHaveLength(7);
     expect(checked(html, 'dark')).toBe(true);
     expect(checked(html, 'system')).toBe(false);
-    expect(checked(html, 'teal')).toBe(true);
+    expect(checked(html, 'cobalt')).toBe(true);
     expect(checked(html, 'M')).toBe(true);
   });
 });

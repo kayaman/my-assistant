@@ -1,106 +1,110 @@
 /*
- * Notes: "petrol ink on cool paper". A quiet, slightly green-grey paper with a deep
- * petrol-blue ink accent; the writing itself is set in Newsreader, everything around it
- * in the system UI face so the note is the only thing with a voice.
+ * Notes, M13 "Trail": white rounded panes on a cool grey ground, one Cobalt accent.
+ * Figtree for the interface and the note body; Bricolage Grotesque for titles, headings,
+ * column numbers and spine labels.
+ *
+ * Light and dark are defined once: every colour token is a light-dark() pair, and the
+ * scheme comes from color-scheme. data-theme="light" / "dark" (src/theme.ts) pins it; with
+ * no data-theme (the "system" choice) it follows prefers-color-scheme. The accent arrives
+ * as --accent-l / --accent-d; its tints are derived with color-mix().
  */
-/*
- * M9 themes: light is the default; dark applies with data-theme="dark", or with no data-theme
- * (the "system" choice) when the OS prefers dark. The accent comes from src/theme.ts as
- * --accent-l / --accent-d; every tint of it is derived with color-mix().
- */
-:root,
-:root[data-theme="light"] {
-  --paper: #f5f6f2;
-  --panel: #eaede8;
-  --panel-2: #dfe4de;
-  --ink: #1d2a2e;
-  --ink-2: #44555b;
-  --muted: #6d7d82;
-  --rule: #d2d9d3;
-  --accent: var(--accent-l, #1f5d77);
-  --accent-ink: #f5f6f2;
-  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
-  --accent-softer: color-mix(in srgb, var(--accent) 6%, transparent);
-  --ok: #3f7a58;
-  --busy: #a87b1f;
-  --danger: #a3392b;
-  --danger-soft: rgb(163 57 43 / 0.08);
-  --selection: color-mix(in srgb, var(--accent) 18%, transparent);
-  --shadow: 0 1px 2px rgb(20 35 40 / 0.06), 0 12px 32px -8px rgb(20 35 40 / 0.22);
-  --code-bg: #e6eae4;
-  --code-keyword: #7a3e74;
-  --code-string: #3f6e3a;
-  --code-number: #9a5b16;
-  color-scheme: light;
-}
-
 :root {
-  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-  --font-text: "Newsreader Variable", "Iowan Old Style", Charter, Georgia, serif;
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  color-scheme: light dark;
 
-  --left-w: 17rem;
-  --right-w: 16rem;
-  --top-h: 3rem;
-  --measure: 40rem;
+  /* Palette (spec "Look"). */
+  --bg: light-dark(#e9ecef, #0d0f12);
+  --pane: light-dark(#ffffff, #16191e);
+  --pane-2: light-dark(#f6f7f9, #1b1f25);
+  --ink: light-dark(#14181c, #eceff3);
+  --ink-2: light-dark(#3e4954, #b9c1cb);
+  --muted: light-dark(#5b6672, #8c96a2);
+  --rule: light-dark(#d5dae0, #2a3038);
+  --accent: light-dark(var(--accent-l, #2545d3), var(--accent-d, #8fa5ff));
+  --accent-ink: light-dark(#ffffff, #0d0f12);
+  --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--pane));
+  --accent-softer: color-mix(in srgb, var(--accent) 6%, transparent);
+  --ok: light-dark(#1f9d6b, #4fc08d);
+  --busy: light-dark(#a16a00, #e0b45e);
+  --danger: light-dark(#b4302a, #f08a80);
+  --danger-soft: color-mix(in srgb, var(--danger) 9%, transparent);
+  --selection: color-mix(in srgb, var(--accent) 22%, transparent);
+  --code-bg: var(--pane-2);
+  --code-keyword: light-dark(#7a3e74, #d6a2cf);
+  --code-string: light-dark(#3f6e3a, #a8cf96);
+  --code-number: light-dark(#9a5b16, #e2b072);
+
+  /* Older names, kept so every stylesheet reads the new palette. */
+  --paper: var(--pane);
+  --panel: var(--pane-2);
+  --panel-2: color-mix(in srgb, var(--pane-2) 86%, var(--ink));
+
+  /* Elevation: one shadow for floating things (preview card, palette, sheets, menus). */
+  --shadow-float: 0 12px 36px light-dark(rgb(15 25 60 / 0.16), rgb(0 0 0 / 0.5));
+  --shadow: var(--shadow-float);
+  --shadow-pane: 0 1px 2px light-dark(rgb(15 25 60 / 0.06), rgb(0 0 0 / 0.35));
+
+  /* Space. */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-7: 32px;
+  --sp-8: 44px;
+
+  /* Radius: inline chips; buttons, inputs and rows; columns, cards and spines; sheets and pills. */
+  --r-chip: 4px;
+  --r-ctl: 8px;
+  --r-pane: 12px;
+  --r-pill: 20px;
+
+  /* Type. */
+  --font-ui: "Figtree Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-text: var(--font-ui);
+  --font-display: "Bricolage Grotesque Variable", "Figtree Variable", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 15px;
+  --fs-body: 17px;
+  --fs-lg: 20px;
+  --fs-h2: 24px;
+  --fs-title-phone: 32px;
+  --fs-title: 40px;
+  --lh-body: 1.65;
+
+  /* Motion (all off under prefers-reduced-motion, below). */
+  --t-press: 120ms;
+  --t-open: 200ms;
+  --t-slide: 280ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* Shell. */
+  --rail-w: 56px;
+  --folders-w: 280px;
+  --spine-w: 52px;
+  --strip-h: 52px;
+  --measure: 44rem;
+  --left-w: var(--folders-w);
 
   font-family: var(--font-ui);
   font-size: 100%;
   color: var(--ink);
-  background: var(--paper);
+  background: var(--bg);
   -webkit-font-smoothing: antialiased;
 }
-
-/* Kept in step with the media-query copy below. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
 :root[data-theme="dark"] {
-  --paper: #1a2023;
-  --panel: #151a1c;
-  --panel-2: #222a2d;
-  --ink: #dbe2df;
-  --ink-2: #b0bcbb;
-  --muted: #82918f;
-  --rule: #2b3437;
-  --accent: var(--accent-d, #86bfd1);
-  --accent-ink: #102026;
-  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
-  --accent-softer: color-mix(in srgb, var(--accent) 7%, transparent);
-  --ok: #7fbf96;
-  --busy: #d8b25e;
-  --danger: #e58a7c;
-  --danger-soft: rgb(229 138 124 / 0.1);
-  --selection: color-mix(in srgb, var(--accent) 24%, transparent);
-  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 16px 40px -8px rgb(0 0 0 / 0.55);
-  --code-bg: #232b2e;
-  --code-keyword: #d6a2cf;
-  --code-string: #a8cf96;
-  --code-number: #e2b072;
   color-scheme: dark;
 }
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) {
-    --paper: #1a2023;
-    --panel: #151a1c;
-    --panel-2: #222a2d;
-    --ink: #dbe2df;
-    --ink-2: #b0bcbb;
-    --muted: #82918f;
-    --rule: #2b3437;
-    --accent: var(--accent-d, #86bfd1);
-    --accent-ink: #102026;
-    --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
-    --accent-softer: color-mix(in srgb, var(--accent) 7%, transparent);
-    --ok: #7fbf96;
-    --busy: #d8b25e;
-    --danger: #e58a7c;
-    --danger-soft: rgb(229 138 124 / 0.1);
-    --selection: color-mix(in srgb, var(--accent) 24%, transparent);
-    --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 16px 40px -8px rgb(0 0 0 / 0.55);
-    --code-bg: #232b2e;
-    --code-keyword: #d6a2cf;
-    --code-string: #a8cf96;
-    --code-number: #e2b072;
-    color-scheme: dark;
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --t-press: 0ms;
+    --t-open: 0ms;
+    --t-slide: 0ms;
   }
 }
 

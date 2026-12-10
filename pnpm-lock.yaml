@@ -141,9 +141,6 @@ importers:
       '@fontsource-variable/figtree':
         specifier: ^5.3.1
         version: 5.3.1
-      '@fontsource-variable/newsreader':
-        specifier: ^5.3.1
-        version: 5.3.1
       '@lezer/common':
         specifier: ^1.5.0
         version: 1.5.7
@@ -1208,9 +1205,6 @@ packages:
 
   '@fontsource-variable/figtree@5.3.1':
     resolution: {integrity: sha512-TIXA8zIYPrUg5Vk3dNvKxRcQdUxx8rXs4UWPg6/YCb1C5WhxQjsVc9KUMRAtyjiD1+Q7MZi13/34AbGTJWkiLw==}
-
-  '@fontsource-variable/newsreader@5.3.1':
-    resolution: {integrity: sha512-4Q0C5ZKVhL2s6H89ZGsbqdSkA7mc4mcbjw1281TLggSU5ukNrCmF4Ut+4FQmirV/uXzqJ8bw68oe6xRs+tDf3A==}
 
   '@isaacs/cliui@9.0.0':
     resolution: {integrity: sha512-AokJm4tuBHillT+FpMtxQ60n8ObyXBatq7jD2/JA9dxbDDokKQm8KMht5ibGzLVU9IJDIKK4TPKgMHEYMn3lMg==}
@@ -4321,8 +4315,6 @@ snapshots:
   '@fontsource-variable/bricolage-grotesque@5.3.1': {}
 
   '@fontsource-variable/figtree@5.3.1': {}
-
-  '@fontsource-variable/newsreader@5.3.1': {}
 
   '@isaacs/cliui@9.0.0': {}
 

@@ -20,7 +20,6 @@
     "@codemirror/view": "^6.44.2",
     "@fontsource-variable/bricolage-grotesque": "^5.3.1",
     "@fontsource-variable/figtree": "^5.3.1",
-    "@fontsource-variable/newsreader": "^5.3.1",
     "@lezer/common": "^1.5.0",
     "@lezer/highlight": "^1.2.5",
     "@lezer/markdown": "^1.8.3",
