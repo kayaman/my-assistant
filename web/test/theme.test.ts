@@ -94,7 +94,7 @@ describe('applyTheme', () => {
     applyTheme(t, DEFAULT_THEME);
     expect(t.attrs.has('data-theme')).toBe(false);
     expect(t.props.get('--accent-l')).toBe('#2545D3');
-    expect(t.props.get('--editor-font-size')).toBe('1.1875rem');
+    expect(t.props.get('--editor-font-size')).toBe('1.0625rem');
     expect(t.metas.map((m) => m.content)).toEqual(['#E9ECEF', '#0D0F12']);
   });
 
@@ -104,7 +104,7 @@ describe('applyTheme', () => {
     applyTheme(t, { mode: 'dark', accent: 'green', fontSize: 'S' });
     expect(t.attrs.get('data-theme')).toBe('dark');
     expect(t.props.get('--accent-d')).toBe(green?.dark);
-    expect(t.props.get('--editor-font-size')).toBe('1.0625rem');
+    expect(t.props.get('--editor-font-size')).toBe('0.9375rem');
     expect(t.metas.map((m) => m.content)).toEqual(['#0D0F12', '#0D0F12']);
   });
 

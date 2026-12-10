@@ -25,10 +25,11 @@ export const ACCENTS: readonly Accent[] = [
   { id: 'amber', label: 'Amber', light: '#B45309', dark: '#E8B27A' },
 ];
 
+/** M13: Medium is the spec's 17 px body. */
 export const FONT_SIZES: Record<FontSize, { label: string; rem: string }> = {
-  S: { label: 'Small', rem: '1.0625rem' },
-  M: { label: 'Medium', rem: '1.1875rem' },
-  L: { label: 'Large', rem: '1.375rem' },
+  S: { label: 'Small', rem: '0.9375rem' },
+  M: { label: 'Medium', rem: '1.0625rem' },
+  L: { label: 'Large', rem: '1.25rem' },
 };
 
 /** The colour behind the columns (M13 `--bg`); the browser chrome (theme-color) matches it. */
