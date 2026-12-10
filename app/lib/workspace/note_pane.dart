@@ -43,6 +43,7 @@ class NotePane extends ConsumerStatefulWidget {
     this.headerActions = const [],
     this.onStaleTask,
     this.onRemapped,
+    this.peek,
   });
 
   final VaultSummary vault;
@@ -67,6 +68,9 @@ class NotePane extends ConsumerStatefulWidget {
 
   /// M10: the note, created offline under [oldId], now has its server id (`note.id`).
   final void Function(String oldId, Note note)? onRemapped;
+
+  /// M13: the start of the note a raw wikilink points at, for link previews.
+  final Future<String> Function(String raw)? peek;
 
   @override
   ConsumerState<NotePane> createState() => NotePaneState();
@@ -551,6 +555,7 @@ class NotePaneState extends ConsumerState<NotePane> {
                   body: _saver?.text ?? note.body,
                   isResolved: widget.isResolved,
                   onWikilink: widget.onWikilink,
+                  peek: widget.peek,
                   onToggleTask: readOnly || _saver == null ? null : _onPreviewToggle,
                 )
               : Padding(

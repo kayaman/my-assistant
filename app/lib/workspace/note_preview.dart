@@ -5,8 +5,10 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HardwareKeyboard;
 
 import 'error_text.dart';
+import 'peek_sheet.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 // markdown is markdown_widget's parser; it is not re-exported, and pubspec is not ours.
 import 'package:markdown/markdown.dart' as m;
@@ -71,6 +73,10 @@ class NotePreview extends StatelessWidget {
     required this.isResolved,
     required this.onWikilink,
     this.onToggleTask,
+    this.peek,
+    this.onWikilinkReplace,
+    this.onWikilinkBeside,
+    this.nextColumn,
   });
 
   final VaultSummary vault;
@@ -87,6 +93,17 @@ class NotePreview extends StatelessWidget {
   /// (so the tap means "make it !done", never a blind flip). Null = boxes are read-only
   /// (viewers).
   final void Function(int line, String text, bool done)? onToggleTask;
+
+  /// M13: the start of the note a raw wikilink points at (peek sheet, preview card); null
+  /// = links have no previews.
+  final Future<String> Function(String raw)? peek;
+
+  /// M13 trail: shift-click (replace this column) and "Open beside" (append a column).
+  final void Function(String raw)? onWikilinkReplace;
+  final void Function(String raw)? onWikilinkBeside;
+
+  /// The column number following a link opens ("Open as N").
+  final int? nextColumn;
 
   /// The n-th rendered checkbox is the n-th task of [extractTasks], but only when both
   /// agree on the count (a task inside a blockquote renders a box that isn't a task line);
@@ -147,7 +164,18 @@ class NotePreview extends StatelessWidget {
           tag: _wikilinkTag,
           generator: (e, _, _) {
             final raw = e.attributes['raw'] ?? '';
-            return _WidgetNode(WikilinkChip(raw: raw, resolved: isResolved(raw), onTap: () => onWikilink(raw)));
+            final peek = this.peek;
+            final replace = onWikilinkReplace;
+            final beside = onWikilinkBeside;
+            return _WidgetNode(WikilinkChip(
+              raw: raw,
+              resolved: isResolved(raw),
+              onTap: () => onWikilink(raw),
+              onReplace: replace == null ? null : () => replace(raw),
+              onBeside: beside == null ? null : () => beside(raw),
+              column: nextColumn,
+              excerpt: peek == null ? null : () => peek(raw),
+            ));
           },
         ),
         SpanNodeGeneratorWithTag(
@@ -223,30 +251,96 @@ class _RemoteImageState extends State<RemoteImage> {
   }
 }
 
+/// A `[[link]]` in rendered Markdown. A tap follows it ([onTap]; for a missing note that
+/// creates it). M13: shift-click replaces the current column ([onReplace]); with an
+/// [excerpt] loader, a long-press opens the peek sheet and a resting mouse shows the
+/// preview card (peek_sheet.dart).
 class WikilinkChip extends StatelessWidget {
-  const WikilinkChip({super.key, required this.raw, required this.resolved, required this.onTap});
+  const WikilinkChip({
+    super.key,
+    required this.raw,
+    required this.resolved,
+    required this.onTap,
+    this.onReplace,
+    this.onBeside,
+    this.onCreate,
+    this.column,
+    this.excerpt,
+  });
   final String raw;
   final bool resolved;
+
+  /// Follow the link (the trail's "open as the next column").
   final VoidCallback onTap;
+
+  /// Shift-click: open the note in place of the current column.
+  final VoidCallback? onReplace;
+
+  /// "Open beside" in the peek sheet: append a column, keep the rest.
+  final VoidCallback? onBeside;
+
+  /// "Create it" for a missing note; defaults to [onTap] (which creates it today).
+  final VoidCallback? onCreate;
+
+  /// The column number following the link opens ("Open as N").
+  final int? column;
+
+  /// The start of the linked note; null = no peek or preview card.
+  final Future<String> Function()? excerpt;
+
+  void _tap() {
+    final replace = onReplace;
+    if (replace != null && resolved && HardwareKeyboard.instance.isShiftPressed) return replace();
+    onTap();
+  }
 
   @override
   Widget build(BuildContext context) {
     final link = parseWikilink(raw);
     final scheme = Theme.of(context).colorScheme;
     final label = link.alias ?? (link.heading == null ? link.target : '${link.target} › ${link.heading}');
-    return Tooltip(
-      message: resolved ? link.target : '${link.target} (not created yet)',
-      child: InkWell(
-        key: ValueKey('wikilink:$raw'),
-        onTap: onTap,
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 16,
-            color: resolved ? scheme.primary : scheme.primary.withValues(alpha: 0.55),
-            decoration: TextDecoration.underline,
-            decorationStyle: resolved ? TextDecorationStyle.solid : TextDecorationStyle.dashed,
+    final excerpt = this.excerpt;
+    final text = Text(
+      label,
+      style: TextStyle(
+        fontSize: 16,
+        color: resolved ? scheme.primary : scheme.primary.withValues(alpha: 0.55),
+        decoration: TextDecoration.underline,
+        decorationStyle: resolved ? TextDecorationStyle.solid : TextDecorationStyle.dashed,
+      ),
+    );
+    final description = resolved ? link.target : '${link.target} (not created yet)';
+    if (excerpt == null) {
+      return Tooltip(
+        message: description,
+        child: InkWell(key: ValueKey('wikilink:$raw'), onTap: _tap, child: text),
+      );
+    }
+    // The preview card replaces the tooltip on hover, the peek sheet on long-press.
+    return LinkHoverPreview(
+      title: link.target,
+      missing: !resolved,
+      excerpt: excerpt,
+      column: column,
+      canReplace: onReplace != null,
+      child: Semantics(
+        link: true,
+        hint: description == label ? null : description,
+        onLongPressHint: 'Peek',
+        child: InkWell(
+          key: ValueKey('wikilink:$raw'),
+          onTap: _tap,
+          onLongPress: () => showPeekSheet(
+            context,
+            title: link.target,
+            missing: !resolved,
+            excerpt: excerpt,
+            column: column,
+            onFollow: onTap,
+            onBeside: onBeside,
+            onCreate: onCreate ?? onTap,
           ),
+          child: text,
         ),
       ),
     );

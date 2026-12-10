@@ -42,6 +42,7 @@ import 'history_screen.dart';
 import 'note_actions.dart';
 import 'note_pane.dart';
 import 'note_tree.dart';
+import 'peek_sheet.dart' show peekExcerpt;
 
 /// Width at which the workspace shows tree, editor and backlinks side by side.
 const wideLayoutBreakpoint = 900.0;
@@ -1239,6 +1240,12 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         child: child,
       );
 
+  /// Link previews read the local copy first (offline too), then the server.
+  Future<String> _peekExcerpt(String raw) async {
+    final hit = resolveNoteLink(raw, _notes, _fromPath());
+    return hit == null ? '' : peekExcerpt(_readNote(hit.id));
+  }
+
   Widget get _commandButton => IconButton(
         key: const Key('command-sheet-button'),
         tooltip: 'Go to or do anything',
@@ -1468,6 +1475,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       noteId: id,
       isResolved: _isResolved,
       onWikilink: _openTarget,
+      peek: _peekExcerpt,
       onMeta: _onMeta,
       onLinksChanged: _onLinksChanged,
       onMissing: _onMissing,

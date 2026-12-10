@@ -113,6 +113,23 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('long-press on a link peeks at the note; Open follows it', (tester) async {
+    await pump(tester, editorVault);
+    await tester.tap(find.text('Ideas').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('toggle-preview')));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.byKey(const ValueKey('wikilink:Plan')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('peek-sheet')), findsOneWidget);
+    expect(find.text('The plan body'), findsOneWidget);
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('peek-sheet')), findsNothing);
+    expect(find.text('The plan body'), findsOneWidget); // now open in the editor
+    await unmount(tester);
+  });
+
   testWidgets('Show keyboard shortcuts lists them', (tester) async {
     await pump(tester, editorVault);
     await openSheet(tester, '>shortcuts');
