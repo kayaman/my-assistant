@@ -511,6 +511,20 @@ describe('tablet and phone', () => {
     expect(document.querySelector('nav.sidebar')).toBeNull();
     expect(stored()).toEqual({ ids: ['n4'], active: 0, win: 0 });
   });
+
+  it('a phone has Back: the previous column, then the folders', async () => {
+    setWidth(390);
+    await render(fakeEngine());
+    await click(link(active(), 'Architecture'));
+    expect(stored()).toMatchObject({ ids: ['n1', 'n2'], active: 1 });
+    await click(byLabel('Back'));
+    expect(stored()).toMatchObject({ ids: ['n1', 'n2'], active: 0 });
+    expect(location.pathname).toBe('/v/v/n/n1');
+    await click(byLabel('Back'));
+    expect(stored()?.ids ?? []).toEqual([]);
+    expect(document.querySelector('.folders-overlay nav.sidebar')).not.toBeNull();
+    expect(document.querySelector('.strip [aria-label="Back"]')).toBeNull();
+  });
 });
 
 describe('note row menus', () => {

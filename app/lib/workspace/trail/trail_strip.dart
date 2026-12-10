@@ -1,5 +1,5 @@
 // M13, phones: the trail as a strip of pills on top ("1 Reading list › 2 Architecture"),
-// the active one filled; a menu button (folders drawer) at the left, search at the right.
+// the active one filled; back and a menu button (folders drawer) at the left, search at the right.
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
@@ -13,8 +13,12 @@ class TrailStrip extends StatefulWidget {
     required this.onSelect,
     required this.onMenu,
     required this.onSearch,
+    this.onBack,
     this.trailing = const [],
   });
+
+  /// Back: the previous column, then from the first to the folders (like the system back).
+  final VoidCallback? onBack;
 
   /// One title per column, in trail order.
   final List<String> titles;
@@ -81,6 +85,13 @@ class _TrailStripState extends State<TrailStrip> {
         height: NotesTokens.stripHeight,
         child: Row(
           children: [
+            if (widget.onBack != null)
+              IconButton(
+                key: const Key('trail-back'),
+                tooltip: 'Back',
+                icon: const Icon(Icons.arrow_back),
+                onPressed: widget.onBack,
+              ),
             IconButton(tooltip: 'Open navigation menu', icon: const Icon(Icons.menu), onPressed: widget.onMenu),
             Expanded(
               // At most 12 pills: built all at once, so the active one can always be scrolled to.

@@ -327,6 +327,13 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     if (next.ids.length === 0) setFocus(false);
     applyTrail(next, { replace: true });
   };
+  /** Phones: Back goes to the previous column, then from the first to the folders. */
+  const back = () => {
+    const t = trailRef.current;
+    if (t.active > 0) return activateColumn(t.active - 1);
+    applyTrail({ ...emptyTrail }, { replace: true });
+    setFolders(true);
+  };
   /** A note was trashed or went missing: it leaves the trail. */
   const dropFromTrail = (id: string, opts: { replace?: boolean } = {}) =>
     applyTrail(trailRemove(trailRef.current, id), opts);
@@ -1555,6 +1562,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             onMenu={() => setFolders(!foldersOpen)}
             onSearch={() => setDialog({ kind: 'switcher' })}
             onActivate={activateColumn}
+            onBack={view || trail.ids.length === 0 ? undefined : back}
           />
         ) : (
           !(focus && hasColumn) && rail(false)

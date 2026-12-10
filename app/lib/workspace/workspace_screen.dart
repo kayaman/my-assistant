@@ -2182,6 +2182,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
                   onSelect: _activate,
                   onMenu: () => _scaffoldKey.currentState?.openDrawer(),
                   onSearch: _openCommands,
+                  onBack: () => unawaited(_back()),
                 ),
               ?banner,
               Expanded(

@@ -1,5 +1,6 @@
 const paths = {
   chevron: 'M6 4l4 4-4 4',
+  back: 'M13 8H3M7 4L3 8l4 4',
   plus: 'M8 3v10M3 8h10',
   folderPlus: 'M2 4.5h4l1.5 1.5H14v6.5H2zM8 7.5v3.5M6.25 9.25h3.5',
   notePlus: 'M4 2h5l3 3v9H4zM9 2v3h3M8 7.5v4M6 9.5h4',

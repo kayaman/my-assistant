@@ -1,5 +1,5 @@
 /**
- * M13 phone trail strip (52 px): a menu button (the folder drawer), the trail as pills (the
+ * M13 phone trail strip (52 px): Back (the previous column, then the folders), a menu button (the folder drawer), the trail as pills (the
  * active one filled, kept in view) and a search button (the palette).
  */
 import type { Trail } from '@notes/core';
@@ -13,6 +13,7 @@ export function TrailStrip({
   onMenu,
   onSearch,
   onActivate,
+  onBack,
 }: {
   trail: Trail;
   title: (id: string) => string;
@@ -20,6 +21,8 @@ export function TrailStrip({
   onMenu: () => void;
   onSearch: () => void;
   onActivate: (index: number) => void;
+  /** Shown only when given (a note is open). */
+  onBack?: () => void;
 }) {
   const activeRef = useRef<HTMLButtonElement>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when the active pill or the trail changes
@@ -28,6 +31,11 @@ export function TrailStrip({
   }, [trail.active, trail.ids.length]);
   return (
     <header className="strip">
+      {onBack && (
+        <button type="button" className="icon-btn strip-btn" aria-label="Back" onClick={onBack}>
+          <Icon name="back" size={20} />
+        </button>
+      )}
       <button
         type="button"
         className="icon-btn strip-btn"

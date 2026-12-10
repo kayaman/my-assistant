@@ -35,11 +35,30 @@ void main() {
     expect(tester.getSemantics(find.byKey(const ValueKey('pill:3'))), isNotNull);
   });
 
+  testWidgets('a Back button only when the shell gives one', (tester) async {
+    var back = 0;
+    Widget strip({VoidCallback? onBack}) => TrailStrip(
+      titles: const ['Reading list'],
+      active: 0,
+      onSelect: (_) {},
+      onMenu: () {},
+      onSearch: () {},
+      onBack: onBack,
+    );
+    await pump(tester, strip());
+    expect(find.byTooltip('Back'), findsNothing);
+    await pump(tester, strip(onBack: () => back++));
+    await tester.tap(find.byTooltip('Back'));
+    expect(back, 1);
+  });
+
   testWidgets('a spine shows its number and title and activates on tap', (tester) async {
     var tapped = 0;
     await pump(
       tester,
-      Row(children: [TrailSpine(number: 2, title: 'Architecture', onTap: () => tapped++)]),
+      Row(
+        children: [TrailSpine(number: 2, title: 'Architecture', onTap: () => tapped++)],
+      ),
     );
     expect(find.text('2'), findsOneWidget);
     expect(find.text('Architecture'), findsOneWidget);

@@ -19,25 +19,25 @@ class MockApi extends Mock implements NotesApi {}
 const editorVault = VaultSummary(id: 'v1', name: 'Work', role: Role.editor);
 
 NoteMeta meta(String id, String path, {int version = 1}) => NoteMeta(
-      id: id,
-      path: path,
-      title: path.split('/').last.replaceAll(RegExp(r'\.md$'), ''),
-      tags: const [],
-      version: version,
-      updatedAt: '',
-      updatedBy: '',
-    );
+  id: id,
+  path: path,
+  title: path.split('/').last.replaceAll(RegExp(r'\.md$'), ''),
+  tags: const [],
+  version: version,
+  updatedAt: '',
+  updatedBy: '',
+);
 
 Note note(NoteMeta m, String body) => Note(
-      id: m.id,
-      path: m.path,
-      title: m.title,
-      tags: m.tags,
-      version: m.version,
-      updatedAt: m.updatedAt,
-      updatedBy: m.updatedBy,
-      body: body,
-    );
+  id: m.id,
+  path: m.path,
+  title: m.title,
+  tags: m.tags,
+  version: m.version,
+  updatedAt: m.updatedAt,
+  updatedBy: m.updatedBy,
+  body: body,
+);
 
 final ideas = meta('n1', 'Ideas.md');
 final plan = meta('n2', 'Projects/Plan.md');
@@ -57,10 +57,12 @@ Future<void> pump(WidgetTester tester, {Size size = const Size(1440, 900), bool 
       retry: (_, _) => null,
     );
   }
-  await tester.pumpWidget(UncontrolledProviderScope(
-    container: container,
-    child: const MaterialApp(home: WorkspaceScreen(vault: editorVault)),
-  ));
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: const MaterialApp(home: WorkspaceScreen(vault: editorVault)),
+    ),
+  );
   await tester.pumpAndSettle();
 }
 
@@ -85,7 +87,8 @@ Future<void> readMode(WidgetTester tester) async {
 void main() {
   setUp(() {
     api = MockApi();
-    when(() => api.tree('v1')).thenAnswer((_) async => Tree(folders: const ['Projects'], notes: [ideas, plan, todo, extra]));
+    when(() => api.tree('v1'))
+        .thenAnswer((_) async => Tree(folders: const ['Projects'], notes: [ideas, plan, todo, extra]));
     when(() => api.getNote('v1', 'n1')).thenAnswer((_) async => note(ideas, 'See [[Plan|the plan]].'));
     when(() => api.getNote('v1', 'n2')).thenAnswer((_) async => note(plan, 'Next: [[Todo]]'));
     when(() => api.getNote('v1', 'n3')).thenAnswer((_) async => note(todo, 'todo body, back to [[Ideas]]'));
@@ -110,9 +113,27 @@ void main() {
     expect(find.byKey(const ValueKey('column-number:1')), findsOneWidget);
     expect(find.byKey(const ValueKey('column-number:2')), findsOneWidget);
     // The active column wears the accent border.
-    final frame = tester.widget<Material>(find.descendant(
-        of: find.byKey(const ValueKey('column:n2')), matching: find.byType(Material)).first);
+    final frame = tester.widget<Material>(
+      find.descendant(of: find.byKey(const ValueKey('column:n2')), matching: find.byType(Material)).first,
+    );
     expect((frame.shape as RoundedRectangleBorder).side.width, 1.5);
+    await unmount(tester);
+  });
+
+  testWidgets('phone: Back walks the trail, then returns to the folders', (tester) async {
+    await pump(tester, size: const Size(390, 844));
+    await openNote(tester, 'Ideas');
+    await readMode(tester);
+    await tester.tap(find.text('the plan'));
+    await tester.pumpAndSettle();
+    expect(trail(), Trail(['n1', 'n2'], 1, 0));
+    await tester.tap(find.byKey(const Key('trail-back')));
+    await tester.pumpAndSettle();
+    expect(trail().active, 0);
+    await tester.tap(find.byKey(const Key('trail-back')));
+    await tester.pumpAndSettle();
+    expect(trail().ids, isEmpty);
+    expect(find.byKey(const Key('trail-back')), findsNothing);
     await unmount(tester);
   });
 
@@ -178,8 +199,7 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('closing the active column activates the one before; the last leaves the empty state',
-      (tester) async {
+  testWidgets('closing the active column activates the one before; the last leaves the empty state', (tester) async {
     await pump(tester);
     await openNote(tester, 'Ideas');
     WorkspaceScreen.commandsOf(tester.element(find.byType(NotePane)))!.openBeside('n4');
@@ -307,12 +327,14 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     container = ProviderContainer(overrides: [apiProvider.overrideWithValue(api)], retry: (_, _) => null);
-    await tester.pumpWidget(UncontrolledProviderScope(
-      container: container,
-      child: MaterialApp(
-        home: WorkspaceScreen(vault: editorVault, onOpenCommands: (_, c) => got = c),
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: WorkspaceScreen(vault: editorVault, onOpenCommands: (_, c) => got = c),
+        ),
       ),
-    ));
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Search'));
     await tester.pumpAndSettle();
