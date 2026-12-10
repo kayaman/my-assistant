@@ -812,7 +812,8 @@ void main() {
 
     await openNote(tester, 'Ideas');
     expect(find.textContaining('couldn’t be saved'), findsOneWidget);
-    expect(find.textContaining('413'), findsOneWidget);
+    expect(find.textContaining('it is too large'), findsOneWidget);
+    expect(find.textContaining('413'), findsNothing); // no raw status codes (M13)
     expect(find.text('Too big text'), findsOneWidget);
     // Nothing more joins it: the editor is read-only until it is copied or discarded.
     expect(tester.widget<TextField>(find.byKey(const Key('note-editor'))).readOnly, isTrue);
