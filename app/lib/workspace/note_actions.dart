@@ -10,7 +10,7 @@ import '../providers.dart' show onlineOnlyHint;
 /// Why rename, move and trash are off for a note (M11a).
 const blockedHint = 'Resolve this note’s unsent change first';
 
-enum NoteAction { pin, unpin, share, copyLink, download, rename, publish, unpublish, trash }
+enum NoteAction { pin, unpin, share, copyLink, download, rename, moveToFolder, publish, unpublish, trash }
 
 class NoteActionsMenu extends StatelessWidget {
   const NoteActionsMenu({
@@ -54,6 +54,7 @@ class NoteActionsMenu extends StatelessWidget {
         if (canEdit) ...[
           const PopupMenuDivider(),
           _item(NoteAction.rename, 'Rename or move', canMove, blockedHint),
+          _item(NoteAction.moveToFolder, 'Move to folder…', canMove, blockedHint),
           if (published)
             _item(NoteAction.unpublish, 'Stop publishing', online, onlineOnlyHint)
           else

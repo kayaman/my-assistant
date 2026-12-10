@@ -8,8 +8,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../api/api.dart';
 import '../../api/models.dart';
 import '../../providers.dart';
+import '../../workspace/folder_picker.dart';
 import 'attachment_open.dart';
 
+export '../../workspace/folder_picker.dart' show folderLabel;
 export 'attachment_open.dart' show openLocalFileProvider, openUrlProvider;
 
 /// A file chosen for upload: its size and a way to stream it (never read whole: files go
@@ -106,9 +108,6 @@ String embedFor(FileMeta f, List<FileMeta> all) {
   final twin = all.any((o) => o.id != f.id && o.name.toLowerCase() == f.name.toLowerCase());
   return '![[${twin ? f.path : f.name}]]';
 }
-
-/// How a folder is named in lists: its path, or "Vault root".
-String folderLabel(String folder) => folder.isEmpty ? 'Vault root' : folder;
 
 /// Attachments: list (by folder), upload into a folder, open/download, move, delete
 /// (editor+). M11b: offline it lists the tree's files; those kept on the device open, the
@@ -211,24 +210,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
 
   Future<void> _move(FileMeta f, List<FileMeta> all) async {
     final container = ProviderScope.containerOf(context, listen: false);
-    final targets = [for (final d in _folders(all)) if (d.toLowerCase() != f.folder.toLowerCase()) d];
-    final to = await showDialog<String>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text('Move “${f.name}” to'),
-        children: [
-          for (final d in targets)
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop(d),
-              child: Row(children: [
-                Icon(d.isEmpty ? Icons.home_outlined : Icons.folder_outlined, size: 20),
-                const SizedBox(width: 12),
-                Flexible(child: Text(folderLabel(d), overflow: TextOverflow.ellipsis)),
-              ]),
-            ),
-        ],
-      ),
-    );
+    final to = await showFolderPicker(context, _folders(all), title: 'Move “${f.name}” to', current: f.folder);
     if (to == null || !mounted) return;
     try {
       await container.read(apiProvider).moveFile(_vaultId, f.id, to);

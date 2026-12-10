@@ -419,6 +419,10 @@ class HttpNotesApi implements NotesApi {
   Future<Job> job(String vaultId, String jobId) async => _job(await _get('${_vault(vaultId)}/jobs/${_enc(jobId)}'));
 
   @override
+  Future<Job> moveFolder(String vaultId, String from, String to) async =>
+      _job(await _write('POST', '${_vault(vaultId)}/folders/move', {'from': from, 'to': to}));
+
+  @override
   Future<Job> startImport(String vaultId, int size, Stream<List<int>> Function() read) async {
     if (size < 1) throw ApiException(400, 'invalid_archive');
     if (size > maxImportBytes) throw ApiException(413, 'import_too_large');

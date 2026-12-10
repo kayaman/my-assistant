@@ -1,5 +1,6 @@
 // Dart port of web/src/tree.ts: nest the flat `GET /tree` lists.
 import '../api/models.dart';
+import 'paths.dart';
 
 sealed class TreeNode {
   const TreeNode(this.name, this.path);
@@ -84,3 +85,30 @@ List<TreeNode> buildTree(List<String> folders, List<NoteMeta> notes, {String? ta
   sort(root.children);
   return root.children;
 }
+
+/// Every folder of [tree]: its folders plus those its notes and files are in (with their
+/// parents), one per path key (the first casing seen), the root ('') first, then sorted.
+List<String> allFolders(Tree tree) {
+  final seen = <String, String>{'': ''};
+  void add(String f) {
+    if (f.isEmpty) return;
+    for (final a in [...ancestorFolders(f), f]) {
+      seen.putIfAbsent(pathKey(a), () => a);
+    }
+  }
+
+  for (final f in tree.folders) {
+    add(f);
+  }
+  for (final n in tree.notes) {
+    add(parentFolder(n.path));
+  }
+  for (final f in tree.files) {
+    add(f.folder);
+  }
+  return sortFolders(seen.values);
+}
+
+/// Root first, then case-insensitively by path.
+List<String> sortFolders(Iterable<String> folders) =>
+    folders.toList()..sort((a, b) => pathKey(a).compareTo(pathKey(b)));
