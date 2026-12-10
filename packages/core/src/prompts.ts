@@ -62,11 +62,8 @@ export function fillPrompt(text: string, values: Record<string, string>, o: Fill
   return applyTemplate(embedded, { now: o.now, title: o.title });
 }
 
-/** The text of a new prompt: a description to fill in, one argument and how to attach files. */
-export const NEW_PROMPT_BODY = `---
-description: What this prompt is for, in one line
----
-Summarise {{topic}} in five bullet points for a busy reader.
+/** The text of a new prompt: one argument, and how to attach files. Its first line is its description. */
+export const NEW_PROMPT_BODY = `Summarise {{topic}} in five bullet points for a busy reader.
 
-Attach a file with ![[its name]]; it travels with the prompt.
+Drop a file here to attach it: it travels with the prompt.
 `;
