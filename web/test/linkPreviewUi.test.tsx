@@ -236,7 +236,13 @@ describe('peek sheet', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => button('Close')?.click());
     expect(onClose).toHaveBeenCalledTimes(2);
+    // The click that ends the long-press (it started on the link) does not close it.
     await act(async () => {
+      sheet()?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      sheet()?.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
       sheet()?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(onClose).toHaveBeenCalledTimes(3);

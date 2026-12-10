@@ -18,6 +18,7 @@ type Props = {
 export function PeekSheet({ content, column, onFollow, onClose }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const downOnBackdrop = useRef(false);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
 
@@ -49,8 +50,14 @@ export function PeekSheet({ content, column, onFollow, onClose }: Props) {
       ref={ref}
       className="peek-sheet"
       aria-labelledby={titleId}
+      // A backdrop tap closes it, but only a tap that starts there: the mouse events the
+      // browser sends after the long-press that opened the sheet land on the backdrop too.
+      onPointerDown={(e) => {
+        downOnBackdrop.current = e.target === ref.current;
+      }}
       onClick={(e) => {
-        if (e.target === ref.current) onClose(); // backdrop tap
+        if (e.target === ref.current && downOnBackdrop.current) onClose();
+        downOnBackdrop.current = false;
       }}
     >
       <div className="peek-body">

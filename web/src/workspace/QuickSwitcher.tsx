@@ -314,7 +314,7 @@ export function QuickSwitcher({
         close
         {!fulltext && (
           <>
-            {!offline && (
+            {!offline && !command && (
               <>
                 {' '}
                 · <kbd>{isMac ? '⌘⇧F' : 'Ctrl Shift F'}</kbd> searches note text only
