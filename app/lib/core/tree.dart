@@ -1,6 +1,7 @@
 // Dart port of web/src/tree.ts: nest the flat `GET /tree` lists.
 import '../api/models.dart';
 import 'paths.dart';
+import 'prompts.dart';
 
 sealed class TreeNode {
   const TreeNode(this.name, this.path);
@@ -72,8 +73,13 @@ List<TreeNode> buildTree(List<String> folders, List<NoteMeta> notes, {String? ta
         FileNode() => 2,
       };
 
+  // The vault's saved prompts come first: the Prompts folder heads the root.
+  int first(TreeNode n) => n is FolderNode && n.path.toLowerCase() == promptsFolder.toLowerCase() ? 0 : 1;
+
   void sort(List<TreeNode> nodes) {
     nodes.sort((a, b) {
+      final p = first(a) - first(b);
+      if (p != 0) return p;
       final r = rank(a) - rank(b);
       return r != 0 ? r : _compareNames(a.name, b.name);
     });

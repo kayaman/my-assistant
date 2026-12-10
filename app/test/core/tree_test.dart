@@ -23,6 +23,19 @@ Object shape(List<TreeNode> nodes) => [
     ];
 
 void main() {
+  test('the Prompts folder comes first at the root only', () {
+    final tree = buildTree(['Archive', 'prompts', 'Archive/Prompts'], [n('1', 'Archive/Prompts/x.md'), n('2', 'a.md')]);
+    expect(shape(tree), [
+      {'prompts/': []},
+      {
+        'Archive/': [
+          {'Prompts/': ['x']},
+        ],
+      },
+      'a',
+    ]);
+  });
+
   test('nests notes under their folders, folders first, each sorted by name', () {
     final tree = buildTree(
       ['Projects', 'Projects/2026', 'Empty'],

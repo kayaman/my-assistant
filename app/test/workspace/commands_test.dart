@@ -36,6 +36,7 @@ CommandCtx ctx({
     themeMode: themeMode,
     apple: apple,
     newNote: cb('newNote'),
+    newPrompt: cb('newPrompt'),
     newFromTemplate: cb('newFromTemplate'),
     newFolder: cb('newFolder'),
     daily: cb('daily'),
@@ -77,7 +78,7 @@ const vaultServer = {'tasks', 'openTrash', 'shareVault', 'exportVault', 'importV
 void main() {
   test('an editor online with a note open gets every action', () {
     expect(ids(ctx()), containsAll([
-      'newNote', 'newFromTemplate', 'newFolder', 'daily', ...noteEdit, ...noteServer,
+      'newNote', 'newPrompt', 'newFromTemplate', 'newFolder', 'daily', ...noteEdit, ...noteServer,
       'share', 'download', 'keepOffline', 'searchText', 'files', ...vaultServer, 'switchVault',
       'theme:light', 'theme:dark', 'settings', 'shortcuts',
       'read', 'focus', 'openBeside', 'goToHeading', 'closeColumn',
@@ -90,7 +91,7 @@ void main() {
 
   test('a viewer gets nothing that writes to the vault', () {
     final got = ids(ctx(role: Role.viewer));
-    for (final id in ['newNote', 'newFromTemplate', 'newFolder', 'daily', ...noteEdit, 'publish', 'importVault']) {
+    for (final id in ['newNote', 'newPrompt', 'newFromTemplate', 'newFolder', 'daily', ...noteEdit, 'publish', 'importVault']) {
       expect(got, isNot(contains(id)), reason: id);
     }
     // Pins are per user; share, download and the vault screens stay.
