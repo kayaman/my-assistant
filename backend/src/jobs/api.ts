@@ -163,7 +163,10 @@ export async function startMove(
   let to = caseOnly
     ? [parentFolder(fromPath), lastSegment(requested)].filter(Boolean).join('/')
     : await canonicalPath(v, requested, requested.split('/').length - 1);
-  if (to === fromPath) throw new HttpError(400, 'invalid_path');
+  // Same path, unless it is a case-only rename whose dead worker had re-cased the folders.
+  if (to === fromPath && !(caseOnly && (await resumableTarget(v, fromPath, to)))) {
+    throw new HttpError(400, 'invalid_path');
+  }
   if (!caseOnly) {
     const found = await batchGet([keys.folder(v, to), keys.pathLock(v, pathKey(to))], {
       consistent: true,

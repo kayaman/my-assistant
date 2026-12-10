@@ -327,6 +327,26 @@ describe('MoveFn', () => {
     expect(folderItems()).toEqual(['New', 'New/sub', 'Other']);
   });
 
+  it('a rerun after a partial case-only rename completes it', async () => {
+    await mkNote('old/a.md');
+    await mkNote('old/b.md');
+    moveLimits.concurrency = 1;
+    let moved = 0;
+    moveHooks.afterNote = async () => {
+      if (++moved === 1) throw new Error('crash');
+    };
+    expect((await moveAndRun('old', 'Old')).status).toBe('failed');
+    // The folder already shows 'Old', one note still says 'old/'.
+    expect(folderItems()).toEqual(['Old']);
+    moveHooks.afterNote = async () => {};
+    const again = await moveAndRun('old', 'Old');
+    expect(again).toMatchObject({ status: 'done', stats: { notes: 1 } });
+    expect((await tree()).notes.map((n: { path: string }) => n.path)).toEqual([
+      'Old/a.md',
+      'Old/b.md',
+    ]);
+  });
+
   it('the worker itself is idempotent: running it again over a finished move changes nothing', async () => {
     const a = await mkNote('Old/a.md');
     await moveAndRun('Old', 'New');
