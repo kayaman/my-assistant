@@ -59,6 +59,8 @@ type Props = {
   onDropItem?: (item: MoveItem, folder: string) => void;
   /** M12: a folder move is running; other folder moves wait for it. */
   folderMoveBusy?: boolean;
+  /** M13: a note row's full menu (rename, move, pin, delete). */
+  noteMenu?: (note: NoteMeta) => MenuItem[];
   /** Extra sections at the bottom of the scroll area (e.g. Attachments). */
   children?: ReactNode;
 };
@@ -222,6 +224,53 @@ function useExpanded(vaultId: string | undefined, currentPath: string | undefine
   return { isOpen, toggle };
 }
 
+/** The vault menu (switch, share, new, rename, export, import, keep offline): sidebar and rail. */
+export function vaultMenuItems(
+  props: Pick<
+    Props,
+    | 'vaults'
+    | 'vault'
+    | 'offline'
+    | 'onSwitchVault'
+    | 'onShare'
+    | 'onNewVault'
+    | 'onRenameVault'
+    | 'onExport'
+    | 'onImport'
+    | 'pinFor'
+  >,
+): MenuItem[] {
+  const { vault } = props;
+  const offline = !!props.offline;
+  return [
+    { heading: 'Switch vault' },
+    ...props.vaults.map((v) => ({
+      label: v.name,
+      hint: v.role === 'owner' ? undefined : v.role,
+      current: v.id === vault?.id,
+      onSelect: () => props.onSwitchVault(v.id),
+    })),
+    { separator: true },
+    ...(vault && props.onShare
+      ? [onlineOnly({ label: 'Share…', onSelect: props.onShare }, offline)]
+      : []),
+    onlineOnly({ label: 'New vault…', onSelect: props.onNewVault }, offline),
+    ...(vault?.role === 'owner'
+      ? [onlineOnly({ label: `Rename “${vault.name}”…`, onSelect: props.onRenameVault }, offline)]
+      : []),
+    ...(vault && (props.onExport || props.onImport) ? [{ separator: true as const }] : []),
+    ...(vault && props.onExport
+      ? [onlineOnly({ label: 'Export as .zip…', onSelect: props.onExport }, offline)]
+      : []),
+    ...(vault && props.onImport
+      ? [onlineOnly({ label: 'Import a .zip…', onSelect: props.onImport }, offline)]
+      : []),
+    ...(vault && props.pinFor
+      ? [{ separator: true as const }, pinItem(props.pinFor(''), 'vault')]
+      : []),
+  ];
+}
+
 export function Sidebar(props: Props) {
   const { vault, tree, tagFilter } = props;
   const offline = !!props.offline;
@@ -257,33 +306,7 @@ export function Sidebar(props: Props) {
     ? props.currentPath.slice(0, props.currentPath.lastIndexOf('/'))
     : '';
 
-  const vaultItems: MenuItem[] = [
-    { heading: 'Switch vault' },
-    ...props.vaults.map((v) => ({
-      label: v.name,
-      hint: v.role === 'owner' ? undefined : v.role,
-      current: v.id === vault?.id,
-      onSelect: () => props.onSwitchVault(v.id),
-    })),
-    { separator: true },
-    ...(vault && props.onShare
-      ? [onlineOnly({ label: 'Share…', onSelect: props.onShare }, offline)]
-      : []),
-    onlineOnly({ label: 'New vault…', onSelect: props.onNewVault }, offline),
-    ...(vault?.role === 'owner'
-      ? [onlineOnly({ label: `Rename “${vault.name}”…`, onSelect: props.onRenameVault }, offline)]
-      : []),
-    ...(vault && (props.onExport || props.onImport) ? [{ separator: true as const }] : []),
-    ...(vault && props.onExport
-      ? [onlineOnly({ label: 'Export as .zip…', onSelect: props.onExport }, offline)]
-      : []),
-    ...(vault && props.onImport
-      ? [onlineOnly({ label: 'Import a .zip…', onSelect: props.onImport }, offline)]
-      : []),
-    ...(vault && props.pinFor
-      ? [{ separator: true as const }, pinItem(props.pinFor(''), 'vault')]
-      : []),
-  ];
+  const vaultItems = vaultMenuItems(props);
   const [pinsOpen, setPinsOpen] = useState(true);
   const [recentOpen, setRecentOpen] = useState(true);
 
@@ -421,7 +444,14 @@ export function Sidebar(props: Props) {
             <i />
           </div>
         ) : nodes.length === 0 && !tagFilter ? (
-          <p className="sidebar-note">No notes yet.</p>
+          <div className="sidebar-empty">
+            <p>No notes yet.</p>
+            {props.canEdit && (
+              <button type="button" className="btn" onClick={() => props.onNewNote('')}>
+                <Icon name="notePlus" /> New note
+              </button>
+            )}
+          </div>
         ) : (
           <ul className="tree" aria-label="Notes and folders">
             {nodes.map((n) => (
@@ -440,6 +470,7 @@ export function Sidebar(props: Props) {
                 onDownloadFolder={props.onDownloadFolder}
                 files={files}
                 edit={edit}
+                noteMenu={props.noteMenu}
               />
             ))}
           </ul>
@@ -559,6 +590,7 @@ function TreeItem({
   onDownloadFolder,
   files,
   edit,
+  noteMenu,
 }: {
   node: TreeNode;
   depth: number;
@@ -573,6 +605,7 @@ function TreeItem({
   onDownloadFolder?: (path: string) => void;
   files: FileRowProps;
   edit?: TreeEdit;
+  noteMenu?: (note: NoteMeta) => MenuItem[];
 }) {
   const indent = { '--depth': depth } as React.CSSProperties;
   const { dnd } = files;
@@ -603,15 +636,26 @@ function TreeItem({
         >
           <span className="tree-label">{node.name}</span>
         </a>
-        {edit && (
+        {noteMenu ? (
           <span className="row-actions note-actions">
             <Menu
               label={`Actions for note ${node.name}`}
               button={<Icon name="more" size={14} />}
-              items={[{ label: 'Move to folder…', onSelect: () => edit.onMoveItem(item) }]}
+              items={noteMenu(node.note)}
               align="end"
             />
           </span>
+        ) : (
+          edit && (
+            <span className="row-actions note-actions">
+              <Menu
+                label={`Actions for note ${node.name}`}
+                button={<Icon name="more" size={14} />}
+                items={[{ label: 'Move to folder…', onSelect: () => edit.onMoveItem(item) }]}
+                align="end"
+              />
+            </span>
+          )
         )}
       </li>
     );
@@ -706,13 +750,19 @@ function TreeItem({
               onDownloadFolder={onDownloadFolder}
               files={files}
               edit={edit}
+              noteMenu={noteMenu}
             />
           ))}
         </ul>
       )}
       {open && node.children.length === 0 && (
         <p className="tree-empty" style={{ '--depth': depth + 1 } as React.CSSProperties}>
-          Empty folder
+          <span>Empty folder</span>
+          {canEdit && (
+            <button type="button" className="link-btn" onClick={() => onNewNote(node.path)}>
+              New note here
+            </button>
+          )}
         </p>
       )}
     </li>

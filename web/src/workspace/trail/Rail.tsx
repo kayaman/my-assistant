@@ -1,0 +1,138 @@
+/**
+ * M13 rail (56 px, left edge): brand, Folders, Search (the palette), Tasks, Trash; at the
+ * bottom the sync status, the vault switcher and the account menu. On a phone the same
+ * controls sit in a row at the bottom of the folder drawer (`row`).
+ */
+import type { Me, VaultSummary } from '@notes/core';
+import type { SyncStatus } from '../../offline/sync';
+import { OFFLINE_HINT, onlineOnly } from '../../offline/ui';
+import type { View } from '../../route';
+import { Icon } from '../../ui/Icon';
+import { Menu, type MenuItem } from '../../ui/Menu';
+import { SyncChip } from './Status';
+
+export const isMac =
+  typeof navigator !== 'undefined' && /Mac|iP(hone|ad)/.test(navigator.platform ?? '');
+
+type Props = {
+  user: Me['user'];
+  vault: VaultSummary | undefined;
+  vaultItems: MenuItem[];
+  view: View | undefined;
+  foldersOpen: boolean;
+  sync: SyncStatus;
+  movingFolder?: boolean;
+  onFailedFolders?: () => void;
+  onToggleFolders: () => void;
+  onSearch: () => void;
+  onView: (view: 'tasks' | 'trash') => void;
+  onSettings: () => void;
+  onSignOut: () => void;
+  onDeleteAccount: () => void;
+  /** In the phone drawer: a row, without the brand and the Folders toggle. */
+  row?: boolean;
+};
+
+export function initialsOf(name: string): string {
+  return (
+    name
+      .split(/\s+/)
+      .map((w) => w[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase() || '?'
+  );
+}
+
+export function Rail(props: Props) {
+  const offline = !props.sync.online;
+  const offlineAttrs = offline ? { disabled: true, title: OFFLINE_HINT } : {};
+  const account: MenuItem[] = [
+    { heading: props.user.email },
+    { label: 'Settings…', onSelect: props.onSettings },
+    { label: 'Sign out', onSelect: props.onSignOut },
+    { separator: true },
+    onlineOnly(
+      { label: 'Delete account…', onSelect: props.onDeleteAccount, danger: true },
+      offline,
+    ),
+  ];
+  const vaultLetter = (props.vault?.name ?? '?').trim().charAt(0).toUpperCase() || '?';
+  return (
+    <nav className={props.row ? 'rail rail-row' : 'rail'} aria-label="App">
+      <div className="rail-top">
+        {!props.row && (
+          <span className="rail-brand" aria-hidden="true" title="Notes">
+            [[ ]]
+          </span>
+        )}
+        {!props.row && (
+          <button
+            type="button"
+            className="rail-btn"
+            aria-label="Folders"
+            aria-expanded={props.foldersOpen}
+            title={props.foldersOpen ? 'Hide folders' : 'Show folders'}
+            onClick={props.onToggleFolders}
+          >
+            <Icon name="sidebar" size={18} />
+          </button>
+        )}
+        <button
+          type="button"
+          className="rail-btn"
+          aria-label="Go to or do anything"
+          aria-keyshortcuts={isMac ? 'Meta+K' : 'Control+K'}
+          title={`Go to or do anything (${isMac ? '⌘K' : 'Ctrl K'})`}
+          onClick={props.onSearch}
+        >
+          <Icon name="search" size={18} />
+        </button>
+        <button
+          type="button"
+          className="rail-btn"
+          aria-label="Tasks"
+          aria-current={props.view === 'tasks' ? 'page' : undefined}
+          title="Tasks"
+          {...offlineAttrs}
+          onClick={() => props.onView('tasks')}
+        >
+          <Icon name="check" size={18} />
+        </button>
+        <button
+          type="button"
+          className="rail-btn"
+          aria-label="Trash"
+          aria-current={props.view === 'trash' ? 'page' : undefined}
+          title="Trash"
+          {...offlineAttrs}
+          onClick={() => props.onView('trash')}
+        >
+          <Icon name="trash" size={18} />
+        </button>
+      </div>
+      <div className="rail-bottom">
+        <SyncChip
+          compact
+          status={props.sync}
+          movingFolder={props.movingFolder}
+          onFailedFolders={props.onFailedFolders}
+        />
+        <Menu
+          label={`Vault: ${props.vault?.name ?? 'none'}`}
+          buttonClassName="rail-vault"
+          button={<span aria-hidden="true">{vaultLetter}</span>}
+          items={props.vaultItems}
+          align={props.row ? 'end' : 'start'}
+        />
+        <Menu
+          label={`Account: ${props.user.name}`}
+          buttonClassName="avatar"
+          button={<span aria-hidden="true">{initialsOf(props.user.name)}</span>}
+          align={props.row ? 'end' : 'start'}
+          items={account}
+        />
+      </div>
+    </nav>
+  );
+}

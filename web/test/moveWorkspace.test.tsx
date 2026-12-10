@@ -152,6 +152,9 @@ beforeEach(() => {
     removeEventListener: () => {},
   })) as unknown as typeof window.matchMedia;
   localStorage.clear();
+  sessionStorage.clear();
+  // M13: a desktop-wide window, where the folder panel sits beside the columns.
+  Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
   host = document.createElement('div');
   document.body.append(host);
   fake.moveFolder = vi.fn(async () => ({ job: job('queued') }));
@@ -349,7 +352,7 @@ describe('folders: Move to folder… and Rename folder…', () => {
       }),
     );
     await settle();
-    expect(document.querySelector('.crumbs')?.textContent).toContain('Archive');
+    expect(document.querySelector('.column.active .column-path')?.textContent).toContain('Archive');
   });
 
   it('renames a folder in place', async () => {

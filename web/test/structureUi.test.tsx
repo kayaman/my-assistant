@@ -140,6 +140,9 @@ beforeEach(() => {
     removeEventListener: () => {},
   })) as unknown as typeof window.matchMedia;
   localStorage.clear();
+  sessionStorage.clear();
+  // M13: a desktop-wide window, where the folder panel sits beside the columns.
+  Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
   host = document.createElement('div');
   document.body.append(host);
 });
