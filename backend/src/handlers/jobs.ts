@@ -2,7 +2,7 @@ import type { ImportStartRes, JobRes } from '@notes/core';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { requireRole } from '../auth';
 import { json, readJson } from '../http';
-import { createImport, jobStatus, startExport, startImport } from '../jobs/api';
+import { createImport, jobStatus, startExport, startImport, startMove } from '../jobs/api';
 
 type Ctx = {
   event: APIGatewayProxyEventV2WithJWTAuthorizer;
@@ -14,7 +14,7 @@ type Route = (c: Ctx) => Promise<APIGatewayProxyResultV2>;
 const vault = (c: Ctx) => c.params.vaultId ?? '';
 const job = (c: Ctx) => c.params.jobId ?? '';
 
-/** M9 export/import job routes, spread into the router in handlers/api.ts. */
+/** M9 export/import and M12 folder move job routes, spread into the router in handlers/api.ts. */
 export const jobRoutes: Record<string, Route> = {
   'POST /api/vaults/{vaultId}/export': async (c) => {
     await requireRole(vault(c), c.sub, 'viewer');
@@ -33,6 +33,12 @@ export const jobRoutes: Record<string, Route> = {
   'POST /api/vaults/{vaultId}/import/{jobId}/start': async (c) => {
     await requireRole(vault(c), c.sub, 'editor');
     const res: JobRes = await startImport(vault(c), job(c));
+    return json(202, res);
+  },
+
+  'POST /api/vaults/{vaultId}/folders/move': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    const res: JobRes = await startMove(vault(c), c.sub, readJson(c.event));
     return json(202, res);
   },
 

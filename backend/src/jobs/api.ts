@@ -1,21 +1,28 @@
 /**
- * Request side of export/import jobs (handlers/jobs.ts routes). The work itself runs in
- * ExportFn / ImportFn (jobs/export.ts, jobs/import.ts), invoked asynchronously by name from
- * EXPORT_FUNCTION_NAME / IMPORT_FUNCTION_NAME.
+ * Request side of export/import/move jobs (handlers/jobs.ts routes). The work itself runs in
+ * ExportFn / ImportFn / MoveFn (jobs/export.ts, jobs/import.ts, jobs/move.ts), invoked
+ * asynchronously by name from EXPORT_FUNCTION_NAME / IMPORT_FUNCTION_NAME / MOVE_FUNCTION_NAME.
  */
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
+  checkFolderMove,
   type ImportStartRes,
+  isNotePath,
   type Job,
   type JobRes,
   MAX_IMPORT_BYTES,
   normalizePath,
+  parentFolder,
+  pathKey,
 } from '@notes/core';
+import { batchGet, queryAll } from '../db/batch';
+import { keys } from '../db/keys';
 import { BUCKET, s3 } from '../db/s3';
 import { HttpError } from '../http';
+import { canonicalPath } from '../repo/notes';
 import type { JobEvent } from './run';
 import {
   createJob,
@@ -25,6 +32,7 @@ import {
   isStale,
   type JobItem,
   type JobKind,
+  lockHolder,
   markStarted,
   refreshLock,
   releaseLock,
@@ -44,9 +52,14 @@ export const EXPORT_KEEP_MS = 24 * 3600 * 1000;
 
 const ZIP = 'application/zip';
 
+const FUNCTION_ENV: Record<JobKind, string> = {
+  export: 'EXPORT_FUNCTION_NAME',
+  import: 'IMPORT_FUNCTION_NAME',
+  move: 'MOVE_FUNCTION_NAME',
+};
+
 function functionFor(kind: JobKind): string {
-  const name =
-    kind === 'export' ? process.env.EXPORT_FUNCTION_NAME : process.env.IMPORT_FUNCTION_NAME;
+  const name = process.env[FUNCTION_ENV[kind]];
   if (!name) throw new Error(`${kind.toUpperCase()}_FUNCTION_NAME is not set`);
   return name;
 }
@@ -85,6 +98,84 @@ export function validExportFolder(input: unknown): string | undefined {
 
 export async function startExport(v: string, sub: string, folder?: unknown): Promise<JobRes> {
   const job = await createJob(v, 'export', sub, { folder: validExportFolder(folder) });
+  await dispatch(v, job);
+  return { job: toJob(job) };
+}
+
+/** A MoveFolderReq path: not a string -> 400 invalid_body; malformed -> 400 invalid_path. */
+function validMovePath(input: unknown): string {
+  if (typeof input !== 'string') throw new HttpError(400, 'invalid_body');
+  try {
+    return normalizePath(input);
+  } catch {
+    throw new HttpError(400, 'invalid_path');
+  }
+}
+
+const lastSegment = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+
+/**
+ * A move of `from` to `to` (both stored casing) that a dead worker left half done: a failed (or
+ * stale) move job with the same paths. Repeating that move resumes it, even though its target
+ * folder already exists (the worker is idempotent); returns that job's `to`.
+ */
+async function resumableTarget(v: string, from: string, to: string): Promise<string | undefined> {
+  const jobs = (await queryAll({
+    KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+    ExpressionAttributeValues: { ':pk': `VAULT#${v}`, ':sk': 'JOB#' },
+    ConsistentRead: true,
+  })) as JobItem[];
+  const hit = jobs.find(
+    (j) =>
+      j.kind === 'move' &&
+      typeof j.from === 'string' &&
+      typeof j.to === 'string' &&
+      pathKey(j.from) === pathKey(from) &&
+      pathKey(j.to) === pathKey(to) &&
+      (j.status === 'failed' || isStale(j)),
+  );
+  return hit?.to;
+}
+
+/**
+ * POST folders/move (M12): every check of the contract, in this order, before the job exists:
+ * body shape (invalid_body / invalid_path), checkFolderMove (invalid_path), a move already
+ * queued or running (job_running), `from` missing (folder_not_found), a folder or note at `to`
+ * (path_taken; a case-only rename of the folder itself is fine, and so is repeating a move a
+ * dead worker left half done), then `to` must not look like a note path (invalid_path).
+ * `from` takes its stored casing; the parents of `to` take the casing of existing folders.
+ */
+export async function startMove(
+  v: string,
+  sub: string,
+  body: Record<string, unknown>,
+): Promise<JobRes> {
+  const from = validMovePath(body.from);
+  const requested = validMovePath(body.to);
+  if (checkFolderMove(from, requested)) throw new HttpError(400, 'invalid_path');
+  const running = await lockHolder(v, 'move');
+  if (running) throw new HttpError(409, 'job_running', { jobId: running });
+
+  const [source] = await batchGet([keys.folder(v, from)], { consistent: true });
+  if (!source) throw new HttpError(404, 'folder_not_found');
+  const fromPath = String(source.path);
+  const caseOnly = pathKey(fromPath) === pathKey(requested);
+  let to = caseOnly
+    ? [parentFolder(fromPath), lastSegment(requested)].filter(Boolean).join('/')
+    : await canonicalPath(v, requested, requested.split('/').length - 1);
+  if (to === fromPath) throw new HttpError(400, 'invalid_path');
+  if (!caseOnly) {
+    const found = await batchGet([keys.folder(v, to), keys.pathLock(v, pathKey(to))], {
+      consistent: true,
+    });
+    const folder = found.some((i) => String(i.SK).startsWith('FOLDER#'));
+    const note = found.some((i) => String(i.SK).startsWith('PATH#'));
+    const resume = folder && !note ? await resumableTarget(v, fromPath, to) : undefined;
+    if (note || (folder && !resume)) throw new HttpError(409, 'path_taken');
+    if (resume) to = resume;
+    if (isNotePath(to)) throw new HttpError(400, 'invalid_path');
+  }
+  const job = await createJob(v, 'move', sub, { from: fromPath, to });
   await dispatch(v, job);
   return { job: toJob(job) };
 }
