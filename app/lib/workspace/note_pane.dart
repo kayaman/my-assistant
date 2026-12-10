@@ -694,7 +694,7 @@ class SyncFailedBar extends StatelessWidget {
         const SizedBox(width: 12),
         Expanded(
           child: Text(
-            '$what couldn’t be saved to the server: $_why ($status $code). '
+            '$what couldn’t be saved to the server: $_why. '
             'Copy the text to keep it, or discard it.',
             style: TextStyle(color: scheme.onErrorContainer),
           ),
