@@ -27,6 +27,8 @@ type Props = {
   onSearch: () => void;
   onView: (view: 'tasks' | 'trash') => void;
   onSettings: () => void;
+  /** Shown only when the app can be installed here (see src/pwa.ts). */
+  onInstall?: () => void;
   onSignOut: () => void;
   onDeleteAccount: () => void;
   /** In the phone drawer: a row, without the brand and the Folders toggle. */
@@ -50,6 +52,7 @@ export function Rail(props: Props) {
   const account: MenuItem[] = [
     { heading: props.user.email },
     { label: 'Settings…', onSelect: props.onSettings },
+    ...(props.onInstall ? [{ label: 'Install app', onSelect: props.onInstall }] : []),
     { label: 'Sign out', onSelect: props.onSignOut },
     { separator: true },
     onlineOnly(

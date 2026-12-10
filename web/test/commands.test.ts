@@ -45,6 +45,7 @@ function full(over: Partial<CommandContext> = {}): CommandContext {
     setTheme: cb(),
     settings: cb(),
     showShortcuts: cb(),
+    installApp: cb(),
     ...over,
   };
 }
@@ -76,8 +77,15 @@ describe('command registry', () => {
       'theme:light',
       'theme:dark',
       'settings',
+      'installApp',
       'shortcuts',
     ]);
+  });
+
+  it('offers Install app only when the browser can install it', () => {
+    expect(ids(full({ installApp: undefined }))).not.toContain('installApp');
+    const c = buildCommands(full()).find((x) => x.id === 'installApp');
+    expect(c?.label).toBe('Install app');
   });
 
   it('ids are unique', () => {

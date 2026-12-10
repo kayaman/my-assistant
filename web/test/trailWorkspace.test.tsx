@@ -84,6 +84,8 @@ vi.mock('../src/api', async (orig) => {
 
 const { Workspace } = await import('../src/workspace/Workspace');
 const { useTrailCommands } = await import('../src/workspace/trail/TrailCommands');
+const { startPwa } = await import('../src/pwa');
+const pwa = startPwa(window);
 
 function Spy() {
   commands = useTrailCommands();
@@ -553,5 +555,41 @@ describe('note row menus', () => {
     await click(byLabel('Actions for note Other'));
     await click(byText('Open beside'));
     expect(stored()).toEqual({ ids: ['n1', 'n4'], active: 1, win: 0 });
+  });
+});
+
+describe('the installed app (PWA)', () => {
+  it('says when a new version is ready and reloads into it, after saving', async () => {
+    await render(fakeEngine(), '/v/v/n/n2');
+    const apply = vi.fn(async () => {});
+    await act(async () => pwa.updateFound(apply));
+    await settle();
+    const toast = [...document.querySelectorAll('.toast')].find((t) =>
+      t.textContent?.includes('A new version of Notes is ready.'),
+    );
+    expect(toast).toBeDefined();
+    await click(byText('Reload'));
+    await settle();
+    expect(apply).toHaveBeenCalledOnce();
+  });
+
+  it('offers Install app in the account menu once the browser can install', async () => {
+    await render(fakeEngine(), '/v/v/n/n2');
+    const accountMenu = () =>
+      buttons().find((b) => b.getAttribute('aria-label')?.startsWith('Account:'));
+    await click(accountMenu());
+    expect(byText('Install app')).toBeUndefined();
+    await click(accountMenu());
+    const e = new Event('beforeinstallprompt', { cancelable: true }) as Event & {
+      prompt: () => Promise<void>;
+      userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+    };
+    e.prompt = vi.fn(async () => {});
+    e.userChoice = Promise.resolve({ outcome: 'accepted' });
+    await act(async () => window.dispatchEvent(e));
+    await click(accountMenu());
+    await click(byText('Install app'));
+    await settle();
+    expect(e.prompt).toHaveBeenCalledOnce();
   });
 });

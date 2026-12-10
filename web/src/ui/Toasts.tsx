@@ -9,12 +9,21 @@ import { Icon } from './Icon';
 export type ToastSeverity = 'info' | 'success' | 'error';
 export type ToastAction = { label: string; run: () => void };
 /** What callers pass: a plain message (info), or one with a severity and/or an action. */
-export type Toast = string | { text: string; severity?: ToastSeverity; action?: ToastAction };
+export type Toast =
+  | string
+  | {
+      text: string;
+      severity?: ToastSeverity;
+      action?: ToastAction;
+      /** Stays until acted on or dismissed (like an error, but not one). */
+      sticky?: boolean;
+    };
 export type ToastItem = {
   id: number;
   text: string;
   severity: ToastSeverity;
   action?: ToastAction;
+  sticky?: boolean;
 };
 
 export const TOAST_MAX = 3;
@@ -26,6 +35,7 @@ export function normalizeToast(t: Toast, id: number): ToastItem {
     text: t.text,
     severity: t.severity ?? 'info',
     ...(t.action ? { action: t.action } : {}),
+    ...(t.sticky ? { sticky: true } : {}),
   };
 }
 
@@ -36,7 +46,7 @@ export function pushToast(list: ToastItem[], item: ToastItem): ToastItem[] {
 
 /** How long a toast stays, in ms; undefined for errors (until dismissed). */
 export function toastDelay(t: ToastItem): number | undefined {
-  if (t.severity === 'error') return undefined;
+  if (t.severity === 'error' || t.sticky) return undefined;
   return t.action ? 10_000 : 6000;
 }
 

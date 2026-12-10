@@ -47,6 +47,8 @@ export type CommandCallbacks = {
   switchVault?: () => void;
   setTheme?: (mode: ThemeMode) => void;
   settings?: () => void;
+  /** The browser can install the app (or, on iPhone, the app explains how). */
+  installApp?: () => void;
   showShortcuts?: () => void;
 };
 
@@ -309,6 +311,14 @@ export const COMMANDS: readonly Command[] = [
     keywords: ['preferences', 'options', 'accent'],
     needs: 'settings',
     run: (c) => c.settings?.(),
+  },
+  {
+    id: 'installApp',
+    label: 'Install app',
+    group: 'App',
+    keywords: ['pwa', 'home screen', 'desktop', 'offline'],
+    needs: 'installApp',
+    run: (c) => c.installApp?.(),
   },
   {
     id: 'shortcuts',

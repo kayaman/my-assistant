@@ -997,6 +997,17 @@ kbd {
   padding-left: 1.25rem;
   color: var(--ink);
 }
+/* iPhone "Add to Home Screen" steps (InstallIosDialog). */
+.install-steps {
+  margin: 0 0 var(--space-5, 20px);
+  padding-left: 1.4em;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+.install-steps li + li {
+  margin-top: var(--space-2, 8px);
+}
+
 .modal-actions {
   display: flex;
   flex-wrap: wrap;
