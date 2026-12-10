@@ -63,6 +63,8 @@ describe('share in', () => {
       url: 'https://a.b',
     });
     expect(parseShareParams('')).toEqual({ title: '', text: '', url: '' });
+    expect(parseShareParams('?files=abc').files).toBe('abc');
+    expect(parseShareParams('?error=1').error).toBe(true);
   });
 
   it('builds the note: a safe title and the text followed by the url', () => {
@@ -80,6 +82,10 @@ describe('share in', () => {
     );
     expect(sharedNote({ title: '  .hidden ', text: 'x', url: '' }).title).toBe('hidden');
     expect(sharedNote({ title: '', text: '', url: '' }).title).toBe('Shared note');
+    // Only files: the first one names the note.
+    expect(sharedNote({ title: '', text: '', url: '' }, ['IMG_2041.jpg', 'b.png']).title).toBe(
+      'IMG_2041',
+    );
   });
 
   it('defaults to the last used vault the user can edit', () => {

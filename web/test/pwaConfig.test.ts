@@ -1,14 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { manifest, navigateFallbackDenylist, runtimeCaching } from '../vite.config';
+import {
+  manifest,
+  navigateFallbackDenylist,
+  runtimeCaching,
+  workboxImportScripts,
+} from '../vite.config';
 
 describe('PWA config', () => {
-  it('declares a GET share target at /share with title, text and url', () => {
+  it('declares a POST share target at /share taking title, text, url and files', () => {
     expect(manifest.share_target).toEqual({
       action: '/share',
-      method: 'GET',
-      enctype: 'application/x-www-form-urlencoded',
-      params: { title: 'title', text: 'text', url: 'url' },
+      method: 'POST',
+      enctype: 'multipart/form-data',
+      params: {
+        title: 'title',
+        text: 'text',
+        url: 'url',
+        files: [
+          { name: 'files', accept: ['image/*', 'video/*', 'audio/*', 'text/*', 'application/*'] },
+        ],
+      },
     });
+  });
+
+  it('the service worker takes in shared files (POST /share) before anything else', () => {
+    expect(workboxImportScripts).toEqual(['share-target-sw.js']);
   });
 
   it('leaves /share and /p/<token> to the SPA fallback, but not the API or the callback', () => {

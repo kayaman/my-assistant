@@ -44,11 +44,66 @@ export function browserShareDeps(): ShareDeps {
   };
 }
 
-export type SharedContent = { title: string; text: string; url: string };
+export type FileShareDeps = {
+  share?: (data: ShareData) => Promise<void>;
+  canShare?: (data: ShareData) => boolean;
+};
+/** 'needs-tap': the browser wants a fresh tap (fetching the file took too long). */
+export type FileShareOutcome = 'shared' | 'cancelled' | 'needs-tap' | 'unsupported' | 'failed';
+
+const probe = () => new File([''], 'x.txt', { type: 'text/plain' });
+
+/** The browser can share files (Android Chrome, Safari; not most desktop browsers). */
+export function canShareFiles(deps: FileShareDeps): boolean {
+  try {
+    return !!deps.share && !!deps.canShare?.({ files: [probe()] });
+  } catch {
+    return false;
+  }
+}
+
+/** Share an attachment itself, through the system share sheet. */
+export async function shareFile(file: File, deps: FileShareDeps): Promise<FileShareOutcome> {
+  const data: ShareData = { files: [file], title: file.name };
+  if (!deps.share || !deps.canShare?.(data)) return 'unsupported';
+  try {
+    await deps.share(data);
+    return 'shared';
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') return 'cancelled';
+    if (e instanceof DOMException && e.name === 'NotAllowedError') return 'needs-tap';
+    return 'failed';
+  }
+}
+
+export function browserFileShareDeps(): FileShareDeps {
+  const nav = globalThis.navigator;
+  return {
+    share: typeof nav?.share === 'function' ? (d) => nav.share(d) : undefined,
+    canShare: typeof nav?.canShare === 'function' ? (d) => nav.canShare(d) : undefined,
+  };
+}
+
+export type SharedContent = {
+  title: string;
+  text: string;
+  url: string;
+  /** The id the service worker kept shared files under (src/sharedFiles.ts). */
+  files?: string;
+  /** The service worker couldn't take the share in. */
+  error?: boolean;
+};
 
 export function parseShareParams(search: string): SharedContent {
   const q = new URLSearchParams(search);
-  return { title: q.get('title') ?? '', text: q.get('text') ?? '', url: q.get('url') ?? '' };
+  const files = q.get('files');
+  return {
+    title: q.get('title') ?? '',
+    text: q.get('text') ?? '',
+    url: q.get('url') ?? '',
+    ...(files ? { files } : {}),
+    ...(q.get('error') ? { error: true } : {}),
+  };
 }
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters can't be in a name
@@ -74,11 +129,20 @@ function hostOf(url: string): string {
 }
 
 /** Title and body of the note saved from shared content. */
-export function sharedNote(c: SharedContent): { title: string; body: string } {
+export function sharedNote(
+  c: SharedContent,
+  fileNames: readonly string[] = [],
+): { title: string; body: string } {
   const text = c.text.trim();
   const url = c.url.trim();
   const firstLine = text.split('\n')[0]?.slice(0, 60) ?? '';
-  const title = safeTitle(c.title) || safeTitle(firstLine) || hostOf(url) || 'Shared note';
+  const firstFile = (fileNames[0] ?? '').replace(/\.[^.]+$/, '');
+  const title =
+    safeTitle(c.title) ||
+    safeTitle(firstLine) ||
+    hostOf(url) ||
+    safeTitle(firstFile) ||
+    'Shared note';
   const parts = [text, url && !text.includes(url) ? url : ''].filter(Boolean);
   return { title, body: parts.length ? `${parts.join('\n\n')}\n` : '' };
 }

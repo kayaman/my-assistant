@@ -38,6 +38,8 @@ export type CommandCallbacks = {
   toggleKeptOffline?: () => void;
   /** Publish dialog (publish, unpublish, copy the link). */
   publish?: () => void;
+  /** The system share sheet (Web Share API), else copy. */
+  shareNote?: () => void;
   history?: () => void;
   /** Full-text search (Ctrl/⌘-Shift-F). */
   searchText?: () => void;
@@ -246,6 +248,15 @@ export const COMMANDS: readonly Command[] = [
     needs: 'publish',
     when: (c) => noteOnline(c) && (canEdit(c) || !!c.published),
     run: (c) => c.publish?.(),
+  },
+  {
+    id: 'shareNote',
+    label: 'Share note…',
+    group: 'Note',
+    keywords: ['send', 'copy', 'markdown'],
+    needs: 'shareNote',
+    when: noteOnline,
+    run: (c) => c.shareNote?.(),
   },
   {
     id: 'history',

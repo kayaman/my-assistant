@@ -1,31 +1,51 @@
 import { roleAtLeast, type VaultSummary } from '@notes/core';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
+import { checkFileSize, formatBytes } from '../files/upload';
 import { defaultShareVault, type SharedContent, safeTitle, sharedNote } from '../share';
 
 export const INBOX = 'Inbox';
 
 /**
  * /share (the PWA share target): pick a vault and a title, preview what arrived, and save it
- * as Inbox/<title>.md.
+ * as Inbox/<title>.md. Shared files are saved as attachments in Inbox/ and embedded in the
+ * note; one that is too big to attach is listed but left out.
  */
 export function ShareTargetForm({
   vaults,
   lastVaultId,
   shared,
+  files,
   onSave,
   onCancel,
 }: {
   vaults: readonly VaultSummary[];
   lastVaultId: string | undefined;
   shared: SharedContent;
+  /** The files that came with the share; undefined while they load. */
+  files?: readonly File[];
   /** Resolves with an error message, or undefined once saved. */
-  onSave: (vaultId: string, title: string, body: string) => Promise<string | undefined>;
+  onSave: (
+    vaultId: string,
+    title: string,
+    body: string,
+    files: readonly File[],
+  ) => Promise<string | undefined>;
   onCancel: () => void;
 }) {
-  const note = sharedNote(shared);
+  const loading = !!shared.files && files === undefined;
+  const fits = (files ?? []).filter((f) => !checkFileSize(f));
+  const note = sharedNote(
+    shared,
+    fits.map((f) => f.name),
+  );
   const editable = vaults.filter((v) => roleAtLeast(v.role, 'editor'));
   const [vaultId, setVaultId] = useState(() => defaultShareVault(vaults, lastVaultId) ?? '');
   const [title, setTitle] = useState(note.title);
+  const [edited, setEdited] = useState(false);
+  // Files arrive after the first render: they may name the note, unless the user did.
+  useEffect(() => {
+    if (!edited) setTitle(note.title);
+  }, [note.title, edited]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const ids = { vault: useId(), title: useId() };
@@ -36,7 +56,16 @@ export function ShareTargetForm({
       <header className="view-head">
         <h1 id="share-h">Save to Notes</h1>
       </header>
-      {editable.length === 0 ? (
+      {shared.error ? (
+        <>
+          <p className="view-intro">Couldn’t receive what was shared. Try sharing it again.</p>
+          <div className="modal-actions">
+            <button type="button" className="btn" onClick={onCancel}>
+              Back to notes
+            </button>
+          </div>
+        </>
+      ) : editable.length === 0 ? (
         <>
           <p className="view-intro">
             You need a vault you can edit to save this. Create one, or ask to be made an editor.
@@ -56,7 +85,7 @@ export function ShareTargetForm({
               return;
             }
             setBusy(true);
-            const err = await onSave(vaultId, clean, note.body);
+            const err = await onSave(vaultId, clean, note.body, fits);
             setBusy(false);
             setError(err);
           }}
@@ -79,6 +108,7 @@ export function ShareTargetForm({
               autoComplete="off"
               onChange={(e) => {
                 setTitle(e.target.value);
+                setEdited(true);
                 setError(undefined);
               }}
             />
@@ -87,7 +117,33 @@ export function ShareTargetForm({
             Saved as <code>{`${INBOX}/${clean || '…'}.md`}</code>
           </p>
           <figure className="share-preview" aria-label="What will be saved">
-            {note.body ? <pre>{note.body}</pre> : <p className="panel-note">Nothing was shared.</p>}
+            {note.body && <pre>{note.body}</pre>}
+            {loading ? (
+              <p className="panel-note">Loading the shared files…</p>
+            ) : (
+              files &&
+              files.length > 0 && (
+                <ul className="share-files">
+                  {files.map((f, i) => {
+                    const tooBig = checkFileSize(f);
+                    return (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: a share can hold two files of one name
+                      <li key={i} className={tooBig ? 'too-big' : undefined}>
+                        <span className="share-file-name">{f.name}</span>{' '}
+                        <small>
+                          {tooBig
+                            ? `Too big to attach (${formatBytes(f.size)}); left out`
+                            : formatBytes(f.size)}
+                        </small>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )
+            )}
+            {!loading && !note.body && fits.length === 0 && (
+              <p className="panel-note">Nothing was shared.</p>
+            )}
           </figure>
           {error && (
             <p className="field-error" role="alert">
@@ -98,7 +154,11 @@ export function ShareTargetForm({
             <button type="button" className="btn" onClick={onCancel}>
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary" disabled={busy || !vaultId}>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={busy || loading || !vaultId}
+            >
               Save note
             </button>
           </div>

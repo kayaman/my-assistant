@@ -36,6 +36,7 @@ function full(over: Partial<CommandContext> = {}): CommandContext {
     closeColumn: cb(),
     toggleKeptOffline: cb(),
     publish: cb(),
+    shareNote: cb(),
     history: cb(),
     searchText: cb(),
     shareVault: cb(),
@@ -68,6 +69,7 @@ describe('command registry', () => {
       'closeColumn',
       'keepOffline',
       'publish',
+      'shareNote',
       'history',
       'searchText',
       'shareVault',
@@ -86,6 +88,13 @@ describe('command registry', () => {
     expect(ids(full({ installApp: undefined }))).not.toContain('installApp');
     const c = buildCommands(full()).find((x) => x.id === 'installApp');
     expect(c?.label).toBe('Install app');
+  });
+
+  it('Share note… is for an open note, online', () => {
+    const c = buildCommands(full()).find((x) => x.id === 'shareNote');
+    expect(c?.label).toBe('Share note…');
+    expect(ids(full({ offline: true }))).not.toContain('shareNote');
+    expect(ids(full({ noteId: undefined }))).not.toContain('shareNote');
   });
 
   it('ids are unique', () => {
