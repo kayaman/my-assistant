@@ -11,10 +11,14 @@ String folderMoveErrorText(String? code, String to) => switch (code) {
       'folder_not_found' => 'That folder no longer exists.',
       'invalid_path' => 'A folder can’t be moved into itself.',
       'job_running' => 'Another folder move is still running in this vault. Try again in a minute.',
-      'timeout' => 'The move stopped before it finished. Move the folder again to finish it.',
+      'timeout' => 'The move stopped before it finished. Try again to finish it.',
       null || '' => 'The folder couldn’t be moved.',
       final c => 'The folder couldn’t be moved ($c).',
     };
+
+/// A move that finished with [skipped] items left in [from] (their names were taken).
+String skippedText(int skipped, String from) =>
+    '$skipped ${skipped == 1 ? 'item' : 'items'} stayed in $from because the name was taken.';
 
 /// Starts the move job and polls it every [interval] until it finishes.
 Future<Job> runFolderMoveJob(NotesApi api, String vaultId, String from, String to, Duration interval) async {

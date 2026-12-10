@@ -92,6 +92,28 @@ void main() {
     e.dispose();
   });
 
+  test('done with items skipped: the old folder stays kept offline too, until it is gone', () async {
+    final e = await ready();
+    when(() => api.moveFolder('v1', 'A/Old', 'B/Old')).thenAnswer((_) async => job(JobStatus.queued));
+    when(() => api.job('v1', 'j1')).thenAnswer((_) async {
+      serverTree = const Tree(
+          folders: ['A', 'A/Old', 'B', 'B/Old', 'B/Old/sub', 'Other'], notes: [plan], filesListed: true);
+      return Job(
+          id: 'j1',
+          kind: 'move',
+          status: JobStatus.done,
+          createdAt: '',
+          from: 'A/Old',
+          to: 'B/Old',
+          stats: const JobStats(notes: 0, files: 0, skipped: 1, renamed: 0));
+    });
+    await e.moveFolder('A/Old', 'B/Old', interval: Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    // A/Old/sub is gone on the server; A/Old still holds the note that stayed.
+    expect(await pins(), {'A/Old', 'B/Old', 'B/Old/sub', 'Other', ''});
+    e.dispose();
+  });
+
   test('a failed job leaves the pins alone and says why', () async {
     final e = await ready();
     moveSucceeds(then: const [JobStatus.failed]);

@@ -38,6 +38,7 @@ var etag = 1;
 /// Each poll of the move job answers the next status; done applies the move on the server.
 var jobStatuses = <JobStatus>[];
 String? jobError;
+JobStats? jobStats;
 Completer<void>? pollGate;
 
 /// The last move started: (from, to).
@@ -70,7 +71,7 @@ void serve() {
       ];
       etag++;
     }
-    return Job(id: 'j1', kind: 'move', status: s, createdAt: '', from: from, to: to, error: s == JobStatus.failed ? jobError : null);
+    return Job(id: 'j1', kind: 'move', status: s, createdAt: '', from: from, to: to, error: s == JobStatus.failed ? jobError : null, stats: s == JobStatus.done ? jobStats : null);
   });
 }
 
@@ -142,6 +143,7 @@ void main() {
     etag = 1;
     jobStatuses = [JobStatus.running, JobStatus.done];
     jobError = null;
+    jobStats = null;
     pollGate = null;
     when(() => api.me()).thenAnswer((_) async => me);
     when(() => api.tags(any())).thenAnswer((_) async => const []);
@@ -233,6 +235,41 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('a failed job offers Try again, which sends the same move (the server resumes it)',
+      (tester) async {
+    jobStatuses = [JobStatus.failed, JobStatus.done];
+    jobError = 'timeout';
+    await pump(tester);
+    await expand(tester, 'A');
+    await folderAction(tester, 'A/Old', 'Move to folder…');
+    await tester.tap(find.byKey(const ValueKey('pick-folder:B')));
+    await settle(tester);
+    expect(find.text(folderMoveErrorText('timeout', 'B/Old')), findsOneWidget);
+    // Half done on the server: B/Old exists already. Trying again isn't refused here.
+    folders = [...folders, 'B/Old'];
+    etag++;
+    await tester.tap(find.byKey(const Key('tree-more')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Refresh notes'));
+    await settle(tester);
+    await tester.tap(find.text('Try again'));
+    await settle(tester);
+    verify(() => api.moveFolder('v1', 'A/Old', 'B/Old')).called(2);
+    expect(find.text('Moved “Old” to B.'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('done with items skipped: says how many stayed behind', (tester) async {
+    jobStats = const JobStats(notes: 3, files: 1, skipped: 2, renamed: 0);
+    await pump(tester);
+    await expand(tester, 'A');
+    await folderAction(tester, 'A/Old', 'Move to folder…');
+    await tester.tap(find.byKey(const ValueKey('pick-folder:B')));
+    await settle(tester);
+    expect(find.text('Moved “Old” to B. 2 items stayed in A/Old because the name was taken.'), findsOneWidget);
+    await unmount(tester);
+  });
+
   testWidgets('a moved folder: done says where it went', (tester) async {
     await pump(tester);
     await expand(tester, 'A');
@@ -295,7 +332,7 @@ void main() {
     expect(folderMoveErrorText('folder_not_found', 'x'), 'That folder no longer exists.');
     expect(folderMoveErrorText('invalid_path', 'x'), 'A folder can’t be moved into itself.');
     expect(folderMoveErrorText('job_running', 'x'), contains('Another folder move'));
-    expect(folderMoveErrorText('timeout', 'x'), contains('Move the folder again'));
+    expect(folderMoveErrorText('timeout', 'x'), contains('Try again to finish it'));
     expect(folderMoveErrorText(null, 'x'), 'The folder couldn’t be moved.');
   });
 }

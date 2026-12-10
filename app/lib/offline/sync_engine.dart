@@ -797,7 +797,8 @@ class VaultSync {
   /// M12: move folder [from] (with everything under it) to [to] on the server; online
   /// only. Sends what waits in the outbox first, starts the job and polls it every
   /// [interval] until it finishes. Done: the folders kept offline follow, then a sync
-  /// shows the new tree. Returns the finished job (done or failed); a refused start
+  /// shows the new tree. A failed move is resumed by calling this again with the same
+  /// [from] and [to]. Returns the finished job (done or failed); a refused start
   /// (PathTakenException, NotFoundException 'folder_not_found', ApiException
   /// 'invalid_path' / 'job_running') or a lost network is thrown. [SyncStatus.moving] is
   /// set meanwhile.
@@ -816,7 +817,7 @@ class VaultSync {
         job = await api.job(vaultId, job.id);
       }
       if (job.status == JobStatus.done) {
-        await attachments.remapFolders(job.from ?? from, job.to ?? to);
+        await attachments.remapFolders(job.from ?? from, job.to ?? to, keepOld: (job.stats?.skipped ?? 0) > 0);
       }
       finished = true;
       return job;

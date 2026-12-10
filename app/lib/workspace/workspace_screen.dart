@@ -658,9 +658,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   /// Moves (or renames) folder [from] to [to]: online only, one server job. The open note's
   /// text is saved and the outbox sent first; the sync chip says "Moving folder…" meanwhile.
-  Future<void> _moveFolder(String from, String to) async {
+  /// With [resume] (Try again after a failed move) the same move is sent again: the server
+  /// finishes it, so a half-moved `to` isn't a clash.
+  Future<void> _moveFolder(String from, String to, {bool resume = false}) async {
     if (!_online) return _toast('Moving a folder is $onlineOnlyHint.');
-    final clash = _folderMoveClash(from, to);
+    final clash = resume ? null : _folderMoveClash(from, to);
     if (clash != null) return _toast(clash);
     if (_folderMoving) return _toast(folderMoveErrorText('job_running', to));
     _folderMoving = true;
@@ -677,12 +679,24 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       }
       if (!mounted) return;
       _refreshTree();
-      if (job.status != JobStatus.done) return _toast(folderMoveErrorText(job.error, to));
+      if (job.status != JobStatus.done) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+          content: Text(folderMoveErrorText(job.error, to)),
+          persist: false,
+          action: SnackBarAction(label: 'Try again', onPressed: () => _moveFolder(from, to, resume: true)),
+        ));
+        return;
+      }
       final open = _pane?.path;
-      if (open != null && isUnderFolder(open, from)) _pane?.followPath(remapPath(open, from, to));
-      _toast(pathKey(parentFolder(from)) == pathKey(parentFolder(to))
+      final skipped = job.stats?.skipped ?? 0;
+      // A note that stayed behind (its name taken at `to`) keeps its path.
+      if (open != null && isUnderFolder(open, from) && _metaAt(open) == null) {
+        _pane?.followPath(remapPath(open, from, to));
+      }
+      final done = pathKey(parentFolder(from)) == pathKey(parentFolder(to))
           ? 'Renamed “${_name(from)}” to “${_name(to)}”.'
-          : 'Moved “${_name(from)}” to ${folderLabel(parentFolder(to))}.');
+          : 'Moved “${_name(from)}” to ${folderLabel(parentFolder(to))}.';
+      _toast(skipped == 0 ? done : '$done ${skippedText(skipped, from)}');
     } on ForbiddenException {
       _toast('You need editor access to move folders.');
     } on UnauthorizedException {

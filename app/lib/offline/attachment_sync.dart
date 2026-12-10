@@ -128,9 +128,11 @@ class AttachmentSync {
   }
 
   /// M12: this device moved folder [from] to [to]; the folders kept offline under it follow.
-  Future<void> remapFolders(String from, String to) async {
+  /// With [keepOld] (items stayed behind, their names taken at [to]) the old ones stay too,
+  /// until their folders are gone.
+  Future<void> remapFolders(String from, String to, {bool keepOld = false}) async {
     await open();
-    final next = {for (final f in _folders) remapPath(f, from, to)};
+    final next = {if (keepOld) ..._folders, for (final f in _folders) remapPath(f, from, to)};
     if (next.length == _folders.length && next.containsAll(_folders)) return;
     _folders = next;
     await store.writeOfflineFolders(_folders);
