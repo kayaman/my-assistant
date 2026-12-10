@@ -3,6 +3,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import 'error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
@@ -320,7 +322,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         _toast('Couldn’t create “${parseWikilink(raw).target}”: that name is taken.');
       }
     } catch (e) {
-      _toast('Couldn’t create the note: $e');
+      _toast(couldnt('create the note', e));
     }
   }
 
@@ -434,7 +436,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     try {
       tpl = await _readNote(picked.id);
     } catch (e) {
-      return _toast('Couldn’t read the template: $e');
+      return _toast(couldnt('read the template', e));
     }
     if (mounted) await _newNote('', template: tpl);
   }
@@ -473,7 +475,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         try {
           body = applyTemplate((await _readNote(tpl.id)).body, now: now, title: titleFromPath(path));
         } catch (e) {
-          _toast('Couldn’t read the daily template: $e');
+          _toast(couldnt('read the daily template', e));
         }
       }
     }
@@ -486,7 +488,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       final again = tree.notes.where((n) => pathKey(n.path) == pathKey(path)).firstOrNull;
       if (again != null) await _open(again.id);
     } catch (e) {
-      _toast('Couldn’t create today’s note: $e');
+      _toast(couldnt('create today’s note', e));
     }
   }
 
@@ -582,9 +584,9 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     } on PathTakenException {
       _toast('${folderLabel(folder)} already has a file named “${f.name}”.');
     } on NotFoundException catch (e) {
-      _toast(e.code == 'folder_not_found' ? 'That folder no longer exists.' : 'Couldn’t move “${f.name}”: $e');
+      _toast(e.code == 'folder_not_found' ? 'That folder no longer exists.' : couldnt('move “${f.name}”', e));
     } catch (e) {
-      _toast('Couldn’t move “${f.name}”: $e');
+      _toast(couldnt('move “${f.name}”', e));
     }
     if (!mounted) return;
     _refreshTree();
@@ -707,7 +709,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     } catch (e) {
       _toast(isNetworkError(e)
           ? 'The connection dropped. If the move had started, it finishes on the server.'
-          : 'Couldn’t move the folder: $e');
+          : couldnt('move the folder', e));
     } finally {
       _folderMoving = false;
     }
@@ -818,7 +820,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     } on StateError {
       _toast(blockedHint);
     } catch (e) {
-      _toast('Couldn’t move the note to the trash: $e');
+      _toast(couldnt('move the note to the trash', e));
     }
   }
 
@@ -839,7 +841,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       _refreshTree();
       if (restored.path != meta.path) _toast('Restored as “${restored.path}”.');
     } catch (e) {
-      _toast('Couldn’t restore “${meta.title}”: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('restore “${meta.title}”', e));
     }
   }
 
@@ -890,7 +892,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     } catch (e) {
       if (seq != _pinSeq) return;
       pins.set(before);
-      _toast('Couldn’t ${pin ? 'pin' : 'unpin'} “${meta.title}”: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('${pin ? 'pin' : 'unpin'} “${meta.title}”', e));
     }
   }
 
@@ -901,7 +903,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       await ref.read(copyTextProvider)(r.url);
       _toast('Published. Anyone with the link can read it; link copied.');
     } catch (e) {
-      _toast('Couldn’t publish “${meta.title}”: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('publish “${meta.title}”', e));
     }
   }
 
@@ -911,7 +913,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       _refreshTree();
       _toast('“${meta.title}” is no longer published. The old link stops working.');
     } catch (e) {
-      _toast('Couldn’t stop publishing: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('stop publishing', e));
     }
   }
 
@@ -935,7 +937,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       final text = meta.id == _openId && pane != null ? pane.text : null;
       await share(text ?? (await _readNote(meta.id)).body, subject: meta.title);
     } catch (e) {
-      _toast('Couldn’t share “${meta.title}”: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('share “${meta.title}”', e));
     }
   }
 
@@ -948,7 +950,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       final text = meta.id == _openId && pane != null ? pane.text : null;
       body = text ?? (await _readNote(meta.id)).body;
     } catch (e) {
-      return _toast('Couldn’t read “${meta.title}”: ${e is ApiException ? e.code : e}');
+      return _toast(couldnt('read “${meta.title}”', e));
     }
     if (!mounted) return;
     final format = await showNoteDownloadSheet(
@@ -1091,7 +1093,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         );
         _refreshTree();
       } else {
-        _toast('Couldn’t delete the folder: $e');
+        _toast(couldnt('delete the folder', e));
       }
     }
   }
@@ -1115,7 +1117,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     try {
       await openAttachment(ref, _vault.id, meta);
     } catch (e) {
-      _toast('Couldn’t open “${f.name}”: $e');
+      _toast(couldnt('open “${f.name}”', e));
     }
   }
 
@@ -1132,7 +1134,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
           ? 'Attachments in $where ($size) are kept on this device.'
           : 'Attachments in $where are no longer kept on this device.');
     } catch (e) {
-      _toast('Couldn’t change what is kept offline: $e');
+      _toast(couldnt('change what is kept offline', e));
     }
   }
 
@@ -1230,7 +1232,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         }(),
       AsyncError(:final error) => Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text('Couldn’t load the notes: $error', textAlign: TextAlign.center),
+            Text(couldnt('load the notes', error), textAlign: TextAlign.center),
             TextButton(onPressed: _refreshTree, child: const Text('Try again')),
           ]),
         ),

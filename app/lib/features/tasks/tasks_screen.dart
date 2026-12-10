@@ -3,6 +3,8 @@
 // GET it, toggleTaskLine, PUT with If-Match. The workspace routes the open note's tasks
 // through its pane instead, so they never race local edits.
 import 'package:flutter/material.dart';
+
+import '../../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/api.dart';
@@ -101,7 +103,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _local[id] = shown);
-      _snack('Couldn’t update the task: ${e is ApiException ? e.code : e}');
+      _snack(couldnt('update the task', e));
     } finally {
       if (mounted) setState(() => _busy.remove(id));
     }
@@ -164,8 +166,8 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                       Padding(
                         padding: const EdgeInsets.all(24),
                         child: Column(children: [
-                          Text('Couldn’t load the tasks: ${error is ApiException ? error.code : error}'),
-                          TextButton(onPressed: _reload, child: const Text('Retry')),
+                          Text(couldnt('load the tasks', error)),
+                          TextButton(onPressed: _reload, child: const Text('Try again')),
                         ]),
                       ),
                     ],

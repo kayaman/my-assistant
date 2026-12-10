@@ -165,12 +165,12 @@ void main() {
     await tapVisible(t, deleteButton());
     await t.pumpAndSettle();
 
-    expect(find.textContaining('Could not delete'), findsOneWidget);
-    expect(find.text('Retry'), findsOneWidget);
+    expect(find.textContaining('Couldn’t delete your account'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
     verifyNever(() => auth.signOut(accountDeleted: true));
 
     fail = false;
-    await tapVisible(t, find.text('Retry'));
+    await tapVisible(t, find.text('Try again'));
     await t.pumpAndSettle();
     verify(() => api.deleteAccount('ana@x.y')).called(2);
     expect(find.text(deletedNotice), findsOneWidget);

@@ -62,5 +62,5 @@ String _apiError(ApiException e) {
   return _generic;
 }
 
-/// "Couldn’t [what]. <friendly sentence>", for toasts and error lines.
+/// "Couldn’t [what]." and the friendly sentence, for toasts and error lines.
 String couldnt(String what, Object e) => 'Couldn’t $what. ${friendlyError(e)}';

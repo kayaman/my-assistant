@@ -5,6 +5,8 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+
+import 'error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 // markdown is markdown_widget's parser; it is not re-exported, and pubspec is not ours.
 import 'package:markdown/markdown.dart' as m;
@@ -319,7 +321,7 @@ class AttachmentEmbed extends ConsumerWidget {
         try {
           await openAttachment(ref, vault.id, file, download: true);
         } catch (e) {
-          messenger?.showSnackBar(SnackBar(content: Text('Couldn’t open “${file.name}”: $e')));
+          messenger?.showSnackBar(SnackBar(content: Text(couldnt('open “${file.name}”', e))));
         }
       },
     );

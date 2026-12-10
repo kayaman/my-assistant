@@ -1,6 +1,8 @@
 // Trash (M9): notes and attachments deleted in the last 30 days. Editors restore them or
 // delete them for good; viewers can only look.
 import 'package:flutter/material.dart';
+
+import '../../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/api.dart';
@@ -71,7 +73,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     } on NotFoundException {
       if (mounted) _snack('That item is no longer in the trash.');
     } catch (e) {
-      if (mounted) _snack('Something went wrong: ${e is ApiException ? e.code : e}');
+      if (mounted) _snack(friendlyError(e));
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -243,11 +245,11 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                 child: Column(
                   children: [
                     Text(
-                      'Couldn’t load the trash: ${error is ApiException ? error.code : error}',
+                      couldnt('load the trash', error),
                     ),
                     TextButton(
                       onPressed: () => ref.invalidate(trashProvider(_vaultId)),
-                      child: const Text('Retry'),
+                      child: const Text('Try again'),
                     ),
                   ],
                 ),

@@ -636,7 +636,7 @@ class SaveStatusChip extends StatelessWidget {
           key: const Key('save-status'),
           onPressed: onRetry,
           icon: Icon(Icons.error_outline, color: scheme.error),
-          label: Text('Error — retry', style: TextStyle(color: scheme.error)),
+          label: Text('Not saved — Try again', style: TextStyle(color: scheme.error)),
         ),
     };
   }

@@ -34,7 +34,7 @@ class BacklinksPanel extends ConsumerWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             const Text('Couldn’t load backlinks.'),
-            TextButton(onPressed: () => ref.invalidate(backlinksProvider(key)), child: const Text('Retry')),
+            TextButton(onPressed: () => ref.invalidate(backlinksProvider(key)), child: const Text('Try again')),
           ],
         ),
       ),

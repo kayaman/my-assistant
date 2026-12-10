@@ -196,7 +196,7 @@ void main() {
     when(() => api.setPins('v1', ['n3', 'n1'])).thenThrow(ApiException(400, 'too_many_pins'));
     await noteMenu(tester, 'n1', 'Pin');
     expect(find.byKey(const ValueKey('pinned:n1')), findsNothing);
-    expect(find.textContaining('too_many_pins'), findsOneWidget);
+    expect(find.textContaining('pinned as many notes'), findsOneWidget);
 
     when(() => api.setPins('v1', <String>[])).thenAnswer((_) async => []);
     await noteMenu(tester, 'n3', 'Unpin');

@@ -58,7 +58,7 @@ void main() {
     await tester.enterText(find.byKey(const Key('note-editor')), 'x');
     await tester.pump(const Duration(seconds: 1));
     await tester.pump();
-    expect(find.text('Error — retry'), findsOneWidget);
+    expect(find.text('Not saved — Try again'), findsOneWidget);
   }
 
   Future<void> allVaults(WidgetTester tester) async {
