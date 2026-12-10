@@ -2,38 +2,13 @@
 // (Files screen). Port of web MoveToFolderDialog.
 import 'package:flutter/material.dart';
 
-import '../api/models.dart';
 import '../core/paths.dart';
+import '../core/tree.dart';
+
+export '../core/tree.dart' show allFolders, sortFolders;
 
 /// How a folder is named in lists: its path, or "Vault root".
 String folderLabel(String folder) => folder.isEmpty ? 'Vault root' : folder;
-
-/// Every folder of [tree]: its folders plus those its notes and files are in (with their
-/// parents), one per path key (the first casing seen), the root ('') first, then sorted.
-List<String> allFolders(Tree tree) {
-  final seen = <String, String>{'': ''};
-  void add(String f) {
-    if (f.isEmpty) return;
-    for (final a in [...ancestorFolders(f), f]) {
-      seen.putIfAbsent(pathKey(a), () => a);
-    }
-  }
-
-  for (final f in tree.folders) {
-    add(f);
-  }
-  for (final n in tree.notes) {
-    add(parentFolder(n.path));
-  }
-  for (final f in tree.files) {
-    add(f.folder);
-  }
-  return sortFolders(seen.values);
-}
-
-/// Root first, then case-insensitively by path.
-List<String> sortFolders(Iterable<String> folders) =>
-    folders.toList()..sort((a, b) => pathKey(a).compareTo(pathKey(b)));
 
 /// Lets the user pick a folder among [folders] (the root is always offered); null when
 /// dismissed. [excludeSubtreeOf]: a folder being moved, hidden with everything under it.

@@ -23,6 +23,7 @@ import 'package:http/http.dart' as http;
 import '../api/api.dart';
 import '../api/models.dart';
 import '../core/paths.dart';
+import '../core/tree.dart' show allFolders;
 import 'attachment_sync.dart';
 import 'offline_store.dart';
 import 'outbox.dart';
@@ -41,7 +42,11 @@ class SyncStatus {
     this.lastSynced,
     this.error,
     this.downloading = 0,
+    this.moving,
   });
+
+  /// M12: the folder this device is moving (its job is running), or null.
+  final String? moving;
 
   /// M11b: attachments still downloading for offline use.
   final int downloading;
@@ -221,6 +226,7 @@ class VaultSync {
         lastSynced: _lastSynced,
         error: _error,
         downloading: attachments.state.downloading,
+        moving: _movingFolder,
       );
 
   Stream<SyncStatus> get statuses => _statuses.stream;
@@ -785,6 +791,43 @@ class VaultSync {
     await attachments.setOffline(folder, on, t != null && t.filesListed ? t.files : null);
   }
 
+  /// M12: the folder being moved by [moveFolder], or null.
+  String? _movingFolder;
+
+  /// M12: move folder [from] (with everything under it) to [to] on the server; online
+  /// only. Sends what waits in the outbox first, starts the job and polls it every
+  /// [interval] until it finishes. Done: the folders kept offline follow, then a sync
+  /// shows the new tree. Returns the finished job (done or failed); a refused start
+  /// (PathTakenException, NotFoundException 'folder_not_found', ApiException
+  /// 'invalid_path' / 'job_running') or a lost network is thrown. [SyncStatus.moving] is
+  /// set meanwhile.
+  Future<Job> moveFolder(String from, String to, {Duration interval = const Duration(seconds: 2)}) async {
+    await open();
+    await syncNow();
+    if (!_online) throw const SocketException('offline');
+    _movingFolder = from;
+    _emitStatus();
+    var finished = false;
+    try {
+      var job = await api.moveFolder(vaultId, from, to);
+      while (!job.status.finished) {
+        await Future<void>.delayed(interval);
+        if (_disposed) return job;
+        job = await api.job(vaultId, job.id);
+      }
+      if (job.status == JobStatus.done) {
+        await attachments.remapFolders(job.from ?? from, job.to ?? to);
+      }
+      finished = true;
+      return job;
+    } finally {
+      _movingFolder = null;
+      _emitStatus();
+      // Whatever happened, the server's tree is the one to show.
+      if (finished && !_disposed) await syncNow();
+    }
+  }
+
   /// Take theirs: forget the local text of a waiting conflict.
   Future<void> dropConflict(String noteId) async {
     final id = resolveId(noteId);
@@ -877,7 +920,9 @@ class VaultSync {
       final held = _local?.tree;
       // A failure (the device's storage) is tried again after the next sync.
       if (pull && held != null && held.filesListed) {
-        unawaited(attachments.reconcile(held.files).catchError((Object _) {}));
+        unawaited(attachments
+            .reconcile(held.files, folders: allFolders(tree ?? held), moving: _movingFolder)
+            .catchError((Object _) {}));
       }
     } on UnauthorizedException catch (e) {
       // The session is gone; the auth flow takes over. No more polling until reactivated.
