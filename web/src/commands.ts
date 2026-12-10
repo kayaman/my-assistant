@@ -89,6 +89,8 @@ export type ReadyCommand = {
   group: CommandGroup;
   shortcut?: string;
   shortcutLabel?: string;
+  /** For `aria-keyshortcuts`. */
+  ariaKeys?: string;
   keywords: string[];
   run: () => void;
 };
@@ -331,6 +333,7 @@ export function buildCommands(ctx: CommandContext): ReadyCommand[] {
       group: c.group,
       shortcut: c.shortcut,
       shortcutLabel: c.shortcut ? shortcutLabel(c.shortcut, ctx.platform) : undefined,
+      ariaKeys: c.shortcut ? ariaKeyShortcuts(c.shortcut, ctx.platform) : undefined,
       keywords: c.keywords ?? [],
       run: () => c.run(ctx),
     });
@@ -375,6 +378,18 @@ export function shortcutLabel(spec: string, platform: Platform): string {
   const { mods, key } = parse(spec);
   if (platform === 'mac') return `${mods.map((m) => MAC[m] ?? m).join('')}${key}`;
   return [...mods.map((m) => (m === 'Mod' ? 'Ctrl' : m)), key].join(' ');
+}
+
+/** The `aria-keyshortcuts` value for `spec`: `Mod-E` → "Control+E" (Meta on a Mac). */
+export function ariaKeyShortcuts(spec: string, platform: Platform): string {
+  const { mods, key } = parse(spec);
+  const names: Record<string, string> = {
+    Mod: platform === 'mac' ? 'Meta' : 'Control',
+    Ctrl: 'Control',
+    Alt: 'Alt',
+    Shift: 'Shift',
+  };
+  return [...mods.map((m) => names[m] ?? m), key].join('+');
 }
 
 /** Whether a key event is `spec`. Letters match by physical key, since Alt changes the key. */
