@@ -1,5 +1,8 @@
 // The vault's folder/note tree (web/src/workspace/Sidebar.tsx). M12: notes, attachments
 // and folders can be long-pressed and dragged onto a folder or the vault root.
+import 'dart:async';
+
+import 'package:flutter/gestures.dart' show kLongPressTimeout, kTouchSlop;
 import 'package:flutter/material.dart';
 
 import '../api/models.dart';
@@ -9,6 +12,7 @@ import '../features/files/files_screen.dart' show formatBytes, iconForAttachment
 import '../offline/attachment_sync.dart' show AttachmentState;
 import '../providers.dart' show onlineOnlyHint;
 import 'note_actions.dart';
+import 'skeleton.dart';
 
 enum _FolderAction { newNote, newFolder, move, rename, delete, download, keepOffline }
 
@@ -71,7 +75,16 @@ class NoteTreeView extends StatefulWidget {
     this.onMoveFolder,
     this.onRenameFolder,
     this.onDrop,
+    this.menuButtons = true,
+    this.onNoteMenuAt,
   });
+
+  /// M13: the row menu buttons show (desktop, mouse). A long press opens the same menus
+  /// either way; a long press that moves drags the row (M12).
+  final bool menuButtons;
+
+  /// A long press on a note row: open its menu at this global position.
+  final void Function(NoteMeta note, Offset position)? onNoteMenuAt;
 
   /// M11b: an attachment row was tapped.
   final void Function(TreeFile file)? onOpenFile;
@@ -126,6 +139,9 @@ class _NoteTreeViewState extends State<NoteTreeView> {
 
   bool get _canDrag => widget.canEdit && widget.onDrop != null;
 
+  /// A long press that didn't move opened a menu: the drag it also started drops nothing.
+  bool _suppressDrop = false;
+
   @override
   Widget build(BuildContext context) {
     // Always scrollable so pull-to-refresh works on a short tree.
@@ -135,7 +151,24 @@ class _NoteTreeViewState extends State<NoteTreeView> {
         ...widget.header,
         if (_dragging) _rootTarget(),
         if (widget.nodes.isEmpty)
-          const Padding(padding: EdgeInsets.all(16), child: Text('No notes yet.'))
+          EmptyState(
+            scroll: false,
+            icon: widget.expandAll ? Icons.sell_outlined : Icons.note_add_outlined,
+            title: widget.expandAll ? 'No notes with this tag' : 'No notes yet',
+            message: widget.expandAll
+                ? null
+                : widget.canEdit
+                ? 'Your notes and folders show up here.'
+                : 'Notes added to this vault show up here.',
+            action: widget.canEdit && !widget.expandAll
+                ? FilledButton.tonalIcon(
+                    key: const Key('new-note-tree-empty'),
+                    onPressed: () => widget.onNewNote(''),
+                    icon: const Icon(Icons.edit_note),
+                    label: const Text('New note'),
+                  )
+                : null,
+          )
         else
           // Keyed: the root drop zone showing up mustn't remount the row being dragged.
           for (final n in widget.nodes)
@@ -147,38 +180,63 @@ class _NoteTreeViewState extends State<NoteTreeView> {
   /// A drop target for [folder]. It claims every drag over it, so a refused drop never
   /// falls through to the folder around it, and highlights only drops it would take.
   Widget _target(String folder, Widget child) => DragTarget<TreeDragItem>(
-        onWillAcceptWithDetails: (_) => true,
-        onAcceptWithDetails: (d) {
-          if (canDropInto(d.data, folder)) widget.onDrop?.call(d.data, folder);
-        },
-        builder: (context, candidates, _) {
-          final hovered = candidates.any((c) => c != null && canDropInto(c, folder));
-          // A Material, not a ColoredBox: list tiles paint their ink on it.
-          return Material(
-            key: ValueKey('drop-zone:$folder'),
-            color: hovered ? Theme.of(context).colorScheme.primaryContainer : Colors.transparent,
-            child: child,
-          );
-        },
+    onWillAcceptWithDetails: (_) => true,
+    onAcceptWithDetails: (d) {
+      if (_suppressDrop) return;
+      if (canDropInto(d.data, folder)) widget.onDrop?.call(d.data, folder);
+    },
+    builder: (context, candidates, _) {
+      final hovered = candidates.any((c) => c != null && canDropInto(c, folder));
+      // A Material, not a ColoredBox: list tiles paint their ink on it.
+      return Material(
+        key: ValueKey('drop-zone:$folder'),
+        color: hovered ? Theme.of(context).colorScheme.primaryContainer : Colors.transparent,
+        child: child,
       );
+    },
+  );
 
   Widget _rootTarget() => _target(
-        '',
-        const ListTile(
-          key: Key('drop-root'),
-          dense: true,
-          leading: Icon(Icons.home_outlined, size: 20),
-          title: Text('Move to vault root'),
-        ),
-      );
+    '',
+    const ListTile(
+      key: Key('drop-root'),
+      dense: true,
+      leading: Icon(Icons.home_outlined, size: 20),
+      title: Text('Move to vault root'),
+    ),
+  );
 
-  /// Long-press to drag [child] as [item] (when [enabled]).
-  Widget _draggable(TreeDragItem item, String label, IconData icon, Widget child, {bool enabled = true}) {
-    if (!_canDrag || !enabled) return child;
-    return LongPressDraggable<TreeDragItem>(
+  /// Long-press to drag [child] as [item] (when [enabled]); a long press that doesn't move
+  /// opens the row's menu ([onMenu]) instead.
+  Widget _draggable(
+    TreeDragItem item,
+    String label,
+    IconData icon,
+    Widget child, {
+    bool enabled = true,
+    void Function(Offset at)? onMenu,
+    double? menuHeader,
+  }) {
+    Widget withMenu(Widget w) => onMenu == null
+        ? w
+        : _LongPressMenu(
+            header: menuHeader,
+            onDown: () => _suppressDrop = false,
+            onFired: (at) {
+              // The row didn't move: no drop, wherever the shifted rows put the finger.
+              _suppressDrop = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) onMenu(at);
+              });
+            },
+            child: w,
+          );
+    if (!_canDrag || !enabled) return withMenu(child);
+    return withMenu(LongPressDraggable<TreeDragItem>(
       data: item,
       onDragStarted: () => setState(() => _dragging = true),
       onDragEnd: (_) {
+        _suppressDrop = false;
         if (mounted) setState(() => _dragging = false);
       },
       feedback: Material(
@@ -186,27 +244,72 @@ class _NoteTreeViewState extends State<NoteTreeView> {
         borderRadius: BorderRadius.circular(8),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(icon, size: 18),
-            const SizedBox(width: 8),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 220),
-              child: Text(label, overflow: TextOverflow.ellipsis),
-            ),
-          ]),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 18),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 220),
+                child: Text(label, overflow: TextOverflow.ellipsis),
+              ),
+            ],
+          ),
         ),
       ),
       childWhenDragging: Opacity(opacity: 0.4, child: child),
       child: child,
-    );
+    ));
   }
+
+  /// The folder menu at a long press.
+  Future<void> _showFolderMenu(String folder, Offset position) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final local = overlay.globalToLocal(position);
+    final picked = await showMenu<_FolderAction>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        local.dx,
+        local.dy,
+        overlay.size.width - local.dx,
+        overlay.size.height - local.dy,
+      ),
+      items: _folderItems(folder),
+    );
+    if (picked != null) _onFolderAction(folder, picked);
+  }
+
+  void _onFolderAction(String folder, _FolderAction a) => switch (a) {
+    _FolderAction.newNote => widget.onNewNote(folder),
+    _FolderAction.newFolder => widget.onNewFolder(folder),
+    _FolderAction.move => widget.onMoveFolder?.call(folder),
+    _FolderAction.rename => widget.onRenameFolder?.call(folder),
+    _FolderAction.delete => widget.onDeleteFolder(folder),
+    _FolderAction.download => widget.onDownloadFolder(folder),
+    _FolderAction.keepOffline => widget.onKeepOffline?.call(folder, !(widget.attachments?.marked(folder) ?? false)),
+  };
+
+  List<PopupMenuEntry<_FolderAction>> _folderItems(String folder) => [
+    if (widget.canEdit) ...[
+      const PopupMenuItem(value: _FolderAction.newNote, child: Text('New note here')),
+      // Folders are made and removed offline too (M11a).
+      const PopupMenuItem(value: _FolderAction.newFolder, child: Text('New folder here')),
+      // A move or rename is one server job (M12): online only.
+      if (widget.onMoveFolder != null) _onlineItem(_FolderAction.move, 'Move to folder…'),
+      if (widget.onRenameFolder != null) _onlineItem(_FolderAction.rename, 'Rename folder…'),
+      const PopupMenuItem(value: _FolderAction.delete, child: Text('Delete folder')),
+      const PopupMenuDivider(),
+    ],
+    _onlineItem(_FolderAction.download, 'Download folder (.zip)'),
+    if (widget.attachments != null && widget.onKeepOffline != null) _keepOfflineItem(folder),
+  ];
 
   /// A folder action that needs the server: off, with the hint, while offline.
   PopupMenuItem<_FolderAction> _onlineItem(_FolderAction value, String label) => PopupMenuItem(
-        value: value,
-        enabled: widget.online,
-        child: Text(widget.online ? label : '$label ($onlineOnlyHint)'),
-      );
+    value: value,
+    enabled: widget.online,
+    child: Text(widget.online ? label : '$label ($onlineOnlyHint)'),
+  );
 
   Widget _node(BuildContext context, TreeNode node, int depth) {
     final indent = EdgeInsets.only(left: 8.0 + depth * 14, right: 4);
@@ -217,60 +320,51 @@ class _NoteTreeViewState extends State<NoteTreeView> {
           key: PageStorageKey('folder:${node.path}:${widget.expandAll}'),
           initiallyExpanded: widget.expandAll,
           tilePadding: indent,
-          dense: true,
+          minTileHeight: 48,
           leading: const Icon(Icons.folder_outlined, size: 20),
           title: Text(node.name, key: ValueKey('folder-row:${node.path}')),
-          // Every role: viewers can download a folder too.
-          trailing: PopupMenuButton<_FolderAction>(
-            key: ValueKey('folder-menu:${node.path}'),
-            tooltip: 'Folder actions',
-            onSelected: (a) => switch (a) {
-              _FolderAction.newNote => widget.onNewNote(node.path),
-              _FolderAction.newFolder => widget.onNewFolder(node.path),
-              _FolderAction.move => widget.onMoveFolder?.call(node.path),
-              _FolderAction.rename => widget.onRenameFolder?.call(node.path),
-              _FolderAction.delete => widget.onDeleteFolder(node.path),
-              _FolderAction.download => widget.onDownloadFolder(node.path),
-              _FolderAction.keepOffline =>
-                widget.onKeepOffline?.call(node.path, !(attachments?.marked(node.path) ?? false)),
-            },
-            itemBuilder: (_) => [
-              if (widget.canEdit) ...[
-                const PopupMenuItem(value: _FolderAction.newNote, child: Text('New note here')),
-                // Folders are made and removed offline too (M11a).
-                const PopupMenuItem(value: _FolderAction.newFolder, child: Text('New folder here')),
-                // A move or rename is one server job (M12): online only.
-                if (widget.onMoveFolder != null) _onlineItem(_FolderAction.move, 'Move to folder…'),
-                if (widget.onRenameFolder != null) _onlineItem(_FolderAction.rename, 'Rename folder…'),
-                const PopupMenuItem(value: _FolderAction.delete, child: Text('Delete folder')),
-                const PopupMenuDivider(),
-              ],
-              _onlineItem(_FolderAction.download, 'Download folder (.zip)'),
-              if (attachments != null && widget.onKeepOffline != null) _keepOfflineItem(node.path),
-            ],
-          ),
+          // Every role: viewers can download a folder too. Touch: a long press opens it.
+          trailing: widget.menuButtons
+              ? PopupMenuButton<_FolderAction>(
+                  key: ValueKey('folder-menu:${node.path}'),
+                  tooltip: 'Folder actions',
+                  onSelected: (a) => _onFolderAction(node.path, a),
+                  itemBuilder: (_) => _folderItems(node.path),
+                )
+              : null,
           children: [for (final c in node.children) _node(context, c, depth + 1)],
         );
-        final dragged =
-            _draggable(DraggedFolder(node.path), node.name, Icons.folder_outlined, tile, enabled: widget.online);
+        final dragged = _draggable(
+          DraggedFolder(node.path),
+          node.name,
+          Icons.folder_outlined,
+          tile,
+          enabled: widget.online,
+          onMenu: (at) => _showFolderMenu(node.path, at),
+          menuHeader: 56,
+        );
         return _canDrag ? _target(node.path, dragged) : dragged;
       case NoteNode(:final note):
         return _draggable(
           DraggedNote(note),
           node.name,
           Icons.description_outlined,
+          onMenu: widget.onNoteMenuAt == null ? null : (at) => widget.onNoteMenuAt!(note, at),
           ListTile(
             key: ValueKey('note:${note.id}'),
-            dense: true,
             contentPadding: indent,
             selected: note.id == widget.selectedId,
             leading: const Icon(Icons.description_outlined, size: 20),
-            title: Row(children: [
-              Flexible(child: Text(node.name, overflow: TextOverflow.ellipsis)),
-              if (note.publicToken != null) ...[const SizedBox(width: 4), const PublishedBadge(size: 14)],
-            ]),
+            title: Row(
+              children: [
+                Flexible(child: Text(node.name, overflow: TextOverflow.ellipsis)),
+                if (note.publicToken != null) ...[const SizedBox(width: 4), const PublishedBadge(size: 14)],
+              ],
+            ),
             onTap: () => widget.onOpen(note),
-            trailing: KeyedSubtree(key: ValueKey('note-menu:${note.id}'), child: widget.noteMenu(note)),
+            trailing: widget.menuButtons
+                ? KeyedSubtree(key: ValueKey('note-menu:${note.id}'), child: widget.noteMenu(note))
+                : null,
           ),
         );
       case FileNode(:final file):
@@ -283,10 +377,8 @@ class _NoteTreeViewState extends State<NoteTreeView> {
           enabled: widget.online,
           ListTile(
             key: ValueKey('file:${file.id}'),
-            dense: true,
             contentPadding: indent,
-            leading:
-                Icon(iconForAttachment(file.contentType), size: 20, color: Theme.of(context).colorScheme.tertiary),
+            leading: Icon(iconForAttachment(file.contentType), size: 20, color: Theme.of(context).colorScheme.tertiary),
             title: Text(node.name, overflow: TextOverflow.ellipsis),
             onTap: onOpenFile == null ? null : () => onOpenFile(file),
             trailing: kept
@@ -363,4 +455,61 @@ class NoteShortcutSection extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Calls [onFired] when a press lasts [kLongPressTimeout] and is released without moving
+/// (the finger may sit on a row that a drag pushed aside). With [header], only presses that
+/// start within that many pixels from the top count (a folder's own row, not its children).
+class _LongPressMenu extends StatefulWidget {
+  const _LongPressMenu({required this.onFired, required this.child, this.onDown, this.header});
+  final void Function(Offset at) onFired;
+  final VoidCallback? onDown;
+  final double? header;
+  final Widget child;
+
+  @override
+  State<_LongPressMenu> createState() => _LongPressMenuState();
+}
+
+class _LongPressMenuState extends State<_LongPressMenu> {
+  Timer? _timer;
+  Offset? _down;
+  bool _armed = false;
+
+  void _cancel() {
+    _timer?.cancel();
+    _timer = null;
+    _down = null;
+    _armed = false;
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+        onPointerDown: (e) {
+          widget.onDown?.call();
+          _cancel();
+          final header = widget.header;
+          if (header != null && e.localPosition.dy > header) return;
+          _down = e.position;
+          _timer = Timer(kLongPressTimeout, () => _armed = true);
+        },
+        onPointerMove: (e) {
+          final down = _down;
+          if (down != null && (e.position - down).distance > kTouchSlop) _cancel();
+        },
+        onPointerUp: (e) {
+          final at = _down;
+          final fire = _armed && at != null;
+          _cancel();
+          if (fire) widget.onFired(at);
+        },
+        onPointerCancel: (_) => _cancel(),
+        child: widget.child,
+      );
 }

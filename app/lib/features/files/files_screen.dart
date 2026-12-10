@@ -331,7 +331,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                       const SizedBox(height: 8),
                       FilledButton(
                         onPressed: () => ref.invalidate(filesProvider(_vaultId)),
-                        child: const Text('Retry'),
+                        child: const Text('Try again'),
                       ),
                     ],
                   ],

@@ -16,11 +16,12 @@ class NotesApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(settingsProvider);
     final seed = s.accentColor;
+    final darkSeed = s.accentPreset.dark;
     return MaterialApp(
       title: 'Notes',
       debugShowCheckedModeBanner: false,
       theme: buildTheme(seed, Brightness.light),
-      darkTheme: buildTheme(seed, Brightness.dark),
+      darkTheme: buildTheme(seed, Brightness.dark, darkAccent: darkSeed),
       themeMode: s.themeMode,
       // The chosen size multiplies the system text scale (accessibility settings still apply).
       builder: (context, child) {

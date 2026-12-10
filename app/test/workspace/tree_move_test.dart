@@ -231,10 +231,12 @@ void main() {
     testWidgets('offline: notes still drag (queued), folders and attachments don’t', (tester) async {
       await pump(tester, online: false);
       await drag(tester, folderRow('B'), folderRow('A'));
+      // Moving the finger opens no menu either.
+      expect(find.text('New note here'), findsNothing);
       await drag(tester, find.byKey(const ValueKey('file:f1')), folderRow('B'));
       expect(drops, isEmpty);
-      await drag(tester, find.byKey(const ValueKey('note:n2')), folderRow('B'));
-      expect(drops.single.$2, 'B');
+      await drag(tester, find.byKey(const ValueKey('note:n2')), folderRow('A'));
+      expect(drops.single.$2, 'A');
     });
 
     testWidgets('viewers can’t drag', (tester) async {

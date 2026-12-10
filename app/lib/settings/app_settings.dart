@@ -10,12 +10,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// One of the shared accent presets (same list as the web app; the first is the default).
 class AccentPreset {
-  const AccentPreset(this.name, this.color);
+  const AccentPreset(this.name, this.color, {this.dark});
   final String name;
   final Color color;
+
+  /// The tone used in dark mode, when the preset defines one (otherwise seeded from [color]).
+  final Color? dark;
 }
 
 const accentPresets = [
+  AccentPreset('Cobalt', Color(0xFF2545D3), dark: Color(0xFF8FA5FF)),
   AccentPreset('Teal', Color(0xFF1F5D77)),
   AccentPreset('Blue', Color(0xFF2563EB)),
   AccentPreset('Green', Color(0xFF2F7D4F)),
@@ -40,10 +44,11 @@ const maxRecent = 15;
 class AppSettings {
   const AppSettings({
     this.themeMode = ThemeMode.system,
-    this.accent = 'Teal',
+    this.accent = 'Cobalt',
     this.textSize = TextSize.medium,
     this.recent = const {},
     this.lastShareVault,
+    this.foldersOpen = true,
   });
 
   static const defaults = AppSettings();
@@ -60,8 +65,13 @@ class AppSettings {
   /// The vault "Save to Notes" offers first.
   final String? lastShareVault;
 
-  Color get accentColor =>
-      accentPresets.firstWhere((p) => p.name == accent, orElse: () => accentPresets.first).color;
+  /// M13: the folder panel beside the columns is shown (wide screens; a device preference).
+  final bool foldersOpen;
+
+  AccentPreset get accentPreset =>
+      accentPresets.firstWhere((p) => p.name == accent, orElse: () => accentPresets.first);
+
+  Color get accentColor => accentPreset.color;
 
   List<String> recentIn(String vaultId) => recent[vaultId] ?? const [];
 
@@ -71,6 +81,7 @@ class AppSettings {
     TextSize? textSize,
     Map<String, List<String>>? recent,
     String? lastShareVault,
+    bool? foldersOpen,
   }) =>
       AppSettings(
         themeMode: themeMode ?? this.themeMode,
@@ -78,6 +89,7 @@ class AppSettings {
         textSize: textSize ?? this.textSize,
         recent: recent ?? this.recent,
         lastShareVault: lastShareVault ?? this.lastShareVault,
+        foldersOpen: foldersOpen ?? this.foldersOpen,
       );
 
   Map<String, dynamic> toJson() => {
@@ -86,6 +98,7 @@ class AppSettings {
         'textSize': textSize.name,
         'recent': recent,
         'lastShareVault': ?lastShareVault,
+        'foldersOpen': foldersOpen,
       };
 
   /// Lenient: unknown or malformed fields take their defaults.
@@ -106,6 +119,7 @@ class AppSettings {
       textSize: pick(TextSize.values, j['textSize'], TextSize.medium),
       recent: recent,
       lastShareVault: j['lastShareVault'] is String ? j['lastShareVault'] as String : null,
+      foldersOpen: j['foldersOpen'] is bool ? j['foldersOpen'] as bool : true,
     );
   }
 }
@@ -225,6 +239,9 @@ class SettingsController extends Notifier<AppSettings> {
   void setThemeMode(ThemeMode mode) => _set(state.copyWith(themeMode: mode));
   void setAccent(String name) => _set(state.copyWith(accent: name));
   void setTextSize(TextSize size) => _set(state.copyWith(textSize: size));
+  void setFoldersOpen(bool open) {
+    if (state.foldersOpen != open) _set(state.copyWith(foldersOpen: open));
+  }
   void setLastShareVault(String vaultId) {
     if (state.lastShareVault != vaultId) _set(state.copyWith(lastShareVault: vaultId));
   }
@@ -244,7 +261,12 @@ class SettingsController extends Notifier<AppSettings> {
       return;
     }
     if (state.recent.isEmpty && state.lastShareVault == null) return;
-    state = AppSettings(themeMode: state.themeMode, accent: state.accent, textSize: state.textSize);
+    state = AppSettings(
+      themeMode: state.themeMode,
+      accent: state.accent,
+      textSize: state.textSize,
+      foldersOpen: state.foldersOpen,
+    );
     try {
       await store.write(state);
     } catch (e) {

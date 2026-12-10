@@ -124,7 +124,7 @@ void main() {
     await pump(tester, editorVault, opened: opened);
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
-    expect(find.text('No finished tasks yet.'), findsOneWidget);
+    expect(find.text('No finished tasks yet'), findsOneWidget);
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Z'));

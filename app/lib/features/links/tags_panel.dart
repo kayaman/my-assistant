@@ -38,7 +38,7 @@ class TagsPanel extends ConsumerWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             const Text('Couldn’t load tags.'),
-            TextButton(onPressed: () => ref.invalidate(tagsProvider(vault.id)), child: const Text('Retry')),
+            TextButton(onPressed: () => ref.invalidate(tagsProvider(vault.id)), child: const Text('Try again')),
           ],
         ),
       ),

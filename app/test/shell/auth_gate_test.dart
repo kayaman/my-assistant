@@ -128,10 +128,10 @@ void main() {
     when(() => api.me()).thenAnswer((_) async => fail ? throw ApiException(503, 'busy') : me([v1, v2]));
     await t.pumpWidget(app());
     await t.pumpAndSettle();
-    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
     expect(find.text('Sign out'), findsOneWidget);
     fail = false;
-    await t.tap(find.text('Retry'));
+    await t.tap(find.text('Try again'));
     await t.pumpAndSettle();
     expect(find.text('Team'), findsOneWidget);
   });

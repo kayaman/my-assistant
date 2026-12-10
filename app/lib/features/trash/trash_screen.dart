@@ -8,6 +8,7 @@ import '../../api/models.dart';
 import '../../providers.dart';
 import '../../workspace/dialogs.dart';
 import '../files/files_screen.dart' show formatBytes;
+import '../../workspace/skeleton.dart' show EmptyState;
 
 final trashProvider = FutureProvider.autoDispose.family<Trash, String>(
   (ref, vaultId) => ref.watch(apiProvider).trash(vaultId),
@@ -194,12 +195,11 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
           AsyncData(:final value) when value.isEmpty => ListView(
             physics: const AlwaysScrollableScrollPhysics(),
             children: const [
-              Padding(
-                padding: EdgeInsets.all(32),
-                child: Text(
-                  'The trash is empty. Deleted notes and files stay here for 30 days.',
-                  textAlign: TextAlign.center,
-                ),
+              EmptyState(
+                scroll: false,
+                icon: Icons.delete_outline,
+                title: 'The trash is empty',
+                message: 'Deleted notes and files stay here for 30 days.',
               ),
             ],
           ),
@@ -247,7 +247,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                     ),
                     TextButton(
                       onPressed: () => ref.invalidate(trashProvider(_vaultId)),
-                      child: const Text('Retry'),
+                      child: const Text('Try again'),
                     ),
                   ],
                 ),

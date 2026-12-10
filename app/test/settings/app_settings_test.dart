@@ -59,11 +59,11 @@ void main() {
     test('a corrupt or odd file reads as defaults / per-field defaults', () async {
       final f = File('${dir.path}/settings.json');
       await f.writeAsString('{nope');
-      expect((await FileSettingsStore(() async => dir).read()).accent, 'Teal');
+      expect((await FileSettingsStore(() async => dir).read()).accent, 'Cobalt');
       await f.writeAsString(jsonEncode({'themeMode': 'neon', 'accent': 'Mauve', 'textSize': 'large', 'recent': 3}));
       final s = await FileSettingsStore(() async => dir).read();
       expect(s.themeMode, ThemeMode.system);
-      expect(s.accent, 'Teal');
+      expect(s.accent, 'Cobalt');
       expect(s.textSize, TextSize.large);
       expect(s.recent, isEmpty);
     });
@@ -146,8 +146,22 @@ void main() {
     });
 
     test('unknown accent falls back to the default color', () {
-      expect(const AppSettings(accent: 'Nope').accentColor, const Color(0xFF1F5D77));
-      expect(AppSettings.defaults.accentColor, const Color(0xFF1F5D77));
+      expect(const AppSettings(accent: 'Nope').accentColor, const Color(0xFF2545D3));
+      expect(AppSettings.defaults.accentColor, const Color(0xFF2545D3));
+    });
+
+    test('the folder panel preference round-trips and defaults to open', () {
+      expect(AppSettings.defaults.foldersOpen, isTrue);
+      expect(AppSettings.fromJson(const AppSettings(foldersOpen: false).toJson()).foldersOpen, isFalse);
+      expect(AppSettings.fromJson({'foldersOpen': 'x'}).foldersOpen, isTrue);
+    });
+
+    test('Cobalt comes first and is the default; stored older presets still resolve', () {
+      expect(accentPresets.first.name, 'Cobalt');
+      expect(AppSettings.defaults.accent, 'Cobalt');
+      expect(AppSettings.fromJson({'accent': 'Teal'}).accent, 'Teal');
+      expect(AppSettings.fromJson({'accent': 'Teal'}).accentColor, const Color(0xFF1F5D77));
+      expect(AppSettings.defaults.accentPreset.dark, const Color(0xFF8FA5FF));
     });
   });
 

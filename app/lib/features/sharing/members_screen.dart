@@ -156,7 +156,7 @@ class MembersScreen extends ConsumerWidget {
               const SizedBox(height: 8),
               FilledButton(
                 onPressed: () => ref.invalidate(membersProvider(vault.id)),
-                child: const Text('Retry'),
+                child: const Text('Try again'),
               ),
             ],
           ),

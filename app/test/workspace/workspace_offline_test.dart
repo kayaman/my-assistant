@@ -16,6 +16,8 @@ import 'package:notes_app/features/search/search_screen.dart';
 import 'package:notes_app/offline/offline_store.dart';
 import 'package:notes_app/offline/outbox.dart';
 import 'package:notes_app/providers.dart';
+import 'package:notes_app/workspace/note_actions.dart';
+import 'package:notes_app/workspace/trail/trail_state.dart';
 import 'package:notes_app/workspace/workspace_screen.dart';
 
 class MockApi extends Mock implements NotesApi {}
@@ -93,7 +95,7 @@ Future<void> pump(WidgetTester tester, {VaultSummary vault = editorVault}) async
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   container = ProviderContainer(
-    overrides: [apiProvider.overrideWithValue(api), offlineStorageProvider.overrideWithValue(storage)],
+    overrides: [apiProvider.overrideWithValue(api), rowMenuButtonsProvider.overrideWithValue(true), offlineStorageProvider.overrideWithValue(storage)],
     retry: (_, _) => null,
   );
   await container.read(meProvider.future);
@@ -310,11 +312,18 @@ void main() {
     // Offline, the tooltips add a hint.
     IconButton button(String label) => tester.widget<IconButton>(
         find.byWidgetPredicate((w) => w is IconButton && (w.tooltip ?? '').startsWith(label)).first);
-    // M11b: Files opens offline (the attachments kept on this device).
-    expect(button('Files').onPressed, isNotNull);
-    expect(button('Members').onPressed, isNull);
-    expect(button('History').onPressed, isNull);
     expect(button('Search').onPressed, isNotNull);
+    expect(button('Tasks').onPressed, isNull); // the rail says why
+    // M11b: Files opens offline (the attachments kept on this device).
+    await tester.tap(find.byTooltip('Vault menu'));
+    await tester.pumpAndSettle();
+    expect(menuItem(tester, 'Files').enabled, isTrue);
+    expect(menuItem(tester, 'Members').enabled, isFalse);
+    await closeMenu(tester);
+    await tester.tap(find.descendant(of: find.byKey(const Key('open-note-menu')), matching: find.byTooltip('Note actions')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<PopupMenuItem<NoteAction>>(find.ancestor(of: find.text('History'), matching: find.byType(PopupMenuItem<NoteAction>))).enabled, isFalse);
+    await closeMenu(tester);
     // The tree header: New note and New folder both work offline.
     expect(tester.widget<ButtonStyleButton>(find.byKey(const Key('new-note'))).onPressed, isNotNull);
     await tester.tap(find.byKey(const Key('tree-more')));
@@ -749,7 +758,7 @@ void main() {
     tester.view.physicalSize = const Size(360, 740);
     tester.view.devicePixelRatio = 1.0;
     container = ProviderContainer(
-      overrides: [apiProvider.overrideWithValue(api), offlineStorageProvider.overrideWithValue(storage)],
+      overrides: [apiProvider.overrideWithValue(api), rowMenuButtonsProvider.overrideWithValue(true), offlineStorageProvider.overrideWithValue(storage)],
       retry: (_, _) => null,
     );
     await container.read(meProvider.future);
@@ -759,8 +768,9 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(find.text('Offline'), findsOneWidget);
-    final bar = tester.widget<AppBar>(find.byType(AppBar));
-    expect(bar.bottom, isNotNull);
+    // A strip under the app bar, not one of its actions.
+    expect(find.descendant(of: find.byType(AppBar), matching: find.text('Offline')), findsNothing);
+    expect(tester.getTopLeft(chip).dy, greaterThanOrEqualTo(tester.getBottomLeft(find.byType(AppBar)).dy));
     expect(find.descendant(of: find.byType(Chip), matching: find.text('Offline')), findsNothing);
     await unmount(tester);
   });

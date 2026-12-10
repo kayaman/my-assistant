@@ -112,7 +112,7 @@ class _LoadError extends ConsumerWidget {
               Wrap(
                 spacing: 12,
                 children: [
-                  FilledButton(onPressed: () => ref.invalidate(meProvider), child: const Text('Retry')),
+                  FilledButton(onPressed: () => ref.invalidate(meProvider), child: const Text('Try again')),
                   OutlinedButton(onPressed: () => signOutConfirmed(context, ref), child: const Text('Sign out')),
                 ],
               ),

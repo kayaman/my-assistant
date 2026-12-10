@@ -94,7 +94,7 @@ class _DeleteAccountScreenState extends ConsumerState<DeleteAccountScreen> {
             children: [
               Text('Could not load your account (${error is ApiException ? error.code : error}).'),
               const SizedBox(height: 12),
-              FilledButton(onPressed: () => ref.invalidate(meProvider), child: const Text('Retry')),
+              FilledButton(onPressed: () => ref.invalidate(meProvider), child: const Text('Try again')),
             ],
           ),
         ),
@@ -178,7 +178,7 @@ class _DeleteAccountScreenState extends ConsumerState<DeleteAccountScreen> {
                 if (_retryable)
                   Align(
                     alignment: Alignment.centerLeft,
-                    child: TextButton(onPressed: _busy || !matches ? null : _delete, child: const Text('Retry')),
+                    child: TextButton(onPressed: _busy || !matches ? null : _delete, child: const Text('Try again')),
                   ),
               ],
               const SizedBox(height: 24),
