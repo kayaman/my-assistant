@@ -3,14 +3,7 @@
  * the "Move to folder…" picker, "Rename folder…" and drag-and-drop in the sidebar.
  * A folder move is a server job (packages/core/src/api.ts "Folder move / rename (M12)").
  */
-import {
-  checkFolderMove,
-  isUnderFolder,
-  type Job,
-  parentFolder,
-  pathKey,
-  remapPath,
-} from '@notes/core';
+import { checkFolderMove, isUnderFolder, type Job, parentFolder, pathKey } from '@notes/core';
 import { type Api, ApiError, NotFoundError, PathTakenError } from './api';
 import { pollJob } from './transfer';
 
@@ -115,14 +108,41 @@ export function folderMoveErrorText(e: unknown, to: string): string {
   return `Couldn’t move the folder. ${e instanceof Error ? e.message : String(e)}`;
 }
 
+/** M12: items whose name was taken at the target stay where they were (stats.skipped). */
+export const skippedText = (n: number, from: string): string =>
+  `${n} ${n === 1 ? 'item' : 'items'} stayed in “${from}” because the name was taken.`;
+
 export const NOT_FLUSHED = 'Some changes haven’t synced yet. Try again once they have.';
+
+type MoveClient = Pick<Api, 'moveFolder' | 'job'>;
 
 /**
  * Sends what's waiting first (`flush` says whether the vault's outbox is now empty), then
- * starts the move and polls it to the end. Throws what the server refused.
+ * starts the move. Throws what the server refused, before anything moved.
  */
+export async function startFolderMove(
+  client: MoveClient,
+  vaultId: string,
+  from: string,
+  to: string,
+  flush: () => Promise<boolean>,
+): Promise<Job> {
+  if (checkFolderMove(from, to)) throw new ApiError(400, 'invalid_path');
+  if (!(await flush())) throw new Error(NOT_FLUSHED);
+  return (await client.moveFolder(vaultId, from, to)).job;
+}
+
+/** Polls a started move (the export/import polling) until it is done or failed. */
+export const followFolderMove = (
+  client: MoveClient,
+  vaultId: string,
+  job: Job,
+  opts: { signal?: AbortSignal; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<Job> => pollJob(async () => (await client.job(vaultId, job.id)).job, opts);
+
+/** startFolderMove, then followFolderMove. */
 export async function runFolderMove(
-  client: Pick<Api, 'moveFolder' | 'job'>,
+  client: MoveClient,
   vaultId: string,
   from: string,
   to: string,
@@ -133,12 +153,7 @@ export async function runFolderMove(
     sleep?: (ms: number) => Promise<void>;
   },
 ): Promise<Job> {
-  if (checkFolderMove(from, to)) throw new ApiError(400, 'invalid_path');
-  if (!(await opts.flush())) throw new Error(NOT_FLUSHED);
-  const { job } = await client.moveFolder(vaultId, from, to);
+  const job = await startFolderMove(client, vaultId, from, to, opts.flush);
   opts.onStarted?.(job);
-  return pollJob(async () => (await client.job(vaultId, job.id)).job, {
-    signal: opts.signal,
-    sleep: opts.sleep,
-  });
+  return followFolderMove(client, vaultId, job, { signal: opts.signal, sleep: opts.sleep });
 }
