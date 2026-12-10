@@ -361,11 +361,24 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
   /// Change the trail with [change]. When the active note would change, the open editor is
   /// left through its guard first (saves pending text, asks before losing any).
   Future<void> _go(Trail Function(Trail t) change) async {
+    _goes++;
     _closeDrawers();
     if (change(_trail).activeId != _openId) {
       if (!await _confirmLeaveNote() || !mounted) return;
     }
     _setTrail(change(_trail));
+  }
+
+  /// Counts trail changes started, so a tap that also followed a link doesn't activate.
+  int _goes = 0;
+
+  /// A tap in column [index] that isn't active: activate it, unless the same tap already
+  /// did something to the trail (a link in it was followed).
+  void _tapColumn(int index) {
+    final seen = _goes;
+    scheduleMicrotask(() {
+      if (mounted && _goes == seen) _activate(index);
+    });
   }
 
   /// From outside a column (tree, search, tasks, daily note, new note): a fresh trail.
@@ -1665,7 +1678,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       key: ValueKey('column:$id'),
       active: false,
       flat: compact,
-      onActivate: () => _activate(i),
+      onActivate: () => _tapColumn(i),
       child: ReadColumn(
         vault: _vault,
         number: i + 1,

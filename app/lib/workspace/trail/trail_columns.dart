@@ -2,6 +2,7 @@
 // (number, folder path, actions), the title, the body and "Linked from N notes" at the
 // bottom. The active column holds the editor (NotePane); the others render the note
 // read-only (ReadColumn) and become active on a tap.
+import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -19,7 +20,9 @@ class ColumnFrame extends StatelessWidget {
   final bool active;
   final Widget child;
 
-  /// A tap anywhere that nothing inside takes (a link, a button) activates the column.
+  /// A tap (a press that doesn't move) anywhere in the column. It is also called for taps
+  /// that something inside handles (a link, a button, selectable text): the workspace
+  /// skips the activation when that tap already changed the trail.
   final VoidCallback? onActivate;
 
   /// Phones: the column fills the screen, no frame.
@@ -28,9 +31,7 @@ class ColumnFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = NotesTokens.of(context);
-    final body = onActivate == null
-        ? child
-        : GestureDetector(behavior: HitTestBehavior.translucent, onTap: onActivate, child: child);
+    final on = onActivate;
     return Material(
       color: t.pane,
       shape: flat
@@ -40,9 +41,39 @@ class ColumnFrame extends StatelessWidget {
               side: BorderSide(color: active ? t.accent : t.rule, width: active ? 1.5 : 1),
             ),
       clipBehavior: Clip.antiAlias,
-      child: body,
+      child: on == null ? child : _TapAnywhere(onTap: on, child: child),
     );
   }
+}
+
+/// Sees every tap in [child], whoever else handles it (a Listener takes no part in the
+/// gesture arena, so selectable text can't swallow it).
+class _TapAnywhere extends StatefulWidget {
+  const _TapAnywhere({required this.onTap, required this.child});
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  State<_TapAnywhere> createState() => _TapAnywhereState();
+}
+
+class _TapAnywhereState extends State<_TapAnywhere> {
+  Offset? _down;
+
+  @override
+  Widget build(BuildContext context) => Listener(
+        onPointerDown: (e) => _down = e.position,
+        onPointerMove: (e) {
+          final d = _down;
+          if (d != null && (e.position - d).distance > kTouchSlop) _down = null;
+        },
+        onPointerUp: (_) {
+          if (_down != null) widget.onTap();
+          _down = null;
+        },
+        onPointerCancel: (_) => _down = null,
+        child: widget.child,
+      );
 }
 
 /// The column number, in Bricolage; accent-coloured on the active column.
