@@ -1,6 +1,8 @@
 // Trash (M9): notes and attachments deleted in the last 30 days. Editors restore them or
 // delete them for good; viewers can only look.
 import 'package:flutter/material.dart';
+
+import '../../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/api.dart';
@@ -8,6 +10,7 @@ import '../../api/models.dart';
 import '../../providers.dart';
 import '../../workspace/dialogs.dart';
 import '../files/files_screen.dart' show formatBytes;
+import '../../workspace/skeleton.dart' show EmptyState;
 
 final trashProvider = FutureProvider.autoDispose.family<Trash, String>(
   (ref, vaultId) => ref.watch(apiProvider).trash(vaultId),
@@ -71,7 +74,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     } on NotFoundException {
       if (mounted) _snack('That item is no longer in the trash.');
     } catch (e) {
-      if (mounted) _snack('Something went wrong: ${e is ApiException ? e.code : e}');
+      if (mounted) _snack(friendlyError(e));
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -194,12 +197,11 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
           AsyncData(:final value) when value.isEmpty => ListView(
             physics: const AlwaysScrollableScrollPhysics(),
             children: const [
-              Padding(
-                padding: EdgeInsets.all(32),
-                child: Text(
-                  'The trash is empty. Deleted notes and files stay here for 30 days.',
-                  textAlign: TextAlign.center,
-                ),
+              EmptyState(
+                scroll: false,
+                icon: Icons.delete_outline,
+                title: 'The trash is empty',
+                message: 'Deleted notes and files stay here for 30 days.',
               ),
             ],
           ),
@@ -243,11 +245,11 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                 child: Column(
                   children: [
                     Text(
-                      'Couldn’t load the trash: ${error is ApiException ? error.code : error}',
+                      couldnt('load the trash', error),
                     ),
                     TextButton(
                       onPressed: () => ref.invalidate(trashProvider(_vaultId)),
-                      child: const Text('Retry'),
+                      child: const Text('Try again'),
                     ),
                   ],
                 ),

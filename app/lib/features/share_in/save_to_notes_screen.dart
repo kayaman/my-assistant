@@ -3,6 +3,8 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+
+import '../../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/api.dart';
@@ -170,7 +172,7 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = e is _UserError ? e.message : 'Couldn’t save: ${e is ApiException ? e.code : e}';
+        _error = e is _UserError ? e.message : couldnt('save', e);
       });
     }
   }

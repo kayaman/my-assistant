@@ -1,6 +1,8 @@
 // Settings: appearance (this device) and, for the vault's owner, the vault's daily note and
 // template settings (PATCH /api/vaults/{id}).
 import 'package:flutter/material.dart';
+
+import '../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
@@ -188,7 +190,7 @@ class _VaultSettingsFormState extends ConsumerState<VaultSettingsForm> {
     } on UnauthorizedException {
       return;
     } catch (e) {
-      if (mounted) setState(() => _error = 'Couldn’t save: ${e is ApiException ? e.code : e}');
+      if (mounted) setState(() => _error = couldnt('save', e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

@@ -11,11 +11,12 @@ import {
   syncLabel,
   treeQueryFn,
 } from '../src/offline/ui';
-import { Header } from '../src/workspace/Header';
 import { failureText } from '../src/workspace/NotePane';
 import { QuickSwitcher } from '../src/workspace/QuickSwitcher';
 import { VaultSettingsForm } from '../src/workspace/SettingsDialog';
 import { Sidebar } from '../src/workspace/Sidebar';
+import { Rail } from '../src/workspace/trail/Rail';
+import { SaveStatus } from '../src/workspace/trail/Status';
 import { vs } from './fixtures';
 
 const noop = () => {};
@@ -86,29 +87,58 @@ describe('sync status chip', () => {
     expect(failureText({ status: 400, code: 'invalid_path', message: '' })).toMatch(/invalid_path/);
   });
 
-  it('is shown in the header, and a queued save reads as saved on this device', () => {
+  it('is the rail’s status dot (text as tooltip), and a queued save reads as saved on this device', () => {
     const html = renderToStaticMarkup(
-      <Header
+      <>
+        <Rail
+          user={{ id: 'u', email: 'a@b.c', name: 'A B' }}
+          vault={vs('v', 'V', 'owner')}
+          vaultItems={[]}
+          view={undefined}
+          foldersOpen
+          sync={{ online: false, syncing: false, pending: 2 }}
+          onToggleFolders={noop}
+          onSearch={noop}
+          onView={noop}
+          onSignOut={noop}
+          onDeleteAccount={noop}
+          onSettings={noop}
+        />
+        <SaveStatus status="queued" online={false} onRetry={noop} />
+      </>,
+    );
+    expect(html).toContain('Offline · 2 changes waiting');
+    expect(html).toContain('title="Offline · 2 changes waiting. Changes made offline');
+    expect(html).toContain('Saved on this device');
+  });
+
+  it('a failed save offers Try again (never “Retry”)', () => {
+    const html = renderToStaticMarkup(<SaveStatus status="error" online onRetry={noop} />);
+    expect(html).toContain('Couldn’t save');
+    expect(html).toContain('Try again');
+    expect(html).not.toContain('Retry');
+  });
+
+  it('the rail’s Tasks and Trash are disabled offline', () => {
+    const html = renderToStaticMarkup(
+      <Rail
         user={{ id: 'u', email: 'a@b.c', name: 'A B' }}
-        vaultName="V"
-        path="Plan.md"
-        status="queued"
-        sync={{ online: false, syncing: false, pending: 2 }}
-        leftOpen
-        rightOpen
-        noteActions={undefined}
-        onToggleLeft={noop}
-        onToggleRight={noop}
+        vault={vs('v', 'V', 'owner')}
+        vaultItems={[]}
+        view={undefined}
+        foldersOpen={false}
+        sync={{ online: false, syncing: false, pending: 0 }}
+        onToggleFolders={noop}
         onSearch={noop}
-        onRetrySave={noop}
-        onFolder={noop}
+        onView={noop}
         onSignOut={noop}
         onDeleteAccount={noop}
         onSettings={noop}
       />,
     );
-    expect(html).toContain('Offline · 2 changes waiting');
-    expect(html).toContain('Saved on this device');
+    expect(html).toMatch(/aria-label="Tasks"[^>]*disabled/);
+    expect(html).toMatch(/aria-label="Trash"[^>]*disabled/);
+    expect(html).toContain('aria-label="Folders" aria-expanded="false"');
   });
 });
 

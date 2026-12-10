@@ -1,5 +1,6 @@
 import type { NoteMeta, SearchHit } from '@notes/core';
 import { useId, useMemo, useState } from 'react';
+import { filterCommands, type ReadyCommand } from '../commands';
 import { templatesIn } from '../daily';
 import { fuzzyFilter } from '../fuzzy';
 import { withRecentFirst } from '../recent';
@@ -26,6 +27,8 @@ type Props = {
   onCreate: (title: string) => void;
   /** M9: "New note from template…" picked; the caller asks for a name. */
   onTemplate?: (template: NoteMeta) => void;
+  /** M13: actions listed after `>` (from `buildCommands`), each with its shortcut. */
+  commands?: readonly ReadyCommand[];
   onClose: () => void;
 };
 
@@ -33,9 +36,10 @@ type Option =
   | { kind: 'note'; note: NoteMeta }
   | { kind: 'create'; title: string }
   | { kind: 'hit'; hit: SearchHit }
-  | { kind: 'template'; note: NoteMeta };
+  | { kind: 'template'; note: NoteMeta }
+  | { kind: 'command'; command: ReadyCommand };
 
-/** A query starting with '>' is a command: "New note from template…". */
+/** A query starting with '>' is a command: an action (M13), or "New note from template…". */
 export const isCommandQuery = (q: string) => q.trimStart().startsWith('>');
 
 /** What the palette lists for a query; pure, so the ordering rules are testable. */
@@ -47,15 +51,21 @@ export function paletteOptions(o: {
   recent: readonly string[];
   templatesFolder: string;
   canCreate: boolean;
+  commands?: readonly ReadyCommand[];
 }): { titleOptions: Option[]; hitOptions: Option[] } {
   if (o.mode === 'title' && isCommandQuery(o.query)) {
-    if (!o.canCreate) return { titleOptions: [], hitOptions: [] };
     const rest = o.query.trimStart().slice(1).trim();
-    const templates = fuzzyFilter(rest, templatesIn(o.notes, o.templatesFolder));
-    return {
-      titleOptions: templates.map((note) => ({ kind: 'template', note })),
-      hitOptions: [],
-    };
+    const actions: Option[] = filterCommands(rest, o.commands ?? []).map((command) => ({
+      kind: 'command',
+      command,
+    }));
+    const templates: Option[] = o.canCreate
+      ? fuzzyFilter(rest, templatesIn(o.notes, o.templatesFolder)).map((note) => ({
+          kind: 'template',
+          note,
+        }))
+      : [];
+    return { titleOptions: [...actions, ...templates], hitOptions: [] };
   }
   const q = o.query.trim();
   const merged = mergeResults(o.mode, o.query, o.notes, o.hits);
@@ -93,6 +103,7 @@ export function QuickSwitcher({
   onOpen,
   onCreate,
   onTemplate,
+  commands,
   onClose,
 }: Props) {
   const [query, setQuery] = useState('');
@@ -114,8 +125,9 @@ export function QuickSwitcher({
         recent,
         templatesFolder,
         canCreate: canCreate && !!onTemplate,
+        commands,
       }),
-    [mode, query, notes, server.hits, recent, templatesFolder, canCreate, onTemplate],
+    [mode, query, notes, server.hits, recent, templatesFolder, canCreate, onTemplate, commands],
   );
   const options = useMemo(() => [...titleOptions, ...hitOptions], [titleOptions, hitOptions]);
   const current = Math.min(active, Math.max(0, options.length - 1));
@@ -126,6 +138,7 @@ export function QuickSwitcher({
     if (o.kind === 'note') onOpen(o.note.id);
     else if (o.kind === 'hit') onOpen(o.hit.note.id);
     else if (o.kind === 'template') onTemplate?.(o.note);
+    else if (o.kind === 'command') o.command.run();
     else onCreate(o.title);
   };
   const optId = (i: number) => `${listId}-${i}`;
@@ -139,13 +152,20 @@ export function QuickSwitcher({
             ? `hit-${o.hit.note.id}`
             : o.kind === 'template'
               ? `tpl-${o.note.id}`
-              : 'create'
+              : o.kind === 'command'
+                ? `cmd-${o.command.id}`
+                : 'create'
       }
       id={optId(i)}
       role="option"
       tabIndex={-1}
       aria-selected={i === current}
-      className={[o.kind === 'hit' ? 'palette-hit' : '', i === current ? 'active' : '']
+      aria-keyshortcuts={o.kind === 'command' ? o.command.ariaKeys : undefined}
+      className={[
+        o.kind === 'hit' ? 'palette-hit' : '',
+        o.kind === 'command' ? 'palette-command' : '',
+        i === current ? 'active' : '',
+      ]
         .filter(Boolean)
         .join(' ')}
       onMouseMove={() => setActive(i)}
@@ -158,6 +178,11 @@ export function QuickSwitcher({
         <>
           <span>{o.note.title}</span>
           {folderOf(o.note.path) && <small>{folderOf(o.note.path)}</small>}
+        </>
+      ) : o.kind === 'command' ? (
+        <>
+          <span>{o.command.label}</span>
+          {o.command.shortcutLabel && <kbd>{o.command.shortcutLabel}</kbd>}
         </>
       ) : o.kind === 'template' ? (
         <span className="palette-create">New note from template “{o.note.title}”</span>
@@ -202,8 +227,20 @@ export function QuickSwitcher({
         aria-expanded="true"
         aria-controls={listId}
         aria-activedescendant={options[current] ? optId(current) : undefined}
-        aria-label={fulltext ? 'Search the text of every note' : 'Find or create a note'}
-        placeholder={fulltext ? 'Search in notes…' : 'Find or create a note…'}
+        aria-label={
+          fulltext
+            ? 'Search the text of every note'
+            : commands
+              ? 'Find or create a note, or type > for actions'
+              : 'Find or create a note'
+        }
+        placeholder={
+          fulltext
+            ? 'Search in notes…'
+            : commands
+              ? 'Find a note, or > for actions…'
+              : 'Find or create a note…'
+        }
         value={query}
         onChange={(e) => {
           setQuery(e.target.value);
@@ -222,16 +259,23 @@ export function QuickSwitcher({
           }
         }}
       />
-      <div className="palette-list" id={listId} role="listbox" aria-label="Matching notes">
+      <div
+        className="palette-list"
+        id={listId}
+        role="listbox"
+        aria-label={command ? 'Actions' : 'Matching notes'}
+      >
         {titleOptions.map((o, i) => renderOption(o, i))}
         {!fulltext && !command && !q && titleOptions.length === 0 && (
           <p className="palette-empty">No notes yet.</p>
         )}
         {command && titleOptions.length === 0 && (
-          <p className="palette-empty">
-            {canCreate && onTemplate
-              ? `No templates match. Templates are the notes in “${templatesFolder || 'the vault root'}”.`
-              : 'Templates need edit access to this vault.'}
+          <p className="palette-empty" role="status">
+            {commands
+              ? 'No actions match.'
+              : canCreate && onTemplate
+                ? `No templates match. Templates are the notes in “${templatesFolder || 'the vault root'}”.`
+                : 'Templates need edit access to this vault.'}
           </p>
         )}
         {fulltext && !q && <p className="palette-empty">Type to search the text of every note.</p>}
@@ -266,20 +310,29 @@ export function QuickSwitcher({
       </div>
       <p className="palette-help" aria-hidden="true">
         <kbd>↑</kbd>
-        <kbd>↓</kbd> to choose, <kbd>Enter</kbd> to open, <kbd>Esc</kbd> to close
+        <kbd>↓</kbd> to choose, <kbd>Enter</kbd> {command ? 'to run' : 'to open'}, <kbd>Esc</kbd> to
+        close
         {!fulltext && (
           <>
-            {!offline && (
+            {!offline && !command && (
               <>
                 {' '}
                 · <kbd>{isMac ? '⌘⇧F' : 'Ctrl Shift F'}</kbd> searches note text only
               </>
             )}
-            {canCreate && onTemplate && (
+            {commands ? (
               <>
                 {' '}
-                · <kbd>&gt;</kbd> new note from a template
+                · <kbd>&gt;</kbd> actions
               </>
+            ) : (
+              canCreate &&
+              onTemplate && (
+                <>
+                  {' '}
+                  · <kbd>&gt;</kbd> new note from a template
+                </>
+              )
             )}
           </>
         )}

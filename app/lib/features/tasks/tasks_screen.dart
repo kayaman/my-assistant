@@ -3,12 +3,15 @@
 // GET it, toggleTaskLine, PUT with If-Match. The workspace routes the open note's tasks
 // through its pane instead, so they never race local edits.
 import 'package:flutter/material.dart';
+
+import '../../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/api.dart';
 import '../../api/models.dart';
 import '../../core/notetext.dart';
 import '../../providers.dart';
+import '../../workspace/skeleton.dart' show EmptyState;
 
 final tasksProvider = FutureProvider.autoDispose.family<List<VaultTask>, (String, TaskStatus)>(
   (ref, k) => ref.watch(apiProvider).tasks(k.$1, status: k.$2),
@@ -101,7 +104,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _local[id] = shown);
-      _snack('Couldn’t update the task: ${e is ApiException ? e.code : e}');
+      _snack(couldnt('update the task', e));
     } finally {
       if (mounted) setState(() => _busy.remove(id));
     }
@@ -144,16 +147,17 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                 AsyncData(:final value) when value.isEmpty => ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.all(32),
-                        child: Text(
-                          switch (_status) {
-                            TaskStatus.open => 'No open tasks. Add one with “- [ ] something” in any note.',
-                            TaskStatus.done => 'No finished tasks yet.',
-                            TaskStatus.all => 'No tasks yet. Add one with “- [ ] something” in any note.',
-                          },
-                          textAlign: TextAlign.center,
-                        ),
+                      EmptyState(
+                        scroll: false,
+                        icon: Icons.checklist,
+                        title: switch (_status) {
+                          TaskStatus.open => 'No open tasks',
+                          TaskStatus.done => 'No finished tasks yet',
+                          TaskStatus.all => 'No tasks yet',
+                        },
+                        message: _status == TaskStatus.done
+                            ? 'Tick a task in any note and it shows up here.'
+                            : 'Add one with “- [ ] something” in any note.',
                       ),
                     ],
                   ),
@@ -164,8 +168,8 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                       Padding(
                         padding: const EdgeInsets.all(24),
                         child: Column(children: [
-                          Text('Couldn’t load the tasks: ${error is ApiException ? error.code : error}'),
-                          TextButton(onPressed: _reload, child: const Text('Retry')),
+                          Text(couldnt('load the tasks', error)),
+                          TextButton(onPressed: _reload, child: const Text('Try again')),
                         ]),
                       ),
                     ],

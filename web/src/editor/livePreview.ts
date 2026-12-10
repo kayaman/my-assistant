@@ -22,7 +22,11 @@ import { safeHref } from '../safeHref';
 export type LinkContext = {
   notes: () => readonly NoteMeta[];
   resolve: (target: string) => NoteMeta | undefined;
-  open: (target: string) => void;
+  /**
+   * Follow a wikilink. M13: `shift` (Shift-click) replaces the current column instead of
+   * opening the target after it; Mod-Enter passes no options.
+   */
+  open: (target: string, opts?: { shift?: boolean }) => void;
   /** Clicking a #tag filters the sidebar by it. */
   tag: (tag: string) => void;
   /** M9 public pages: wikilinks render as plain text, not chips that open notes. */
@@ -317,7 +321,7 @@ export function livePreview(ctx: LinkContextRef) {
           const chip = el.closest<HTMLElement>('.cm-wikilink');
           if (chip?.dataset.target) {
             e.preventDefault();
-            ctx.current.open(chip.dataset.target);
+            ctx.current.open(chip.dataset.target, { shift: e.shiftKey });
             return true;
           }
           if (el.closest('.cm-lp-task')) {

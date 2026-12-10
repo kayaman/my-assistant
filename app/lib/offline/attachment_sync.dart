@@ -14,6 +14,7 @@ import 'package:http/http.dart' as http;
 
 import '../api/api.dart';
 import '../api/models.dart';
+import '../core/paths.dart';
 import 'offline_store.dart';
 import 'sync_engine.dart' show isNetworkError;
 
@@ -126,11 +127,38 @@ class AttachmentSync {
     if (known != null) await reconcile(known);
   }
 
+  /// M12: this device moved folder [from] to [to]; the folders kept offline under it follow.
+  /// With [keepOld] (items stayed behind, their names taken at [to]) the old ones stay too,
+  /// until their folders are gone.
+  Future<void> remapFolders(String from, String to, {bool keepOld = false}) async {
+    await open();
+    final next = {if (keepOld) ..._folders, for (final f in _folders) remapPath(f, from, to)};
+    if (next.length == _folders.length && next.containsAll(_folders)) return;
+    _folders = next;
+    await store.writeOfflineFolders(_folders);
+    _emit();
+  }
+
   /// The tree's files after a sync: download what is wanted and missing, delete the rest.
-  Future<void> reconcile(List<TreeFile> files) async {
+  /// With [folders] (every folder of the vault), folders kept offline that are no longer
+  /// there (moved or deleted elsewhere, M12) are forgotten, except under [moving] (a move
+  /// this device is running: they are remapped when it is done).
+  Future<void> reconcile(List<TreeFile> files, {Iterable<String>? folders, String? moving}) async {
     await open();
     if (_disposed) return;
     _files = files;
+    if (folders != null) {
+      final known = {for (final f in folders) pathKey(f)};
+      final gone = {
+        for (final f in _folders)
+          if (f.isNotEmpty && !known.contains(pathKey(f)) && (moving == null || !isUnderFolder(f, moving))) f,
+      };
+      if (gone.isNotEmpty) {
+        _folders = _folders.difference(gone);
+        await store.writeOfflineFolders(_folders);
+        if (_disposed) return;
+      }
+    }
     final wanted = {for (final f in files) if (_wanted(f)) f.id: f};
     final drop = [for (final id in _held.keys) if (!wanted.containsKey(id)) id];
     if (drop.isNotEmpty) {

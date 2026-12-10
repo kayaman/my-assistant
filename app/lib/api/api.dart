@@ -171,6 +171,14 @@ abstract interface class NotesApi {
   Future<Job> startImport(String vaultId, int size, Stream<List<int>> Function() read);
   Future<Job> job(String vaultId, String jobId);
 
+  /* M12 */
+
+  /// POST folders/move: starts the job moving folder [from] (and everything under it) to
+  /// [to]; a rename is a move to the same parent. Errors: [NotFoundException]
+  /// 'folder_not_found', [PathTakenException] (a folder or note is at [to]), ApiException
+  /// 400 'invalid_path' (same path, or [to] inside [from]) and 409 'job_running'.
+  Future<Job> moveFolder(String vaultId, String from, String to);
+
   /* M10 */
 
   /// GET tree with If-None-Match: [TreeNotModified] on 304, else the tree and its ETag.

@@ -54,3 +54,26 @@ List<String> ancestorFolders(String p) {
 
 /// Lowercase form used for case-insensitive uniqueness checks.
 String pathKey(String p) => p.toLowerCase();
+
+/// True when [p] is [folder] or lies below it (case-insensitive). '' is the root.
+bool isUnderFolder(String p, String folder) {
+  if (folder.isEmpty) return true;
+  final k = pathKey(p);
+  final f = pathKey(folder);
+  return k == f || k.startsWith('$f/');
+}
+
+/// Path [p] after moving folder [from] to [to] (M12): the [from] prefix is replaced by
+/// [to], the rest keeps its casing. Paths outside [from] come back unchanged.
+String remapPath(String p, String from, String to) {
+  if (from.isEmpty || !isUnderFolder(p, from)) return p;
+  return to + p.substring(from.length);
+}
+
+/// Why a folder move is refused, before looking at the vault: 'invalid_path' when [to] is
+/// [from] itself or lies inside it. A case-only rename ('a' -> 'A') is allowed.
+String? checkFolderMove(String from, String to) {
+  if (from == to) return 'invalid_path';
+  if (pathKey(from) == pathKey(to)) return null;
+  return isUnderFolder(to, from) ? 'invalid_path' : null;
+}

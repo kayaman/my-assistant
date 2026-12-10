@@ -49,7 +49,7 @@ A link to a note that doesn't exist yet looks dimmed: [[Someday maybe]]. Click i
 - [ ] Press Ctrl-K (or ⌘K) and type a few letters of a note title
 - [ ] Type \`[[\` to link another note
 - [x] Open the history from the note menu
-- Use the *outline* on the right to jump between headings
+- Use *Go to heading* in the note menu (⋯) to jump between headings
 
 #welcome`,
       ],

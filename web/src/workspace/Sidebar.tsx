@@ -1,6 +1,7 @@
 import type { NoteMeta, Tree, TreeFile, VaultSummary } from '@notes/core';
 import { type ReactNode, useMemo, useState } from 'react';
 import { formatBytes } from '../files/upload';
+import { dropRule, type MoveItem } from '../folderMove';
 import type { PinState } from '../offline/attachments';
 import { OFFLINE_HINT, onlineOnly } from '../offline/ui';
 import type { View } from '../route';
@@ -50,6 +51,16 @@ type Props = {
   heldFiles?: ReadonlySet<string>;
   /** M11b: "Keep attachments offline" for a folder ('' = the vault, in the vault menu). */
   pinFor?: (folder: string) => FolderPin;
+  /** M12: "Move to folder…" on a note or folder row (editors). */
+  onMoveItem?: (item: MoveItem) => void;
+  /** M12: "Rename folder…" (editors). */
+  onRenameFolder?: (path: string) => void;
+  /** M12: an item dragged onto a folder row, or onto the root drop zone (''). */
+  onDropItem?: (item: MoveItem, folder: string) => void;
+  /** M12: a folder move is running; other folder moves wait for it. */
+  folderMoveBusy?: boolean;
+  /** M13: a note row's full menu (rename, move, pin, delete). */
+  noteMenu?: (note: NoteMeta) => MenuItem[];
   /** Extra sections at the bottom of the scroll area (e.g. Attachments). */
   children?: ReactNode;
 };
@@ -78,17 +89,115 @@ export function pinItem(pin: FolderPin, what: 'folder' | 'vault' = 'folder'): Me
   };
 }
 
+/** M12: the folder menu's structure actions (editors). `busy`: another folder move runs. */
+export type FolderEdit = {
+  onMove: (path: string) => void;
+  onRename: (path: string) => void;
+  busy?: boolean;
+};
+
+export const FOLDER_MOVE_BUSY = 'Another folder is being moved';
+
 /** The tree's per-folder menu. */
 export function folderMenuItems(
   path: string,
   offline: boolean,
-  onDownload: (path: string) => void,
+  onDownload?: (path: string) => void,
   pin?: FolderPin,
+  edit?: FolderEdit,
 ): MenuItem[] {
+  const waits = <T extends object>(item: T) =>
+    edit?.busy && !offline ? { ...item, disabled: true as const, hint: FOLDER_MOVE_BUSY } : item;
+  const structure: MenuItem[] = edit
+    ? [
+        waits(
+          onlineOnly({ label: 'Rename folder…', onSelect: () => edit.onRename(path) }, offline),
+        ),
+        waits(onlineOnly({ label: 'Move to folder…', onSelect: () => edit.onMove(path) }, offline)),
+      ]
+    : [];
+  const download: MenuItem[] = onDownload
+    ? [onlineOnly({ label: 'Download folder (.zip)', onSelect: () => onDownload(path) }, offline)]
+    : [];
   return [
-    onlineOnly({ label: 'Download folder (.zip)', onSelect: () => onDownload(path) }, offline),
+    ...structure,
+    ...(structure.length && download.length ? [{ separator: true as const }] : []),
+    ...download,
     ...(pin ? [{ separator: true as const }, pinItem(pin)] : []),
   ];
+}
+
+/**
+ * M12 drag-and-drop in the tree. Notes move offline too; attachments and folders need the
+ * server. A target takes the item unless it is where it already is, or (for a folder) the
+ * folder itself or a folder inside it. Keyboard users have the menus.
+ */
+type Dnd = {
+  canDrag: (item: MoveItem) => boolean;
+  start: (item: MoveItem, e: React.DragEvent) => void;
+  end: () => void;
+  /** Props for a drop target (a folder row, or the root zone with ''). */
+  target: (folder: string) => {
+    onDragOver: (e: React.DragEvent) => void;
+    onDragLeave: (e: React.DragEvent) => void;
+    onDrop: (e: React.DragEvent) => void;
+  };
+  over: string | undefined;
+};
+
+function useDnd(props: {
+  canEdit: boolean;
+  offline: boolean;
+  busy: boolean;
+  onDrop?: (item: MoveItem, folder: string) => void;
+}): Dnd & { dragging: MoveItem | undefined } {
+  const [dragging, setDragging] = useState<MoveItem>();
+  const [over, setOver] = useState<string>();
+  const { onDrop } = props;
+  const canDrag = (item: MoveItem) =>
+    !!onDrop &&
+    props.canEdit &&
+    (item.kind === 'note' || (!props.offline && !(item.kind === 'folder' && props.busy)));
+  const end = () => {
+    setDragging(undefined);
+    setOver(undefined);
+  };
+  return {
+    dragging,
+    over,
+    canDrag,
+    start: (item, e) => {
+      e.stopPropagation();
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', item.kind === 'folder' ? item.path : '');
+      }
+      setDragging(item);
+    },
+    end,
+    target: (folder) => ({
+      onDragOver: (e) => {
+        if (!dragging || dropRule(dragging, folder) !== 'ok') return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        if (over !== folder) setOver(folder);
+      },
+      onDragLeave: (e) => {
+        const to = e.relatedTarget as Node | null;
+        if (to && e.currentTarget.contains(to)) return;
+        if (over === folder) setOver(undefined);
+      },
+      onDrop: (e) => {
+        const item = dragging;
+        end();
+        if (!item || dropRule(item, folder) !== 'ok') return;
+        e.preventDefault();
+        e.stopPropagation();
+        onDrop?.(item, folder);
+      },
+    }),
+  };
 }
 
 const EXPANDED_KEY = 'notes.expanded';
@@ -115,27 +224,25 @@ function useExpanded(vaultId: string | undefined, currentPath: string | undefine
   return { isOpen, toggle };
 }
 
-export function Sidebar(props: Props) {
-  const { vault, tree, tagFilter } = props;
+/** The vault menu (switch, share, new, rename, export, import, keep offline): sidebar and rail. */
+export function vaultMenuItems(
+  props: Pick<
+    Props,
+    | 'vaults'
+    | 'vault'
+    | 'offline'
+    | 'onSwitchVault'
+    | 'onShare'
+    | 'onNewVault'
+    | 'onRenameVault'
+    | 'onExport'
+    | 'onImport'
+    | 'pinFor'
+  >,
+): MenuItem[] {
+  const { vault } = props;
   const offline = !!props.offline;
-  const offlineAttrs = offline ? { disabled: true, title: OFFLINE_HINT } : {};
-  const nodes = useMemo(
-    () => (tree ? buildTree(tree.folders, tree.notes, tagFilter, tree.files) : []),
-    [tree, tagFilter],
-  );
-  const { isOpen, toggle } = useExpanded(vault?.id, props.currentPath);
-  const files: FileRowProps = {
-    onOpen: props.onOpenFile,
-    held: props.heldFiles,
-    offline,
-    pinFor: props.pinFor,
-  };
-  const [tagsOpen, setTagsOpen] = useState(true);
-  const currentFolder = props.currentPath?.includes('/')
-    ? props.currentPath.slice(0, props.currentPath.lastIndexOf('/'))
-    : '';
-
-  const vaultItems: MenuItem[] = [
+  return [
     { heading: 'Switch vault' },
     ...props.vaults.map((v) => ({
       label: v.name,
@@ -162,6 +269,44 @@ export function Sidebar(props: Props) {
       ? [{ separator: true as const }, pinItem(props.pinFor(''), 'vault')]
       : []),
   ];
+}
+
+export function Sidebar(props: Props) {
+  const { vault, tree, tagFilter } = props;
+  const offline = !!props.offline;
+  const offlineAttrs = offline ? { disabled: true, title: OFFLINE_HINT } : {};
+  const nodes = useMemo(
+    () => (tree ? buildTree(tree.folders, tree.notes, tagFilter, tree.files) : []),
+    [tree, tagFilter],
+  );
+  const { isOpen, toggle } = useExpanded(vault?.id, props.currentPath);
+  const dnd = useDnd({
+    canEdit: props.canEdit,
+    offline,
+    busy: !!props.folderMoveBusy,
+    onDrop: props.onDropItem,
+  });
+  const files: FileRowProps = {
+    onOpen: props.onOpenFile,
+    held: props.heldFiles,
+    offline,
+    pinFor: props.pinFor,
+    dnd,
+  };
+  const edit: TreeEdit | undefined =
+    props.canEdit && props.onMoveItem && props.onRenameFolder
+      ? {
+          onMoveItem: props.onMoveItem,
+          onRenameFolder: props.onRenameFolder,
+          busy: !!props.folderMoveBusy,
+        }
+      : undefined;
+  const [tagsOpen, setTagsOpen] = useState(true);
+  const currentFolder = props.currentPath?.includes('/')
+    ? props.currentPath.slice(0, props.currentPath.lastIndexOf('/'))
+    : '';
+
+  const vaultItems = vaultMenuItems(props);
   const [pinsOpen, setPinsOpen] = useState(true);
   const [recentOpen, setRecentOpen] = useState(true);
 
@@ -299,7 +444,14 @@ export function Sidebar(props: Props) {
             <i />
           </div>
         ) : nodes.length === 0 && !tagFilter ? (
-          <p className="sidebar-note">No notes yet.</p>
+          <div className="sidebar-empty">
+            <p>No notes yet.</p>
+            {props.canEdit && (
+              <button type="button" className="btn" onClick={() => props.onNewNote('')}>
+                <Icon name="notePlus" /> New note
+              </button>
+            )}
+          </div>
         ) : (
           <ul className="tree" aria-label="Notes and folders">
             {nodes.map((n) => (
@@ -317,9 +469,21 @@ export function Sidebar(props: Props) {
                 onDeleteFolder={props.onDeleteFolder}
                 onDownloadFolder={props.onDownloadFolder}
                 files={files}
+                edit={edit}
+                noteMenu={props.noteMenu}
               />
             ))}
           </ul>
+        )}
+        {dnd.dragging && dropRule(dnd.dragging, '') === 'ok' && (
+          // Pointer-only, like the drag itself: "Move to folder…" is the keyboard path.
+          <div
+            className={dnd.over === '' ? 'tree-root-drop over' : 'tree-root-drop'}
+            aria-hidden="true"
+            {...dnd.target('')}
+          >
+            Move to the vault root
+          </div>
         )}
 
         {props.tags.length > 0 && (
@@ -425,6 +589,8 @@ function TreeItem({
   onDeleteFolder,
   onDownloadFolder,
   files,
+  edit,
+  noteMenu,
 }: {
   node: TreeNode;
   depth: number;
@@ -438,11 +604,21 @@ function TreeItem({
   onDeleteFolder: (path: string) => void;
   onDownloadFolder?: (path: string) => void;
   files: FileRowProps;
+  edit?: TreeEdit;
+  noteMenu?: (note: NoteMeta) => MenuItem[];
 }) {
   const indent = { '--depth': depth } as React.CSSProperties;
+  const { dnd } = files;
   if (node.kind === 'file') return <FileRow file={node.file} indent={indent} {...files} />;
   if (node.kind === 'note') {
     const current = node.note.id === currentNoteId;
+    const item: MoveItem = {
+      kind: 'note',
+      id: node.note.id,
+      path: node.note.path,
+      title: node.note.title,
+    };
+    const draggable = dnd.canDrag(item);
     return (
       <li className="tree-row-li">
         <a
@@ -450,6 +626,9 @@ function TreeItem({
           className={current ? 'tree-row note current' : 'tree-row note'}
           style={indent}
           aria-current={current ? 'page' : undefined}
+          draggable={draggable}
+          onDragStart={draggable ? (e) => dnd.start(item, e) : undefined}
+          onDragEnd={dnd.end}
           onClick={(e) => {
             e.preventDefault();
             onOpenNote(node.note.id);
@@ -457,13 +636,55 @@ function TreeItem({
         >
           <span className="tree-label">{node.name}</span>
         </a>
+        {noteMenu ? (
+          <span className="row-actions note-actions">
+            <Menu
+              label={`Actions for note ${node.name}`}
+              button={<Icon name="more" size={14} />}
+              items={noteMenu(node.note)}
+              align="end"
+            />
+          </span>
+        ) : (
+          edit && (
+            <span className="row-actions note-actions">
+              <Menu
+                label={`Actions for note ${node.name}`}
+                button={<Icon name="more" size={14} />}
+                items={[{ label: 'Move to folder…', onSelect: () => edit.onMoveItem(item) }]}
+                align="end"
+              />
+            </span>
+          )
+        )}
       </li>
     );
   }
   const open = isOpen(node.path);
+  const folderItem: MoveItem = { kind: 'folder', path: node.path };
+  const draggable = dnd.canDrag(folderItem);
+  const menuItems = folderMenuItems(
+    node.path,
+    offline,
+    onDownloadFolder,
+    files.pinFor?.(node.path),
+    edit && {
+      onMove: () => edit.onMoveItem(folderItem),
+      onRename: edit.onRenameFolder,
+      busy: edit.busy,
+    },
+  );
   return (
     <li className="tree-row-li">
-      <div className="tree-row folder" style={indent}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: pointer drag-and-drop only; the folder menu is the keyboard path */}
+      <div
+        className={dnd.over === node.path ? 'tree-row folder drop-target' : 'tree-row folder'}
+        style={indent}
+        draggable={draggable}
+        onDragStart={draggable ? (e) => dnd.start(folderItem, e) : undefined}
+        onDragEnd={dnd.end}
+        {...dnd.target(node.path)}
+      >
         <button
           type="button"
           className="tree-toggle"
@@ -476,7 +697,7 @@ function TreeItem({
             {node.name}
           </span>
         </button>
-        {(canEdit || onDownloadFolder) && (
+        {(canEdit || menuItems.length > 0) && (
           <span className="row-actions">
             {canEdit && (
               <button
@@ -500,16 +721,11 @@ function TreeItem({
                 <Icon name="trash" size={14} />
               </button>
             )}
-            {onDownloadFolder && (
+            {menuItems.length > 0 && (
               <Menu
                 label={`Actions for folder ${node.name}`}
                 button={<Icon name="more" size={14} />}
-                items={folderMenuItems(
-                  node.path,
-                  offline,
-                  onDownloadFolder,
-                  files.pinFor?.(node.path),
-                )}
+                items={menuItems}
                 align="end"
               />
             )}
@@ -533,13 +749,20 @@ function TreeItem({
               onDeleteFolder={onDeleteFolder}
               onDownloadFolder={onDownloadFolder}
               files={files}
+              edit={edit}
+              noteMenu={noteMenu}
             />
           ))}
         </ul>
       )}
       {open && node.children.length === 0 && (
         <p className="tree-empty" style={{ '--depth': depth + 1 } as React.CSSProperties}>
-          Empty folder
+          <span>Empty folder</span>
+          {canEdit && (
+            <button type="button" className="link-btn" onClick={() => onNewNote(node.path)}>
+              New note here
+            </button>
+          )}
         </p>
       )}
     </li>
@@ -551,6 +774,14 @@ type FileRowProps = {
   held?: ReadonlySet<string>;
   offline: boolean;
   pinFor?: (folder: string) => FolderPin;
+  dnd: Dnd;
+};
+
+/** M12: the tree's move actions for editors. */
+type TreeEdit = {
+  onMoveItem: (item: MoveItem) => void;
+  onRenameFolder: (path: string) => void;
+  busy: boolean;
 };
 
 /** M11b: an attachment in the tree. Offline, only the ones kept on this device open. */
@@ -560,10 +791,18 @@ function FileRow({
   onOpen,
   held,
   offline,
+  dnd,
 }: FileRowProps & { file: TreeFile; indent: React.CSSProperties }) {
   const unavailable = offline && !held?.has(file.id);
+  const item: MoveItem = { kind: 'file', id: file.id, name: file.name, folder: file.folder };
+  const draggable = dnd.canDrag(item);
   return (
-    <li className="tree-row-li">
+    <li
+      className="tree-row-li"
+      draggable={draggable}
+      onDragStart={draggable ? (e) => dnd.start(item, e) : undefined}
+      onDragEnd={dnd.end}
+    >
       <button
         type="button"
         className={held?.has(file.id) ? 'tree-row file kept' : 'tree-row file'}

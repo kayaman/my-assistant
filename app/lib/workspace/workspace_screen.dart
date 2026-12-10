@@ -1,8 +1,12 @@
-// The workspace for one vault: tree + tags, editor, backlinks. Three panes when wide,
-// drawers when narrow. Port of web/src/workspace/Workspace.tsx.
+// The workspace for one vault (M13 "Trail"): following a [[link]] opens the note as a new
+// column to the right, so the path of thought stays visible. Desktop (>= 1200): rail, folder
+// panel, spines and two open columns; tablet (700-1199): one open column; phone: a trail strip
+// and one column. Port of web/src/workspace/Workspace.tsx; trail rules in core/trail.dart.
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
@@ -11,6 +15,7 @@ import '../auth/auth.dart' show AppConfig;
 import '../core/links.dart';
 import '../core/notetext.dart';
 import '../core/paths.dart';
+import '../core/trail.dart';
 import '../core/tree.dart';
 import '../features/download/download.dart' show embedsFiles;
 import '../features/download/note_download.dart';
@@ -29,21 +34,33 @@ import '../offline/outbox.dart' show FolderOp, isTempId;
 import '../offline/sync_engine.dart';
 import '../providers.dart';
 import '../settings/app_settings.dart';
-import '../theme/brand_mark.dart';
+import '../settings/settings_screen.dart' show openSettings;
+import '../theme/app_theme.dart';
 import 'dialogs.dart';
+import 'folder_move.dart';
+import 'folder_picker.dart';
 import 'history_screen.dart';
 import 'note_actions.dart';
 import 'note_pane.dart';
 import 'note_tree.dart';
+import 'command_sheet.dart';
+import 'commands.dart';
+import 'error_text.dart';
+import 'peek_sheet.dart' show peekExcerpt;
+import 'skeleton.dart';
+import 'trail/rail.dart';
+import 'trail/spine.dart';
+import 'trail/trail_columns.dart';
+import 'trail/trail_state.dart';
+import 'trail/trail_strip.dart';
 
-/// Width at which the workspace shows tree, editor and backlinks side by side.
-const wideLayoutBreakpoint = 900.0;
-const _sideWidth = 280.0;
+/// Below this, an open column gets no narrower: extra spines fold away.
+const _minColumnWidth = 380.0;
 
 /// Recent notes shown above the tree.
 const _recentShown = 5;
 
-enum _VaultAction { backlinks, history, files, members, tasks, trash, export, import }
+enum _VaultAction { files, members, tasks, trash, export, import }
 
 /// The page a published note is read at: `https://<domain>/p/<token>` (the API's domain).
 String publicNoteUrl(AppConfig config, String token) {
@@ -51,13 +68,31 @@ String publicNoteUrl(AppConfig config, String token) {
   return '$base/p/$token';
 }
 
-/// Three-pane (wide) / drawer (narrow) workspace for one vault: tree, editor, side panel.
+/// The trail workspace for one vault: rail, folder panel, spines and columns.
 class WorkspaceScreen extends ConsumerStatefulWidget {
-  const WorkspaceScreen({super.key, required this.vault, this.trailingActions = const []});
+  const WorkspaceScreen({
+    super.key,
+    required this.vault,
+    this.trailingActions = const [],
+    this.onSwitchVault,
+    this.onOpenCommands,
+  });
   final VaultSummary vault;
 
-  /// Appended to the app bar (the shell's account menu). The workspace owns the only app bar.
+  /// The shell's account menu: at the bottom of the rail, or in the phone's app bar.
   final List<Widget> trailingActions;
+
+  /// The vault switcher in the rail (back to the vault list); null hides it. The open
+  /// note is left through its guard first.
+  final VoidCallback? onSwitchVault;
+
+  /// Opens the command palette (rail search button, phone search button, Ctrl/Cmd-K).
+  /// Until one is supplied, the search screen opens instead.
+  final void Function(BuildContext context, TrailCommands commands)? onOpenCommands;
+
+  /// The workspace's commands around [context] (toggleFocus, toggleRead, openBeside,
+  /// closeColumn, goToHeading...), or null outside a workspace.
+  static TrailCommands? commandsOf(BuildContext context) => context.findAncestorStateOfType<_WorkspaceScreenState>();
 
   /// Before leaving the workspace around [context] without a route pop (route pops are
   /// guarded already): saves the open note and asks if text would be lost. True to go on.
@@ -68,14 +103,34 @@ class WorkspaceScreen extends ConsumerStatefulWidget {
   ConsumerState<WorkspaceScreen> createState() => _WorkspaceScreenState();
 }
 
-class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
+class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements TrailCommands {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
 
   /// Others may have changed the vault while the app was in the background.
   late final AppLifecycleListener _lifecycle;
+
+  /// The active column's editor. A new key whenever another note becomes active, so the
+  /// editor state never moves from one note to the next.
   GlobalKey<NotePaneState> _paneKey = GlobalKey();
-  String? _openId;
   String? _tag;
+
+  /// Focus mode: only the active column, centred.
+  bool _focus = false;
+
+  /// Tablets: the folder panel shown over the columns.
+  bool _overlay = false;
+
+  /// The layout tier of the last build.
+  TrailLayout _layout = TrailLayout.desktop;
+
+  Trail get _trail => ref.read(trailProvider(_vault.id));
+  String? get _openId => _trail.activeId;
+
+  @override
+  String get vaultId => _vault.id;
+
+  @override
+  String? get activeNoteId => _openId;
 
   VaultSummary get _vault => widget.vault;
   bool get _canEdit => _vault.role.atLeast(Role.editor);
@@ -161,23 +216,28 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             title: const Text('Folder changes that couldn’t sync'),
             content: SizedBox(
               width: 360,
-              child: ListView(shrinkWrap: true, children: [
-                for (final f in failed)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(f.op == FolderOp.mkdir ? Icons.create_new_folder_outlined : Icons.folder_delete_outlined),
-                    title: Text(f.path),
-                    subtitle: Text(f.op == FolderOp.mkdir ? 'New folder' : 'Delete folder'),
-                    trailing: TextButton(
-                      key: ValueKey('discard-folder:${f.path}'),
-                      onPressed: () async {
-                        await sync.discardFailedFolder(f.path);
-                        setDialogState(() {});
-                      },
-                      child: const Text('Discard'),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final f in failed)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        f.op == FolderOp.mkdir ? Icons.create_new_folder_outlined : Icons.folder_delete_outlined,
+                      ),
+                      title: Text(f.path),
+                      subtitle: Text(f.op == FolderOp.mkdir ? 'New folder' : 'Delete folder'),
+                      trailing: TextButton(
+                        key: ValueKey('discard-folder:${f.path}'),
+                        onPressed: () async {
+                          await sync.discardFailedFolder(f.path);
+                          setDialogState(() {});
+                        },
+                        child: const Text('Discard'),
+                      ),
                     ),
-                  ),
-              ]),
+                ],
+              ),
             ),
             actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close'))],
           );
@@ -195,21 +255,26 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     final failed = [for (final f in sync.failedFolders()) f.path];
     final keys = {for (final p in failed) pathKey(p)};
     _toldFolders.retainAll(keys);
-    final fresh = [for (final p in failed) if (_toldFolders.add(pathKey(p))) p];
+    final fresh = [
+      for (final p in failed)
+        if (_toldFolders.add(pathKey(p))) p,
+    ];
     if (fresh.isEmpty) return;
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-      content: const Text('A folder change couldn’t sync.'),
-      // A notice only: the sync chip lists refused folder changes until they are discarded.
-      persist: false,
-      action: SnackBarAction(
-        label: 'Discard',
-        onPressed: () async {
-          for (final p in failed) {
-            await sync.discardFailedFolder(p);
-          }
-        },
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: const Text('A folder change couldn’t sync.'),
+        // A notice only: the sync chip lists refused folder changes until they are discarded.
+        persist: false,
+        action: SnackBarAction(
+          label: 'Discard',
+          onPressed: () async {
+            for (final p in failed) {
+              await sync.discardFailedFolder(p);
+            }
+          },
+        ),
       ),
-    ));
+    );
   }
 
   /// The engine this workspace made active; it outlives the workspace (one per vault for
@@ -238,10 +303,12 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     return sync.localTree();
   }
 
-  /// A note created offline reached the server under its real id.
+  /// A note created offline reached the server under its real id: it keeps its column
+  /// (and its editor).
   void _onRemapped(String oldId, Note note) {
     if (!mounted) return;
-    if (_openId == oldId) setState(() => _openId = note.id);
+    ref.read(trailProvider(_vault.id).notifier).set(trailSwapId(_trail, oldId, note.id));
+    setState(() {});
     final settings = ref.read(settingsProvider.notifier);
     if (ref.read(settingsProvider).recentIn(_vault.id).contains(oldId)) {
       settings.forgetRecent(_vault.id, oldId);
@@ -279,46 +346,153 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   /// didn't save. True when it is fine to leave.
   Future<bool> _confirmLeaveNote() => _pane?.confirmLeave() ?? Future.value(true);
 
-  Future<void> _open(String noteId) async {
-    _closeDrawers();
-    if (noteId == _openId) return;
-    if (!await _confirmLeaveNote() || !mounted || noteId == _openId) return;
-    setState(() {
-      _openId = noteId;
+  /// Adopt [next] as the trail. A new active note gets a fresh editor and goes on the recent
+  /// list. No checks: see [_go].
+  void _setTrail(Trail next) {
+    final before = _openId;
+    ref.read(trailProvider(_vault.id).notifier).set(next);
+    final now = next.activeId;
+    if (now != before) {
       _paneKey = GlobalKey();
-    });
-    ref.read(settingsProvider.notifier).recordRecent(_vault.id, noteId);
+      if (now != null) {
+        ref.read(settingsProvider.notifier).recordRecent(_vault.id, now);
+        _overlay = false;
+      }
+    }
+    if (next.isEmpty) _focus = false;
+    if (mounted) setState(() {});
   }
 
-  void _closeNote() => setState(() {
-        _openId = null;
-        _paneKey = GlobalKey();
-      });
+  /// Change the trail with [change]. When the active note would change, the open editor is
+  /// left through its guard first (saves pending text, asks before losing any).
+  Future<void> _go(Trail Function(Trail t) change) async {
+    _goes++;
+    _closeDrawers();
+    if (change(_trail).activeId != _openId) {
+      if (!await _confirmLeaveNote() || !mounted) return;
+    }
+    _setTrail(change(_trail));
+  }
 
-  String _fromPath() => _pane?.path ?? '';
+  /// Counts trail changes started, so a tap that also followed a link doesn't activate.
+  int _goes = 0;
 
-  bool _isResolved(String raw) => resolveNoteLink(raw, _notes, _fromPath()) != null;
+  /// A tap in column [index] that isn't active: activate it, unless the same tap already
+  /// did something to the trail (a link in it was followed).
+  void _tapColumn(int index) {
+    final seen = _goes;
+    scheduleMicrotask(() {
+      if (mounted && _goes == seen) _activate(index);
+    });
+  }
 
-  /// Follow a wikilink: open the note it resolves to, or create it (editor+).
-  Future<void> _openTarget(String raw) async {
-    final hit = resolveNoteLink(raw, _notes, _fromPath());
-    if (hit != null) return _open(hit.id);
+  /// From outside a column (tree, search, tasks, daily note, new note): a fresh trail.
+  Future<void> _open(String noteId) => _go((_) => trailFresh(noteId));
+
+  @override
+  Future<void> openNote(String noteId) => _open(noteId);
+
+  @override
+  Future<void> openBeside(String noteId) => _go((t) => trailAppend(t, noteId));
+
+  @override
+  Future<void> closeColumn([int? index]) {
+    final i = index ?? _trail.active;
+    if (i < 0) return Future.value();
+    return _go((t) => trailClose(t, i));
+  }
+
+  Future<void> _activate(int index) => _go((t) => trailActivate(t, index));
+
+  /// Phones: back goes to the previous column, then from the first to the tree.
+  Future<void> _back() {
+    final t = _trail;
+    if (t.active > 0) return _activate(t.active - 1);
+    return _go((_) => Trail.empty);
+  }
+
+  /// [id] left the vault (trashed, gone): its column closes, no questions asked.
+  void _closeNote([String? id]) {
+    final gone = id ?? _openId;
+    if (gone == null) return;
+    _setTrail(trailRemove(_trail, gone));
+  }
+
+  @override
+  void toggleFocus() {
+    if (_trail.isEmpty && !_focus) return;
+    setState(() => _focus = !_focus);
+  }
+
+  @override
+  void toggleRead() => _pane?.togglePreview();
+
+  @override
+  Future<void> goToHeading([String? heading]) async {
+    final pane = _pane;
+    if (pane == null) return;
+    final all = pane.headings();
+    if (all.isEmpty) return _toast('This note has no headings.');
+    if (heading != null) {
+      final hit = all.where((h) => h.text.toLowerCase() == heading.toLowerCase()).firstOrNull;
+      if (hit != null) pane.goToOffset(hit.offset);
+      return;
+    }
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Go to heading'),
+        children: [
+          for (final h in all)
+            SimpleDialogOption(
+              key: ValueKey('heading:${h.offset}'),
+              onPressed: () => Navigator.of(context).pop(h.offset),
+              child: Padding(
+                padding: EdgeInsets.only(left: (h.level - 1) * 14.0),
+                child: Text(h.text, overflow: TextOverflow.ellipsis),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (picked != null && mounted) _pane?.goToOffset(picked);
+  }
+
+  /// Where the note in column [i] lives (links resolve from there).
+  String _pathOfColumn(int i) {
+    final t = _trail;
+    if (i < 0 || i >= t.ids.length) return _pane?.path ?? '';
+    final id = t.ids[i];
+    return (i == t.active ? _pane?.path : null) ?? _metaOf(id)?.path ?? '';
+  }
+
+  bool _isResolvedFrom(int i, String raw) => resolveNoteLink(raw, _notes, _pathOfColumn(i)) != null;
+
+  /// Follow a wikilink in the active column.
+  Future<void> _openTarget(String raw) => _followLink(_trail.active, raw);
+
+  /// Follow a wikilink in column [from]: the note opens as the column after it (created
+  /// first when it doesn't exist yet, editor+).
+  Future<void> _followLink(int from, String raw) async {
+    final fromPath = _pathOfColumn(from);
+    final hit = resolveNoteLink(raw, _notes, fromPath);
+    if (hit != null) return _go((t) => trailFollow(t, from, hit.id));
     if (!_canEdit) return _toast('That note doesn’t exist, and this vault is read-only for you.');
     try {
       final note = await _createNote(newNotePathFor(raw));
       _refreshTree();
-      _open(note.id);
+      await _go((t) => trailFollow(t, from, note.id));
     } on PathTakenException {
       // The tree was stale: the note exists now. Look again.
       final tree = await _freshTree();
-      final again = resolveNoteLink(raw, tree.notes, _fromPath());
+      final again = resolveNoteLink(raw, tree.notes, fromPath);
       if (again != null) {
-        _open(again.id);
+        await _go((t) => trailFollow(t, from, again.id));
       } else {
         _toast('Couldn’t create “${parseWikilink(raw).target}”: that name is taken.');
       }
     } catch (e) {
-      _toast('Couldn’t create the note: $e');
+      _toast(couldnt('create the note', e));
     }
   }
 
@@ -345,6 +519,12 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     _toast('That note no longer exists.');
     _refreshTree();
     _closeNote();
+  }
+
+  /// A column that isn't active could not load its note: it closes.
+  void _onColumnGone(String id) {
+    if (!mounted || !_trail.ids.contains(id) || id == _openId) return;
+    _closeNote(id);
   }
 
   /* ── tree actions (editor+) ── */
@@ -405,7 +585,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         message: folder.isEmpty
             ? 'Create a note to use it as a template.'
             : 'Notes in the “$folder” folder are offered as templates. '
-                'Create one there, or pick another folder in Settings.',
+                  'Create one there, or pick another folder in Settings.',
       );
     }
     final picked = await showDialog<NoteMeta>(
@@ -432,7 +612,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     try {
       tpl = await _readNote(picked.id);
     } catch (e) {
-      return _toast('Couldn’t read the template: $e');
+      return _toast(couldnt('read the template', e));
     }
     if (mounted) await _newNote('', template: tpl);
   }
@@ -471,7 +651,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         try {
           body = applyTemplate((await _readNote(tpl.id)).body, now: now, title: titleFromPath(path));
         } catch (e) {
-          _toast('Couldn’t read the daily template: $e');
+          _toast(couldnt('read the daily template', e));
         }
       }
     }
@@ -484,7 +664,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       final again = tree.notes.where((n) => pathKey(n.path) == pathKey(path)).firstOrNull;
       if (again != null) await _open(again.id);
     } catch (e) {
-      _toast('Couldn’t create today’s note: $e');
+      _toast(couldnt('create today’s note', e));
     }
   }
 
@@ -539,17 +719,189 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
           return 'That isn’t a valid name.';
         }
         if (path == meta.path) return null;
-        final pane = _pane;
-        String? err;
-        if (meta.id == _openId && pane != null) {
-          err = await pane.moveTo(path);
-        } else {
-          err = await _moveClosed(meta, path);
-        }
-        if (err == null) _refreshTree();
-        return err;
+        return _moveNote(meta, path);
       },
     );
+  }
+
+  /// Rename or move [meta] to [path] (works offline); an error to show, or null.
+  Future<String?> _moveNote(NoteMeta meta, String path) async {
+    final pane = _pane;
+    final err = meta.id == _openId && pane != null ? await pane.moveTo(path) : await _moveClosed(meta, path);
+    if (err == null) _refreshTree();
+    return err;
+  }
+
+  /* ── M12: Move to folder…, Rename folder…, drag and drop ── */
+
+  Tree get _tree => ref.read(treeProvider(_vault.id)).value ?? const Tree(folders: [], notes: []);
+
+  static String _name(String path) => path.substring(path.lastIndexOf('/') + 1);
+
+  static String _join(String folder, String name) => folder.isEmpty ? name : '$folder/$name';
+
+  /// "Move to folder…" in the note menu; works offline like Rename or move.
+  Future<void> _pickFolderForNote(NoteMeta meta) async {
+    final to = await showFolderPicker(
+      context,
+      allFolders(_tree),
+      title: 'Move “${meta.title}” to',
+      current: parentFolder(meta.path),
+    );
+    if (to != null && mounted) await _moveNoteInto(meta, to);
+  }
+
+  Future<void> _moveNoteInto(NoteMeta meta, String folder) async {
+    final err = await _moveNote(meta, _join(folder, _name(meta.path)));
+    _toast(err ?? 'Moved “${meta.title}” to ${folderLabel(folder)}.');
+  }
+
+  /// An attachment dropped on a folder (online only, like the Files screen's move).
+  Future<void> _moveFileInto(TreeFile f, String folder) async {
+    try {
+      await _api.moveFile(_vault.id, f.id, folder);
+      _toast('Moved “${f.name}” to ${folderLabel(folder)}.');
+    } on PathTakenException {
+      _toast('${folderLabel(folder)} already has a file named “${f.name}”.');
+    } on NotFoundException catch (e) {
+      _toast(e.code == 'folder_not_found' ? 'That folder no longer exists.' : couldnt('move “${f.name}”', e));
+    } catch (e) {
+      _toast(couldnt('move “${f.name}”', e));
+    }
+    if (!mounted) return;
+    _refreshTree();
+    ref.invalidate(filesProvider(_vault.id));
+  }
+
+  void _onDrop(TreeDragItem item, String folder) {
+    switch (item) {
+      case DraggedNote(:final note):
+        _moveNoteInto(note, folder);
+      case DraggedFile(:final file):
+        _moveFileInto(file, folder);
+      case DraggedFolder(:final path):
+        _moveFolder(path, _join(folder, _name(path)));
+    }
+  }
+
+  /// "Move to folder…" in the folder menu: anywhere but into itself.
+  Future<void> _pickFolderForFolder(String folder) async {
+    final to = await showFolderPicker(
+      context,
+      allFolders(_tree),
+      title: 'Move “${_name(folder)}” to',
+      excludeSubtreeOf: folder,
+      current: parentFolder(folder),
+    );
+    if (to != null && mounted) await _moveFolder(folder, _join(to, _name(folder)));
+  }
+
+  /// "Rename folder…": a new name in the same parent.
+  Future<void> _renameFolder(String folder) async {
+    final parent = parentFolder(folder);
+    String? to;
+    await showPromptDialog(
+      context,
+      title: 'Rename folder',
+      label: 'Name',
+      initial: _name(folder),
+      submitLabel: 'Rename',
+      onSubmit: (raw) async {
+        final name = raw.trim();
+        if (name.isEmpty) return 'Enter a name.';
+        if (name.contains('/') || name.contains(r'\')) return 'Names can’t contain “/”.';
+        String path;
+        try {
+          path = normalizePath(_join(parent, name));
+        } on InvalidPathException {
+          return 'That isn’t a valid name.';
+        }
+        if (path == folder) return null;
+        final clash = _folderMoveClash(folder, path);
+        if (clash != null) return clash;
+        to = path;
+        return null;
+      },
+    );
+    final target = to;
+    if (target != null && mounted) await _moveFolder(folder, target);
+  }
+
+  /// Why moving [from] to [to] can't work, seen from the local tree; null when it may.
+  String? _folderMoveClash(String from, String to) {
+    final invalid = checkFolderMove(from, to);
+    if (invalid != null) return folderMoveErrorText(invalid, to);
+    if (pathKey(from) == pathKey(to)) return null; // a case-only rename
+    final tree = _tree;
+    final key = pathKey(to);
+    if (allFolders(tree).any((f) => pathKey(f) == key) || tree.notes.any((n) => pathKey(n.path) == key)) {
+      return folderMoveErrorText('path_taken', to);
+    }
+    return null;
+  }
+
+  /// A folder move started here is running.
+  bool _folderMoving = false;
+
+  /// Moves (or renames) folder [from] to [to]: online only, one server job. The open note's
+  /// text is saved and the outbox sent first; the sync chip says "Moving folder…" meanwhile.
+  /// With [resume] (Try again after a failed move) the same move is sent again: the server
+  /// finishes it, so a half-moved `to` isn't a clash.
+  Future<void> _moveFolder(String from, String to, {bool resume = false}) async {
+    if (!_online) return _toast('Moving a folder is $onlineOnlyHint.');
+    final clash = resume ? null : _folderMoveClash(from, to);
+    if (clash != null) return _toast(clash);
+    if (_folderMoving) return _toast(folderMoveErrorText('job_running', to));
+    _folderMoving = true;
+    try {
+      await _pane?.flush();
+      final sync = _sync;
+      final interval = ref.read(jobPollIntervalProvider);
+      final Job job;
+      if (sync != null) {
+        job = await sync.moveFolder(from, to, interval: interval);
+      } else {
+        _toast('Moving folder…');
+        job = await runFolderMoveJob(_api, _vault.id, from, to, interval);
+      }
+      if (!mounted) return;
+      _refreshTree();
+      if (job.status != JobStatus.done) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(folderMoveErrorText(job.error, to)),
+            persist: false,
+            action: SnackBarAction(label: 'Try again', onPressed: () => _moveFolder(from, to, resume: true)),
+          ),
+        );
+        return;
+      }
+      final open = _pane?.path;
+      final skipped = job.stats?.skipped ?? 0;
+      // A note that stayed behind (its name taken at `to`) keeps its path.
+      if (open != null && isUnderFolder(open, from) && _metaAt(open) == null) {
+        _pane?.followPath(remapPath(open, from, to));
+      }
+      final done = pathKey(parentFolder(from)) == pathKey(parentFolder(to))
+          ? 'Renamed “${_name(from)}” to “${_name(to)}”.'
+          : 'Moved “${_name(from)}” to ${folderLabel(parentFolder(to))}.';
+      _toast(skipped == 0 ? done : '$done ${skippedText(skipped, from)}');
+    } on ForbiddenException {
+      _toast('You need editor access to move folders.');
+    } on UnauthorizedException {
+      // The sign-in flow takes over.
+    } on ApiException catch (e) {
+      _toast(folderMoveErrorText(e.code, to));
+      _refreshTree();
+    } catch (e) {
+      _toast(
+        isNetworkError(e)
+            ? 'The connection dropped. If the move had started, it finishes on the server.'
+            : couldnt('move the folder', e),
+      );
+    } finally {
+      _folderMoving = false;
+    }
   }
 
   Future<String?> _moveClosed(NoteMeta meta, String path) async {
@@ -624,7 +976,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         final anyway = await showConfirmDialog(
           context,
           title: 'This note changed since you opened it',
-          message: 'A newer version (v${current.version}) exists. Move “${meta.title}” to the trash anyway? '
+          message:
+              'A newer version (v${current.version}) exists. Move “${meta.title}” to the trash anyway? '
               'It goes with the newer text, for everyone in this vault.',
           confirmLabel: 'Move to trash anyway',
           danger: true,
@@ -633,31 +986,31 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         // Only an explicit "anyway" goes over the newer version (no If-Match without the engine).
         r = await send(sync != null ? current.version : null);
       }
-      // Close the open note here: its NoteGone (if any) was ours, not news.
-      if (meta.id == _openId) {
-        _pane?.discard();
-        _closeNote();
-      }
+      // Close the note's column here: its NoteGone (if any) was ours, not news.
+      if (meta.id == _openId) _pane?.discard();
+      if (_trail.ids.contains(meta.id)) _closeNote(meta.id);
       ref.read(settingsProvider.notifier).forgetRecent(_vault.id, meta.id);
       _refreshTree();
       if (!mounted) return;
       final api = _api;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(
-          content: Text('Moved “${meta.title}” to the trash.'),
-          // Times out, so what replay tells later (kept, renamed) shows; inside the grace
-          // period a note made offline stays undoable (R11).
-          persist: false,
-          duration: const Duration(milliseconds: undoGraceMs - 2000),
-          action: SnackBarAction(label: 'Undo', onPressed: () => _undoTrash(sync, api, meta)),
-        ));
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Moved “${meta.title}” to the trash.'),
+            // Times out, so what replay tells later (kept, renamed) shows; inside the grace
+            // period a note made offline stays undoable (R11).
+            persist: false,
+            duration: const Duration(milliseconds: undoGraceMs - 2000),
+            action: SnackBarAction(label: 'Undo', onPressed: () => _undoTrash(sync, api, meta)),
+          ),
+        );
     } on NotFoundException {
       _refreshTree();
     } on StateError {
       _toast(blockedHint);
     } catch (e) {
-      _toast('Couldn’t move the note to the trash: $e');
+      _toast(couldnt('move the note to the trash', e));
     }
   }
 
@@ -678,7 +1031,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       _refreshTree();
       if (restored.path != meta.path) _toast('Restored as “${restored.path}”.');
     } catch (e) {
-      _toast('Couldn’t restore “${meta.title}”: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('restore “${meta.title}”', e));
     }
   }
 
@@ -686,6 +1039,17 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   void _onNoteAction(NoteMeta meta, NoteAction action) {
     switch (action) {
+      case NoteAction.openBeside:
+        openBeside(meta.id);
+      case NoteAction.history:
+        _openHistory();
+      case NoteAction.goToHeading:
+        goToHeading();
+      case NoteAction.focus:
+        toggleFocus();
+      case NoteAction.closeColumn:
+        final i = _trail.ids.indexOf(meta.id);
+        if (i >= 0) closeColumn(i);
       case NoteAction.pin:
         _setPinned(meta, true);
       case NoteAction.unpin:
@@ -698,6 +1062,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         _download(meta);
       case NoteAction.rename:
         _rename(meta);
+      case NoteAction.moveToFolder:
+        _pickFolderForNote(meta);
       case NoteAction.publish:
         _publish(meta);
       case NoteAction.unpublish:
@@ -713,10 +1079,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   /// Optimistic: the list changes at once and reverts if the server refuses.
   Future<void> _setPinned(NoteMeta meta, bool pin) async {
     final before = _pins;
-    final next = [
-      ...before.where((id) => id != meta.id),
-      if (pin) meta.id,
-    ];
+    final next = [...before.where((id) => id != meta.id), if (pin) meta.id];
     if (pin && next.length > maxPins) return _toast('You can pin up to $maxPins notes.');
     final pins = ref.read(pinsOverrideProvider(_vault.id).notifier);
     final seq = ++_pinSeq;
@@ -727,7 +1090,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     } catch (e) {
       if (seq != _pinSeq) return;
       pins.set(before);
-      _toast('Couldn’t ${pin ? 'pin' : 'unpin'} “${meta.title}”: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('${pin ? 'pin' : 'unpin'} “${meta.title}”', e));
     }
   }
 
@@ -738,7 +1101,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       await ref.read(copyTextProvider)(r.url);
       _toast('Published. Anyone with the link can read it; link copied.');
     } catch (e) {
-      _toast('Couldn’t publish “${meta.title}”: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('publish “${meta.title}”', e));
     }
   }
 
@@ -748,7 +1111,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       _refreshTree();
       _toast('“${meta.title}” is no longer published. The old link stops working.');
     } catch (e) {
-      _toast('Couldn’t stop publishing: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('stop publishing', e));
     }
   }
 
@@ -772,7 +1135,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       final text = meta.id == _openId && pane != null ? pane.text : null;
       await share(text ?? (await _readNote(meta.id)).body, subject: meta.title);
     } catch (e) {
-      _toast('Couldn’t share “${meta.title}”: ${e is ApiException ? e.code : e}');
+      _toast(couldnt('share “${meta.title}”', e));
     }
   }
 
@@ -785,7 +1148,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       final text = meta.id == _openId && pane != null ? pane.text : null;
       body = text ?? (await _readNote(meta.id)).body;
     } catch (e) {
-      return _toast('Couldn’t read “${meta.title}”: ${e is ApiException ? e.code : e}');
+      return _toast(couldnt('read “${meta.title}”', e));
     }
     if (!mounted) return;
     final format = await showNoteDownloadSheet(
@@ -798,23 +1161,45 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       case NoteDownloadFormat.markdown:
         await saveNoteMarkdown(context, ref, title: meta.title, body: body);
       case NoteDownloadFormat.zip:
-        await saveNoteZip(context, ref,
-            vaultId: _vault.id, title: meta.title, body: body, noteFolder: parentFolder(meta.path));
+        await saveNoteZip(
+          context,
+          ref,
+          vaultId: _vault.id,
+          title: meta.title,
+          body: body,
+          noteFolder: parentFolder(meta.path),
+        );
     }
   }
 
   /// Pin and publish are off while offline, and for notes made offline until they reach
   /// the server. Rename, move and trash work offline (M11a), not while the note waits on a
   /// refused or conflicting change.
-  Widget _noteMenu(NoteMeta meta, List<String> pins) {
+  ///
+  /// [column]: the menu in an active column's header (History, Go to heading; on phones
+  /// Focus and Close column too).
+  NoteActionsMenu _noteMenu(
+    NoteMeta meta,
+    List<String> pins, {
+    bool column = false,
+    bool tree = false,
+    bool icon = false,
+  }) {
     final free = !(_sync?.isBlocked(meta.id) ?? false);
+    final online = _online && !isTempId(meta.id);
     return NoteActionsMenu(
       note: meta,
       canEdit: _canEdit,
       pinned: pins.contains(meta.id),
-      online: _online && !isTempId(meta.id),
+      online: online,
       canMove: free,
       canTrash: free,
+      // From the tree, a note not in the trail can open beside it.
+      openBeside: tree && !_trail.isEmpty && !_trail.ids.contains(meta.id),
+      column: column,
+      history: online,
+      focusAndClose: column && _layout == TrailLayout.phone,
+      icon: column || icon ? const Icon(Icons.more_horiz) : null,
       onSelected: (a) => _onNoteAction(meta, a),
     );
   }
@@ -830,8 +1215,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     return toggleTaskInNote(_api, _vault.id, t);
   }
 
-  /// Narrow screens also get Files and Members here instead of app bar icons.
-  Widget _vaultMenu(bool wide, bool online) {
+  /// The vault's menu: files, members, tasks, trash, export and import.
+  Widget _vaultMenu(bool online, {bool rail = false}) {
     // Everything here needs the server, except Files (M11b: the copies kept offline).
     PopupMenuItem<_VaultAction> item(_VaultAction v, IconData icon, String label, {bool offline = false}) {
       final on = online || offline;
@@ -850,26 +1235,16 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
     return PopupMenuButton<_VaultAction>(
       tooltip: 'Vault menu',
-      icon: const Icon(Icons.more_vert),
+      icon: Icon(rail ? Icons.more_horiz : Icons.more_vert),
+      style: rail
+          ? IconButton.styleFrom(fixedSize: const Size(44, 44), foregroundColor: NotesTokens.of(context).muted)
+          : null,
       onSelected: _onVaultAction,
       itemBuilder: (_) => [
-        // Phones: the open note's backlinks and history live here, not in the app bar.
-        if (!wide && _openId != null) ...[
-          PopupMenuItem(
-            value: _VaultAction.backlinks,
-            child: const ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.link),
-              title: Text('Backlinks'),
-            ),
-          ),
-          if (!isTempId(_openId!)) item(_VaultAction.history, Icons.history, 'History'),
-          const PopupMenuDivider(),
-        ],
-        if (!wide) ...[
-          item(_VaultAction.files, Icons.attach_file, 'Files', offline: true),
-          item(_VaultAction.members, Icons.group_outlined, 'Members'),
-        ],
+        // M11b: Files works offline too (the files kept on this device).
+        item(_VaultAction.files, Icons.attach_file, 'Files', offline: true),
+        item(_VaultAction.members, Icons.group_outlined, 'Members'),
+        const PopupMenuDivider(),
         item(_VaultAction.tasks, Icons.checklist, 'Tasks'),
         item(_VaultAction.trash, Icons.delete_outline, 'Trash'),
         const PopupMenuDivider(),
@@ -881,10 +1256,6 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   void _onVaultAction(_VaultAction a) {
     switch (a) {
-      case _VaultAction.backlinks:
-        _scaffoldKey.currentState?.openEndDrawer();
-      case _VaultAction.history:
-        _openHistory();
       case _VaultAction.files:
         _openFiles();
       case _VaultAction.members:
@@ -928,7 +1299,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         );
         _refreshTree();
       } else {
-        _toast('Couldn’t delete the folder: $e');
+        _toast(couldnt('delete the folder', e));
       }
     }
   }
@@ -940,8 +1311,57 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     Navigator.of(context).push(MaterialPageRoute<void>(builder: screen));
   }
 
+  /// Desktop: a dialog ([side]: a side sheet) over the trail; smaller screens: a full page.
+  void _present(Widget Function(BuildContext context) screen, {bool side = false}) {
+    if (_layout != TrailLayout.desktop) return _push(screen);
+    final t = NotesTokens.of(context);
+    if (!side) {
+      showDialog<void>(
+        context: context,
+        builder: (context) => Dialog(
+          clipBehavior: Clip.antiAlias,
+          insetPadding: const EdgeInsets.all(48),
+          child: SizedBox(width: 680, height: 760, child: screen(context)),
+        ),
+      );
+      return;
+    }
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Close',
+      barrierColor: Colors.black.withValues(alpha: 0.24),
+      transitionDuration: NotesTokens.motion(context, NotesTokens.motionOpen),
+      pageBuilder: (context, _, _) => Align(
+        alignment: Alignment.centerRight,
+        child: Container(
+          width: 520,
+          margin: const EdgeInsets.all(12),
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(NotesTokens.radiusSheet), boxShadow: t.shadow),
+          clipBehavior: Clip.antiAlias,
+          child: screen(context),
+        ),
+      ),
+      transitionBuilder: (context, a, _, child) => SlideTransition(
+        position: Tween(
+          begin: const Offset(0.08, 0),
+          end: Offset.zero,
+        ).animate(CurvedAnimation(parent: a, curve: Curves.easeOutCubic)),
+        child: FadeTransition(opacity: a, child: child),
+      ),
+    );
+  }
+
   // SearchScreen pops itself, then calls onOpen.
-  void _openSearch() => _push((_) => SearchScreen(vault: _vault, onOpen: _open));
+  void _openSearch() => _present((_) => SearchScreen(vault: _vault, onOpen: _open));
+
+  /// The command palette when the shell supplies one, else search.
+  void _openCommands() {
+    _closeDrawers();
+    final open = widget.onOpenCommands;
+    if (open != null) return open(context, this);
+    _openCommandSheet();
+  }
 
   /// An attachment tapped in the tree: like the Files screen (the device's copy first).
   Future<void> _openFile(TreeFile f) async {
@@ -952,7 +1372,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     try {
       await openAttachment(ref, _vault.id, meta);
     } catch (e) {
-      _toast('Couldn’t open “${f.name}”: $e');
+      _toast(couldnt('open “${f.name}”', e));
     }
   }
 
@@ -965,11 +1385,13 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     final size = formatBytes(folderSize(files, folder));
     try {
       await sync.setOfflineFolder(folder, on);
-      _toast(on
-          ? 'Attachments in $where ($size) are kept on this device.'
-          : 'Attachments in $where are no longer kept on this device.');
+      _toast(
+        on
+            ? 'Attachments in $where ($size) are kept on this device.'
+            : 'Attachments in $where are no longer kept on this device.',
+      );
     } catch (e) {
-      _toast('Couldn’t change what is kept offline: $e');
+      _toast(couldnt('change what is kept offline', e));
     }
   }
 
@@ -977,34 +1399,137 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   void _openFiles() {
     final id = _openId;
     final path = id == null ? null : (_pane?.path ?? _metaOf(id)?.path);
-    _push((_) => FilesScreen(vault: _vault, folder: path == null ? '' : parentFolder(path)));
+    _present((_) => FilesScreen(vault: _vault, folder: path == null ? '' : parentFolder(path)), side: true);
   }
 
   void _openHistory() {
     final id = _openId;
     if (id == null) return;
     final title = titleFromPath(_pane?.path ?? _notes.where((n) => n.id == id).firstOrNull?.path ?? '');
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => HistoryScreen(
-        vault: _vault,
-        noteId: id,
-        title: title,
-        onRestore: (v) async {
-          final pane = _pane;
-          if (pane == null || _openId != id) return 'The note is not open.';
-          return pane.restore(v);
-        },
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => HistoryScreen(
+          vault: _vault,
+          noteId: id,
+          title: title,
+          onRestore: (v) async {
+            final pane = _pane;
+            if (pane == null || _openId != id) return 'The note is not open.';
+            return pane.restore(v);
+          },
+        ),
       ),
-    ));
+    );
+  }
+
+  /* ── M13: command sheet and desktop shortcuts (wiring) ── */
+
+  /// The registry's view of the workspace. The trail callbacks (focus, read, open beside,
+  /// close column, go to heading) and switchVault come with the M13 shell.
+  CommandCtx _commandCtx() {
+    final id = _openId;
+    final meta = id == null ? null : _metaOf(id);
+    final tree = ref.read(treeProvider(_vault.id)).value;
+    final folder = meta == null ? '' : parentFolder(meta.path);
+    final held = _sync != null && (tree?.filesListed ?? false)
+        ? ref.read(attachmentStateProvider(_vault.id)).value ?? const AttachmentState()
+        : null;
+    final kept = held?.keeps(folder);
+    final settings = ref.read(settingsProvider.notifier);
+    VoidCallback? onNote(void Function(NoteMeta m) f) => meta == null ? null : () => f(meta);
+    return CommandCtx(
+      role: _vault.role,
+      offline: !_online,
+      noteId: meta?.id,
+      noteTitle: meta?.title,
+      pinned: meta != null && _pins.contains(meta.id),
+      published: meta?.publicToken != null,
+      blocked: meta != null && (_sync?.isBlocked(meta.id) ?? false),
+      keptOffline: meta == null ? null : kept,
+      keptVia: kept == true && !held!.marked(folder) ? parentFolder(folder) : null,
+      themeMode: ref.read(settingsProvider).themeMode,
+      apple: isApplePlatform,
+      newNote: () => _newNote(''),
+      newFromTemplate: _newFromTemplate,
+      newFolder: () => _newFolder(''),
+      daily: _openDaily,
+      rename: onNote(_rename),
+      moveTo: onNote(_pickFolderForNote),
+      togglePin: onNote((m) => _setPinned(m, !_pins.contains(m.id))),
+      trash: onNote(_trash),
+      share: onNote(_share),
+      download: onNote(_download),
+      copyLink: onNote(_copyLink),
+      togglePublish: onNote((m) => m.publicToken != null ? _unpublish(m) : _publish(m)),
+      history: _openHistory,
+      toggleKeptOffline: kept == null ? null : () => _keepOffline(folder, !kept),
+      searchText: _openSearch,
+      files: _openFiles,
+      tasks: () => _onVaultAction(_VaultAction.tasks),
+      openTrash: () => _onVaultAction(_VaultAction.trash),
+      shareVault: () => _onVaultAction(_VaultAction.members),
+      exportVault: () => _onVaultAction(_VaultAction.export),
+      importVault: () => _onVaultAction(_VaultAction.import),
+      setTheme: settings.setThemeMode,
+      settings: () => openSettings(context, vault: _vault),
+      toggleFocus: id == null ? null : toggleFocus,
+      toggleRead: id == null ? null : toggleRead,
+      openBeside: id == null ? null : _pickNoteBeside,
+      closeColumn: id == null ? null : () => closeColumn(),
+      goToHeading: id == null ? null : () => goToHeading(),
+      showShortcuts: () => showShortcutsDialog(context, commands: buildCommands(_commandCtx()), apple: isApplePlatform),
+    );
+  }
+
+  /// "Open link beside…": pick a note; it opens as a new column after the trail.
+  Future<void> _pickNoteBeside() {
+    final ctx = _commandCtx();
+    return showCommandSheet(
+      context,
+      notes: _notes,
+      recent: ref.read(settingsProvider).recentIn(_vault.id),
+      commands: const [],
+      ctx: ctx,
+      onOpen: openBeside,
+    );
+  }
+
+  Future<void> _openCommandSheet() {
+    final ctx = _commandCtx();
+    return showCommandSheet(
+      context,
+      notes: _notes,
+      recent: ref.read(settingsProvider).recentIn(_vault.id),
+      commands: buildCommands(ctx),
+      ctx: ctx,
+      onOpen: _open,
+    );
+  }
+
+  Widget _withCommands(Widget child) => CommandShortcuts(
+        ctx: _commandCtx(),
+        onPalette: _openCommands,
+        enabled: isDesktopPlatform,
+        child: child,
+      );
+
+  /// Link previews read the local copy first (offline too), then the server.
+  Future<String> _peekExcerpt(String raw) async {
+    final hit = resolveNoteLink(raw, _notes, _pathOfColumn(_trail.active));
+    return hit == null ? '' : peekExcerpt(_readNote(hit.id));
   }
 
   /* ── layout ── */
 
-  Widget _sidebar(bool online) {
+  /// The folder panel: vault name, new note, pins and recent, the tree (M12 drag and drop,
+  /// row menus) and tags. [newNoteButton]: phones show the floating button instead.
+  Widget _sidebar(bool online, {bool newNoteButton = true, bool showName = true, List<Widget> top = const []}) {
     final treeAsync = ref.watch(treeProvider(_vault.id));
     final pins = ref.pins(_vault);
     final recentIds = ref.watch(settingsProvider.select((s) => s.recentIn(_vault.id)));
+    final menuButtons = ref.watch(rowMenuButtonsProvider);
     final theme = Theme.of(context);
+    final t = NotesTokens.of(context);
     final tag = _tag;
     // M11b: attachments in the tree, and "Keep attachments offline" (with a sync engine and
     // a server that lists files in the tree).
@@ -1017,132 +1542,149 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         : ref.watch(attachmentStateProvider(_vault.id)).value ?? const AttachmentState();
     final Widget tree = switch (treeAsync) {
       AsyncData(:final value) => () {
-          final byId = {for (final n in value.notes) n.id: n};
-          final pinned = [for (final id in pins) ?byId[id]];
-          final recent = [
-            for (final id in recentIds)
-              if (!pins.contains(id)) ?byId[id],
-          ].take(_recentShown).toList();
-          return NoteTreeView(
-            nodes: buildTree(value.folders, value.notes, tag: tag, files: value.files),
-            onOpenFile: _openFile,
-            attachments: attachments,
-            folderSize: (folder) => folderSize(value.files, folder),
-            onKeepOffline: _keepOffline,
-            selectedId: _openId,
-            canEdit: _canEdit,
-            expandAll: tag != null,
-            onOpen: (n) => _open(n.id),
-            onNewNote: _newNote,
-            onNewFolder: _newFolder,
-            onDeleteFolder: _deleteFolder,
-            onDownloadFolder: (folder) => exportFolder(context, _vault, folder),
-            online: online,
-            noteMenu: (n) => _noteMenu(n, pins),
-            header: tag != null
-                ? const []
-                : [
-                    NoteShortcutSection(
-                      title: 'Pinned',
-                      icon: Icons.push_pin_outlined,
-                      notes: pinned,
-                      selectedId: _openId,
-                      onOpen: (n) => _open(n.id),
-                      keyPrefix: 'pinned',
-                    ),
-                    NoteShortcutSection(
-                      title: 'Recent',
-                      icon: Icons.schedule,
-                      notes: recent,
-                      selectedId: _openId,
-                      onOpen: (n) => _open(n.id),
-                      keyPrefix: 'recent',
-                    ),
-                  ],
-          );
-        }(),
-      AsyncError(:final error) => Center(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text('Couldn’t load the notes: $error', textAlign: TextAlign.center),
-            TextButton(onPressed: _refreshTree, child: const Text('Try again')),
-          ]),
-        ),
-      _ => const Center(child: CircularProgressIndicator()),
+        final byId = {for (final n in value.notes) n.id: n};
+        final pinned = [for (final id in pins) ?byId[id]];
+        final recent = [
+          for (final id in recentIds)
+            if (!pins.contains(id)) ?byId[id],
+        ].take(_recentShown).toList();
+        return NoteTreeView(
+          nodes: buildTree(value.folders, value.notes, tag: tag, files: value.files),
+          onOpenFile: _openFile,
+          attachments: attachments,
+          folderSize: (folder) => folderSize(value.files, folder),
+          onKeepOffline: _keepOffline,
+          selectedId: _openId,
+          canEdit: _canEdit,
+          expandAll: tag != null,
+          onOpen: (n) => _open(n.id),
+          onNewNote: _newNote,
+          onNewFolder: _newFolder,
+          onDeleteFolder: _deleteFolder,
+          onMoveFolder: _pickFolderForFolder,
+          onRenameFolder: _renameFolder,
+          // No dragging under a tag filter: the tree shows only part of each folder.
+          onDrop: tag == null ? _onDrop : null,
+          onDownloadFolder: (folder) => exportFolder(context, _vault, folder),
+          online: online,
+          menuButtons: menuButtons,
+          noteMenu: (n) => _noteMenu(n, pins, tree: true),
+          onNoteMenuAt: (n, at) => _noteMenu(n, pins, tree: true).showAt(context, at),
+          header: tag != null
+              ? const []
+              : [
+                  NoteShortcutSection(
+                    title: 'Pinned',
+                    icon: Icons.push_pin_outlined,
+                    notes: pinned,
+                    selectedId: _openId,
+                    onOpen: (n) => _open(n.id),
+                    keyPrefix: 'pinned',
+                  ),
+                  NoteShortcutSection(
+                    title: 'Recent',
+                    icon: Icons.schedule,
+                    notes: recent,
+                    selectedId: _openId,
+                    onOpen: (n) => _open(n.id),
+                    keyPrefix: 'recent',
+                  ),
+                ],
+        );
+      }(),
+      AsyncError() => EmptyState(
+        icon: Icons.cloud_off,
+        title: 'Couldn’t load the notes',
+        message: 'Check the connection, then try again.',
+        action: FilledButton.tonal(onPressed: _refreshTree, child: const Text('Try again')),
+      ),
+      _ => const TreeSkeleton(),
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        ...top,
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
-          child: Row(children: [
-            if (_canEdit)
+          padding: const EdgeInsets.fromLTRB(16, 14, 4, 0),
+          child: Row(
+            children: [
               Expanded(
-                child: FilledButton.tonalIcon(
-                  key: const Key('new-note'),
-                  style: FilledButton.styleFrom(alignment: Alignment.centerLeft),
-                  onPressed: () => _newNote(''),
-                  icon: const Icon(Icons.edit_note),
-                  label: const Text('New note'),
-                ),
-              )
-            else
-              Expanded(child: Padding(
-                padding: const EdgeInsets.only(left: 4),
-                child: Text(_vault.name, style: theme.textTheme.titleMedium, overflow: TextOverflow.ellipsis),
-              )),
-            PopupMenuButton<String>(
-              key: const Key('tree-more'),
-              tooltip: 'More',
-              icon: const Icon(Icons.more_horiz),
-              onSelected: (v) => switch (v) {
-                'template' => _newFromTemplate(),
-                'folder' => _newFolder(''),
-                'offline' => _keepOffline('', !(attachments?.marked('') ?? false)),
-                _ => _refreshTree(),
-              },
-              itemBuilder: (_) => [
-                if (_canEdit) ...[
+                child: showName
+                    ? Text(
+                        _vault.name,
+                        style: display(theme.textTheme.titleLarge, size: 20, weight: 700).copyWith(color: t.ink),
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    // Phones: the app bar names the vault already.
+                    : Text('Notes and folders', style: theme.textTheme.labelLarge?.copyWith(color: t.muted)),
+              ),
+              PopupMenuButton<String>(
+                key: const Key('tree-more'),
+                tooltip: 'More',
+                icon: const Icon(Icons.more_horiz),
+                onSelected: (v) => switch (v) {
+                  'template' => _newFromTemplate(),
+                  'folder' => _newFolder(''),
+                  'offline' => _keepOffline('', !(attachments?.marked('') ?? false)),
+                  _ => _refreshTree(),
+                },
+                itemBuilder: (_) => [
+                  if (_canEdit) ...[
+                    const PopupMenuItem(
+                      key: Key('new-from-template'),
+                      value: 'template',
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.note_alt_outlined),
+                        title: Text('New from template'),
+                      ),
+                    ),
+                    // Folders are made offline too (M11a).
+                    const PopupMenuItem(
+                      key: Key('new-folder'),
+                      value: 'folder',
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.create_new_folder_outlined),
+                        title: Text('New folder'),
+                      ),
+                    ),
+                    const PopupMenuDivider(),
+                  ],
                   const PopupMenuItem(
-                    key: Key('new-from-template'),
-                    value: 'template',
+                    value: 'refresh',
                     child: ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.note_alt_outlined),
-                      title: Text('New from template'),
+                      leading: Icon(Icons.refresh),
+                      title: Text('Refresh notes'),
                     ),
                   ),
-                  // Folders are made offline too (M11a).
-                  const PopupMenuItem(
-                    key: Key('new-folder'),
-                    value: 'folder',
-                    child: ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.create_new_folder_outlined),
-                      title: Text('New folder'),
+                  // M11b: the vault root = every attachment of the vault, on this device.
+                  if (attachments != null && files != null)
+                    CheckedPopupMenuItem(
+                      key: const Key('keep-all-offline'),
+                      value: 'offline',
+                      checked: attachments.marked(''),
+                      child: Text('Keep all attachments offline · ${formatBytes(folderSize(files, ''))}'),
                     ),
-                  ),
-                  const PopupMenuDivider(),
                 ],
-                const PopupMenuItem(
-                  value: 'refresh',
-                  child: ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.refresh),
-                    title: Text('Refresh notes'),
-                  ),
-                ),
-                // M11b: the vault root = every attachment of the vault, on this device.
-                if (attachments != null && files != null)
-                  CheckedPopupMenuItem(
-                    key: const Key('keep-all-offline'),
-                    value: 'offline',
-                    checked: attachments.marked(''),
-                    child: Text('Keep all attachments offline · ${formatBytes(folderSize(files, ''))}'),
-                  ),
-              ],
-            ),
-          ]),
+              ),
+            ],
+          ),
         ),
+        if (_canEdit && newNoteButton)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            child: FilledButton.tonalIcon(
+              key: const Key('new-note'),
+              style: FilledButton.styleFrom(alignment: Alignment.centerLeft),
+              onPressed: () => _newNote(''),
+              icon: const Icon(Icons.edit_note),
+              label: const Text('New note'),
+            ),
+          )
+        else
+          const SizedBox(height: 6),
         if (tag != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1156,162 +1698,433 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
               ),
             ),
           ),
-        Expanded(child: RefreshIndicator(onRefresh: _pullToRefresh, child: tree)),
+        Expanded(
+          child: RefreshIndicator(onRefresh: _pullToRefresh, child: tree),
+        ),
         if (ref.watch(tagsProvider(_vault.id)).value?.isEmpty != true) ...[
           const Divider(height: 1),
           ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 200),
-            child: TagsPanel(
-              vault: _vault,
-              onTag: (t) => setState(() => _tag = t),
-            ),
+            constraints: const BoxConstraints(maxHeight: 180),
+            child: TagsPanel(vault: _vault, onTag: (t) => setState(() => _tag = t)),
           ),
         ],
       ],
     );
   }
 
-  Widget _editor() {
-    final id = _openId;
-    if (id == null) {
-      final theme = Theme.of(context);
-      return Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const BrandMark(size: 56),
-            const SizedBox(height: 20),
-            Text(_vault.name, style: theme.textTheme.headlineSmall, textAlign: TextAlign.center),
-            const SizedBox(height: 6),
-            Text(
-              _canEdit ? 'Pick a note, or create one.' : 'Pick a note to read.',
-              style: theme.textTheme.bodyLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-              textAlign: TextAlign.center,
-            ),
-            if (_canEdit) ...[
-              const SizedBox(height: 24),
-              FilledButton.icon(
-                key: const Key('new-note-empty'),
-                onPressed: () => _newNote(''),
-                icon: const Icon(Icons.edit_note),
-                label: const Text('New note'),
-              ),
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                key: const Key('daily-empty'),
-                onPressed: _openDaily,
-                icon: const Icon(Icons.today),
-                label: const Text('Open today’s note'),
-              ),
-            ],
-          ]),
-        ),
-      );
-    }
+  /// No column open: one line and one action.
+  Widget _emptyColumns() => EmptyState(
+    key: const Key('trail-empty'),
+    icon: Icons.view_week_outlined,
+    title: _vault.name,
+    message: _canEdit ? 'Pick a note, or create one.' : 'Pick a note to read.',
+    action: _canEdit
+        ? FilledButton.icon(
+            key: const Key('new-note-empty'),
+            onPressed: () => _newNote(''),
+            icon: const Icon(Icons.edit_note),
+            label: const Text('New note'),
+          )
+        : null,
+  );
+
+  /// Column [i] of [trail]: the editor when it is the active one, else the note read-only.
+  Widget _column(Trail trail, int i, {required bool compact, required bool online}) {
+    final id = trail.ids[i];
+    final active = i == trail.active;
     final meta = _metaOf(id);
     final pins = ref.pins(_vault);
-    return NotePane(
-      key: _paneKey,
+    final reads = ref.watch(readModeProvider);
+    final footer = LinkedFrom(
+      key: ValueKey('linked:$id'),
       vault: _vault,
       noteId: id,
-      isResolved: _isResolved,
-      onWikilink: _openTarget,
-      onMeta: _onMeta,
-      onLinksChanged: _onLinksChanged,
-      onMissing: _onMissing,
-      onStaleTask: () => _toast('That task moved while you were editing. Try again.'),
-      onRemapped: _onRemapped,
-      headerActions: [
-        if (meta?.publicToken != null) const Padding(padding: EdgeInsets.all(8), child: PublishedBadge()),
-        if (meta != null) KeyedSubtree(key: const Key('open-note-menu'), child: _noteMenu(meta, pins)),
-      ],
+      onOpen: (target) => _go((t) => trailFollow(t, i, target)),
     );
-  }
-
-  Widget _backlinks() {
-    final id = _openId;
-    if (id == null) {
-      return const Center(
-        child: Padding(padding: EdgeInsets.all(16), child: Text('Open a note to see its backlinks.')),
-      );
-    }
-    return BacklinksPanel(key: ValueKey('backlinks:$id'), vault: _vault, noteId: id, onOpen: _open);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    // Keep the (auto-disposed) tree alive while the workspace is open, even when the narrow
-    // layout's drawer isn't built: wikilink resolution reads it.
-    ref.watch(treeProvider(_vault.id));
-    final sync = ref.watch(syncStatusProvider(_vault.id)).value;
-    final online = sync?.online ?? true;
-    String hint(String label) => online ? label : '$label ($onlineOnlyHint)';
-    final wide = MediaQuery.sizeOf(context).width >= wideLayoutBreakpoint;
-    // Changes from offline still waiting in the other vaults (replayed in the background).
-    final elsewhere = (ref.watch(pendingByVaultProvider).value ?? const {})
-        .entries
-        .where((e) => e.key != _vault.id)
-        .fold<int>(0, (a, e) => a + e.value);
-    final strip = !wide && sync != null && describeSync(sync, elsewhere: elsewhere) != null;
-    // Refused folder changes are discarded from the chip (M11a).
-    final folderFix = (_sync?.failedFolders().isNotEmpty ?? false) ? _showFailedFolders : null;
-    final appBar = AppBar(
-      title: Text(_vault.name),
-      bottom: strip
-          ? PreferredSize(
-              preferredSize: const Size.fromHeight(28),
-              child: SyncStatusChip(status: sync, elsewhere: elsewhere, banner: true, onTap: folderFix),
-            )
-          : null,
-      actions: [
-        if (wide && sync != null) SyncStatusChip(status: sync, elsewhere: elsewhere, onTap: folderFix),
-        IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: _openSearch),
-        if (_canEdit) IconButton(tooltip: 'Today’s note', icon: const Icon(Icons.today), onPressed: _openDaily),
-        if (wide) ...[
-          IconButton(
-            // M11b: works offline too (the files kept on this device).
-            tooltip: 'Files',
-            icon: const Icon(Icons.attach_file),
-            onPressed: _openFiles,
-          ),
-          IconButton(
-            tooltip: hint('Members'),
-            icon: const Icon(Icons.group_outlined),
-            onPressed: online ? () => _push((_) => MembersScreen(vault: _vault)) : null,
-          ),
-        ],
-        if (wide)
-          IconButton(
-            tooltip: hint('History'),
-            icon: const Icon(Icons.history),
-            onPressed: _openId == null || !online || isTempId(_openId!) ? null : _openHistory,
-          ),
-        _vaultMenu(wide, online),
-        ...widget.trailingActions,
-      ],
+    final close = IconButton(
+      key: ValueKey('close-column:${i + 1}'),
+      tooltip: 'Close column',
+      icon: const Icon(Icons.close, size: 20),
+      onPressed: () => closeColumn(i),
     );
-    if (wide) {
-      return Scaffold(
-        key: _scaffoldKey,
-        appBar: appBar,
-        body: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(width: _sideWidth, child: _sidebar(online)),
-            const VerticalDivider(width: 1),
-            Expanded(child: _editor()),
-            const VerticalDivider(width: 1),
-            SizedBox(width: _sideWidth, child: _backlinks()),
+    if (active) {
+      return ColumnFrame(
+        key: ValueKey('column:$id'),
+        active: true,
+        flat: compact,
+        child: NotePane(
+          key: _paneKey,
+          vault: _vault,
+          noteId: id,
+          columnNumber: compact ? null : i + 1,
+          compact: compact,
+          guardPop: !compact,
+          initialPreview: reads.contains(id),
+          onPreviewChanged: (on) => ref.read(readModeProvider.notifier).set(id, on),
+          isResolved: (raw) => _isResolvedFrom(i, raw),
+          onWikilink: _openTarget,
+          peek: _peekExcerpt,
+          onMeta: _onMeta,
+          onLinksChanged: _onLinksChanged,
+          onMissing: _onMissing,
+          onStaleTask: () => _toast('That task moved while you were editing. Try again.'),
+          onRemapped: _onRemapped,
+          footer: footer,
+          headerActions: [
+            if (meta?.publicToken != null) const Padding(padding: EdgeInsets.all(8), child: PublishedBadge()),
+            if (!compact)
+              IconButton(
+                key: const Key('toggle-focus'),
+                tooltip: _focus ? 'Leave focus' : 'Focus',
+                isSelected: _focus,
+                icon: const Icon(Icons.center_focus_weak),
+                selectedIcon: const Icon(Icons.close_fullscreen),
+                onPressed: toggleFocus,
+              ),
+            if (meta != null)
+              KeyedSubtree(key: const Key('open-note-menu'), child: _noteMenu(meta, pins, column: true)),
+            if (!compact && !_focus) close,
           ],
         ),
       );
     }
-    return Scaffold(
+    return ColumnFrame(
+      key: ValueKey('column:$id'),
+      active: false,
+      flat: compact,
+      onActivate: () => _tapColumn(i),
+      child: ReadColumn(
+        vault: _vault,
+        number: i + 1,
+        noteId: id,
+        path: meta?.path,
+        compact: compact,
+        load: (id) async {
+          try {
+            return await _readNote(id);
+          } on NotFoundException {
+            WidgetsBinding.instance.addPostFrameCallback((_) => _onColumnGone(id));
+            rethrow;
+          }
+        },
+        isResolved: (raw) => _isResolvedFrom(i, raw),
+        onWikilink: (raw) => _followLink(i, raw),
+        onActivate: () => _activate(i),
+        footer: footer,
+        headerActions: [
+          IconButton(
+            key: ValueKey('activate-column:${i + 1}'),
+            tooltip: 'Edit here',
+            icon: const Icon(Icons.edit_outlined, size: 20),
+            onPressed: () => _activate(i),
+          ),
+          if (meta != null) _noteMenu(meta, pins, icon: true),
+          close,
+        ],
+      ),
+    );
+  }
+
+  /// Spines and open columns, left to right in trail order.
+  Widget _columns(Trail trail, TrailLayout layout, double width, bool online) {
+    if (trail.isEmpty) return _emptyColumns();
+    if (_focus) {
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: NotesTokens.focusMeasure),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: _column(trail, trail.active, compact: false, online: online),
+          ),
+        ),
+      );
+    }
+    final open = trailOpen(trail, layout);
+    final first = open.first;
+    final last = open.last;
+    const gap = NotesTokens.space2;
+    // Spines nearest the open window first; what doesn't fit folds into a "+N" spine.
+    final room = math.max(0, ((width - open.length * _minColumnWidth) / (NotesTokens.spineWidth + gap)).floor());
+    final before = [for (var i = first - 1; i >= 0; i--) i];
+    final after = [for (var i = last + 1; i < trail.ids.length; i++) i];
+    final shownBefore = <int>[];
+    final shownAfter = <int>[];
+    var left = room;
+    var b = 0, a = 0;
+    while (left > 0 && (b < before.length || a < after.length)) {
+      if (b < before.length) {
+        shownBefore.add(before[b++]);
+        left--;
+      }
+      if (left > 0 && a < after.length) {
+        shownAfter.add(after[a++]);
+        left--;
+      }
+    }
+    final hiddenBefore = before.length - shownBefore.length;
+    final hiddenAfter = after.length - shownAfter.length;
+    Widget spine(int i) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: gap / 2),
+      child: TrailSpine(number: i + 1, title: _titleOf(trail.ids[i]), onTap: () => _activate(i)),
+    );
+    Widget more(int count, int target) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: gap / 2),
+      child: TrailSpine(number: target + 1, title: '$count more', onTap: () => _activate(target)),
+    );
+    return Padding(
+      padding: const EdgeInsets.all(NotesTokens.space3 - gap / 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (hiddenBefore > 0) more(hiddenBefore, before.last),
+          for (final i in shownBefore.reversed) spine(i),
+          for (final i in open)
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: gap / 2),
+                child: _column(trail, i, compact: false, online: online),
+              ),
+            ),
+          for (final i in shownAfter) spine(i),
+          if (hiddenAfter > 0) more(hiddenAfter, after.last),
+        ],
+      ),
+    );
+  }
+
+  String _titleOf(String id) {
+    if (id == _openId) {
+      final p = _pane?.path;
+      if (p != null) return titleFromPath(p);
+    }
+    return _metaOf(id)?.title ?? 'Note';
+  }
+
+  Map<ShortcutActivator, VoidCallback> _shortcuts() {
+    SingleActivator ctrl(LogicalKeyboardKey k) => SingleActivator(k, control: true);
+    SingleActivator cmd(LogicalKeyboardKey k) => SingleActivator(k, meta: true);
+    return {
+      for (final mod in [ctrl, cmd]) ...{
+        mod(LogicalKeyboardKey.period): toggleFocus,
+        mod(LogicalKeyboardKey.keyE): toggleRead,
+        mod(LogicalKeyboardKey.keyW): () => closeColumn(),
+        mod(LogicalKeyboardKey.keyK): _openCommands,
+      },
+      if (_focus) const SingleActivator(LogicalKeyboardKey.escape): toggleFocus,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Keep the (auto-disposed) tree alive while the workspace is open, even when the folder
+    // panel isn't built: wikilink resolution reads it.
+    ref.watch(treeProvider(_vault.id));
+    final trail = ref.watch(trailProvider(_vault.id));
+    final sync = ref.watch(syncStatusProvider(_vault.id)).value;
+    final online = sync?.online ?? true;
+    final size = MediaQuery.sizeOf(context);
+    final layout = trailLayout(size.width);
+    _layout = layout;
+    // Changes from offline still waiting in the other vaults (replayed in the background).
+    final elsewhere = (ref.watch(pendingByVaultProvider).value ?? const {}).entries
+        .where((e) => e.key != _vault.id)
+        .fold<int>(0, (a, e) => a + e.value);
+    final said = sync == null ? null : describeSync(sync, elsewhere: elsewhere);
+    // Refused folder changes are discarded from the chip (M11a).
+    final folderFix = (_sync?.failedFolders().isNotEmpty ?? false) ? _showFailedFolders : null;
+    final banner = sync != null && said != null && !_focus
+        ? SyncStatusChip(status: sync, elsewhere: elsewhere, banner: true, onTap: folderFix)
+        : null;
+    final body = layout == TrailLayout.phone
+        ? _phone(trail, online, banner)
+        : _wide(
+            trail,
+            layout,
+            size.width,
+            online,
+            banner,
+            sync == null || said == null ? null : SyncDot(status: sync, label: said.$2, tip: said.$3, onTap: folderFix),
+          );
+    return CallbackShortcuts(
+      bindings: _shortcuts(),
+      child: Focus(autofocus: true, child: body),
+    );
+  }
+
+  Widget _wide(Trail trail, TrailLayout layout, double width, bool online, Widget? banner, Widget? dot) {
+    final t = NotesTokens.of(context);
+    final desktop = layout == TrailLayout.desktop;
+    final foldersOpen = ref.watch(settingsProvider.select((s) => s.foldersOpen));
+    // Desktop: the panel pushes the columns. Tablet: inline while nothing is open, else over
+    // the column with a scrim.
+    final inline = !_focus && (desktop ? foldersOpen : trail.isEmpty);
+    final overlay = !_focus && !desktop && !trail.isEmpty && _overlay;
+    final navigator = Navigator.of(context);
+    var columnsWidth = width - NotesTokens.railWidth - (inline ? NotesTokens.folderPanelWidth : 0);
+    if (_focus) columnsWidth = width;
+    final panel = SizedBox(
+      key: const Key('folder-panel'),
+      width: NotesTokens.folderPanelWidth,
+      child: Material(
+        color: t.pane,
+        shape: Border(right: BorderSide(color: t.rule)),
+        child: _sidebar(online),
+      ),
+    );
+    return _withCommands(Scaffold(
       key: _scaffoldKey,
-      appBar: appBar,
-      drawer: Drawer(child: SafeArea(child: _sidebar(online))),
-      endDrawer: Drawer(child: SafeArea(child: _backlinks())),
-      body: _editor(),
+      backgroundColor: t.bg,
+      body: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!_focus)
+            TrailRail(
+              foldersOpen: desktop ? foldersOpen : (trail.isEmpty || _overlay),
+              onToggleFolders: () {
+                if (desktop) {
+                  ref.read(settingsProvider.notifier).setFoldersOpen(!foldersOpen);
+                } else if (!trail.isEmpty) {
+                  setState(() => _overlay = !_overlay);
+                }
+              },
+              onSearch: _openCommands,
+              onDaily: _canEdit ? _openDaily : null,
+              onTasks: online
+                  ? () => _push((_) => TasksScreen(vault: _vault, onOpen: _open, onToggle: _toggleTask))
+                  : null,
+              onTrash: online ? () => _push((_) => TrashScreen(vault: _vault)) : null,
+              offlineHint: onlineOnlyHint,
+              onBack: navigator.canPop() ? () => navigator.maybePop() : null,
+              onSwitchVault: widget.onSwitchVault == null
+                  ? null
+                  : () async {
+                      if (await _confirmLeaveNote() && mounted) widget.onSwitchVault?.call();
+                    },
+              vaultMenu: _vaultMenu(online, rail: true),
+              syncDot: dot,
+              trailing: widget.trailingActions,
+            ),
+          if (inline) panel,
+          Expanded(
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: SafeArea(
+                    left: false,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        ?banner,
+                        Expanded(child: _columns(trail, layout, columnsWidth, online)),
+                      ],
+                    ),
+                  ),
+                ),
+                if (overlay) ...[
+                  Positioned.fill(
+                    child: Semantics(
+                      label: 'Close folders',
+                      button: true,
+                      child: GestureDetector(
+                        key: const Key('folder-scrim'),
+                        onTap: () => setState(() => _overlay = false),
+                        child: ColoredBox(color: Colors.black.withValues(alpha: 0.28)),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    bottom: 0,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(boxShadow: t.shadow),
+                      child: panel,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    ));
+  }
+
+  Widget _phone(Trail trail, bool online, Widget? banner) {
+    final t = NotesTokens.of(context);
+    final empty = trail.isEmpty;
+    final daily = _canEdit
+        ? IconButton(tooltip: 'Today’s note', icon: const Icon(Icons.today), onPressed: _openDaily)
+        : null;
+    return PopScope<Object?>(
+      // Back walks the trail: the previous column, then the tree, then out.
+      canPop: empty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_back());
+      },
+      child: Scaffold(
+        key: _scaffoldKey,
+        backgroundColor: t.pane,
+        appBar: empty || _focus
+            ? (empty
+                  ? AppBar(
+                      titleSpacing: 16,
+                      title: Text(_vault.name),
+                      actions: [
+                        IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: _openCommands),
+                        ?daily,
+                        _vaultMenu(online),
+                        ...widget.trailingActions,
+                      ],
+                    )
+                  : null)
+            : null,
+        drawer: empty
+            ? null
+            : Drawer(
+                child: SafeArea(
+                  child: _sidebar(
+                    online,
+                    top: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(8, 4, 4, 0),
+                        child: Row(children: [const Spacer(), ?daily, _vaultMenu(online), ...widget.trailingActions]),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!empty && !_focus)
+                TrailStrip(
+                  titles: [for (final id in trail.ids) _titleOf(id)],
+                  active: trail.active,
+                  onSelect: _activate,
+                  onMenu: () => _scaffoldKey.currentState?.openDrawer(),
+                  onSearch: _openCommands,
+                ),
+              ?banner,
+              Expanded(
+                child: empty
+                    ? _sidebar(online, newNoteButton: false, showName: false)
+                    : _column(trail, trail.active, compact: true, online: online),
+              ),
+            ],
+          ),
+        ),
+        floatingActionButton: empty && _canEdit
+            ? FloatingActionButton.extended(
+                key: const Key('new-note-fab'),
+                onPressed: () => _newNote(''),
+                icon: const Icon(Icons.edit_note),
+                label: const Text('New note'),
+              )
+            : null,
+      ),
     );
   }
 }
@@ -1331,6 +2144,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
 (IconData, String, String)? _describeVault(SyncStatus s) {
   final waiting = s.pending - s.conflicts - s.failed;
+  final moving = s.moving;
+  if (moving != null && s.online) {
+    return (Icons.drive_file_move_outlined, 'Moving folder…', 'Moving “$moving” and everything in it.');
+  }
   if (!s.online) {
     return (
       Icons.cloud_off,
@@ -1389,20 +2206,24 @@ class SyncStatusChip extends StatelessWidget {
     final tap = onTap;
     Widget tappable(Widget child) => tap == null ? child : InkWell(onTap: tap, child: child);
     if (banner) {
-      return tappable(Tooltip(
-        message: tip,
-        child: Container(
-          key: const Key('sync-status'),
-          height: 28,
-          color: scheme.surfaceContainerHighest,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(children: [
-            Icon(icon, size: 16, color: color),
-            const SizedBox(width: 8),
-            Expanded(child: Text(label, overflow: TextOverflow.ellipsis)),
-          ]),
+      return tappable(
+        Tooltip(
+          message: tip,
+          child: Container(
+            key: const Key('sync-status'),
+            height: 28,
+            color: scheme.surfaceContainerHighest,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Icon(icon, size: 16, color: color),
+                const SizedBox(width: 8),
+                Expanded(child: Text(label, overflow: TextOverflow.ellipsis)),
+              ],
+            ),
+          ),
         ),
-      ));
+      );
     }
     return Tooltip(
       message: tip,

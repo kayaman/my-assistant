@@ -53,7 +53,7 @@ void main() {
     verify(() => api.search('v1', 'ab', limit: any(named: 'limit'))).called(1);
     verifyNever(() => api.search('v1', 'a', limit: any(named: 'limit')));
     await tester.pumpAndSettle();
-    expect(find.text('No matching notes.'), findsOneWidget);
+    expect(find.text('No matching notes'), findsOneWidget);
   });
 
   testWidgets('blank or whitespace queries never call the API', (tester) async {
@@ -117,9 +117,9 @@ void main() {
     await tester.enterText(find.byKey(const Key('search-field')), 'x');
     await tester.pump(searchDebounce);
     await tester.pump();
-    expect(find.textContaining("Couldn't search"), findsOneWidget);
+    expect(find.textContaining('Couldn’t search'), findsOneWidget);
 
-    await tester.tap(find.text('Retry'));
+    await tester.tap(find.text('Try again'));
     await tester.pump();
     expect(find.text('Title n1'), findsOneWidget);
   });

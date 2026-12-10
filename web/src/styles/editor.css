@@ -3,15 +3,14 @@
   background: transparent;
   color: var(--ink);
   font-family: var(--font-text);
-  font-size: var(--editor-font-size, 1.1875rem);
-  font-variation-settings: "opsz" 16;
+  font-size: var(--editor-font-size, var(--fs-body));
 }
 .editor-host .cm-editor.cm-focused {
   outline: none;
 }
 .editor-host .cm-scroller {
   font-family: inherit;
-  line-height: 1.68;
+  line-height: var(--lh-body);
   overflow: visible;
 }
 .editor-host .cm-content {
@@ -33,12 +32,13 @@
   font-style: italic;
 }
 
-/* Headings: same face, larger optical size; the line keeps its size whether or not
-   the cursor is on it, so nothing jumps while typing. */
+/* Headings (M13: Bricolage Grotesque); the line keeps its size whether or not the cursor is
+   on it, so nothing jumps while typing. */
 .editor-host .cm-lp-h {
-  font-weight: 560;
-  line-height: 1.3;
-  letter-spacing: -0.005em;
+  font-family: var(--font-display);
+  font-weight: 680;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
   color: var(--ink);
 }
 .editor-host .cm-lp-h1 {

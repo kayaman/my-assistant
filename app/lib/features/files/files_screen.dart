@@ -2,14 +2,18 @@
 // open/download (the device's copy first), copy embed, move to a folder, delete (editor+).
 import 'package:file_picker/file_picker.dart' as fp;
 import 'package:flutter/material.dart';
+
+import '../../workspace/error_text.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/api.dart';
 import '../../api/models.dart';
 import '../../providers.dart';
+import '../../workspace/folder_picker.dart';
 import 'attachment_open.dart';
 
+export '../../workspace/folder_picker.dart' show folderLabel;
 export 'attachment_open.dart' show openLocalFileProvider, openUrlProvider;
 
 /// A file chosen for upload: its size and a way to stream it (never read whole: files go
@@ -107,9 +111,6 @@ String embedFor(FileMeta f, List<FileMeta> all) {
   return '![[${twin ? f.path : f.name}]]';
 }
 
-/// How a folder is named in lists: its path, or "Vault root".
-String folderLabel(String folder) => folder.isEmpty ? 'Vault root' : folder;
-
 /// Attachments: list (by folder), upload into a folder, open/download, move, delete
 /// (editor+). M11b: offline it lists the tree's files; those kept on the device open, the
 /// others wait for the network.
@@ -155,7 +156,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     try {
       picked = await ref.read(pickFileProvider)();
     } catch (e) {
-      if (mounted) _snack("Couldn't open the file picker: $e");
+      if (mounted) _snack(couldnt('open the file picker', e));
       return;
     }
     if (picked == null || !mounted) return;
@@ -174,11 +175,11 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
         _snack(folder.isEmpty ? 'A file named “$name” already exists.' : '$folder already has a file named “$name”.');
       }
     } on NotFoundException catch (e) {
-      if (mounted) _snack(e.code == 'folder_not_found' ? 'The folder “$folder” no longer exists.' : 'Upload failed: $e');
+      if (mounted) _snack(e.code == 'folder_not_found' ? 'The folder “$folder” no longer exists.' : couldnt('upload the file', e));
     } on ForbiddenException {
       if (mounted) _snack('You need editor access to upload files.');
     } catch (e) {
-      if (mounted) _snack('Upload failed: $e');
+      if (mounted) _snack(couldnt('upload the file', e));
     } finally {
       if (mounted) setState(() => _uploading = null);
       _refresh(container, _vaultId);
@@ -189,7 +190,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     try {
       await openAttachment(ref, _vaultId, f, download: download);
     } catch (e) {
-      if (mounted) _snack("Couldn't open “${f.name}”: $e");
+      if (mounted) _snack(couldnt('open “${f.name}”', e));
     }
   }
 
@@ -211,24 +212,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
 
   Future<void> _move(FileMeta f, List<FileMeta> all) async {
     final container = ProviderScope.containerOf(context, listen: false);
-    final targets = [for (final d in _folders(all)) if (d.toLowerCase() != f.folder.toLowerCase()) d];
-    final to = await showDialog<String>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text('Move “${f.name}” to'),
-        children: [
-          for (final d in targets)
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop(d),
-              child: Row(children: [
-                Icon(d.isEmpty ? Icons.home_outlined : Icons.folder_outlined, size: 20),
-                const SizedBox(width: 12),
-                Flexible(child: Text(folderLabel(d), overflow: TextOverflow.ellipsis)),
-              ]),
-            ),
-        ],
-      ),
-    );
+    final to = await showFolderPicker(context, _folders(all), title: 'Move “${f.name}” to', current: f.folder);
     if (to == null || !mounted) return;
     try {
       await container.read(apiProvider).moveFile(_vaultId, f.id, to);
@@ -236,9 +220,9 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     } on PathTakenException {
       if (mounted) _snack('${folderLabel(to)} already has a file named “${f.name}”.');
     } on NotFoundException catch (e) {
-      if (mounted) _snack(e.code == 'folder_not_found' ? 'That folder no longer exists.' : "Couldn't move “${f.name}”: $e");
+      if (mounted) _snack(e.code == 'folder_not_found' ? 'That folder no longer exists.' : couldnt('move “${f.name}”', e));
     } catch (e) {
-      if (mounted) _snack("Couldn't move “${f.name}”: $e");
+      if (mounted) _snack(couldnt('move “${f.name}”', e));
     }
     _refresh(container, _vaultId);
   }
@@ -261,7 +245,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                   final restored = await api.restoreFile(_vaultId, f.id);
                   if (mounted && restored.name != f.name) _snack('Restored as “${restored.name}”.');
                 } catch (e) {
-                  if (mounted) _snack("Couldn't restore “${f.name}”: $e");
+                  if (mounted) _snack(couldnt('restore “${f.name}”', e));
                 }
                 _refresh(container, _vaultId);
               },
@@ -269,7 +253,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
           ));
       }
     } catch (e) {
-      if (mounted) _snack("Couldn't move “${f.name}” to the trash: $e");
+      if (mounted) _snack(couldnt('move “${f.name}” to the trash', e));
     }
     _refresh(container, _vaultId);
   }
@@ -343,13 +327,13 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                 error: (e, _) => _scrollable(Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(online ? "Couldn't load the attachments: $e" : 'Attachments are $onlineOnlyHint.',
+                    Text(online ? couldnt('load the attachments', e) : 'Attachments are $onlineOnlyHint.',
                         textAlign: TextAlign.center),
                     if (online) ...[
                       const SizedBox(height: 8),
                       FilledButton(
                         onPressed: () => ref.invalidate(filesProvider(_vaultId)),
-                        child: const Text('Retry'),
+                        child: const Text('Try again'),
                       ),
                     ],
                   ],

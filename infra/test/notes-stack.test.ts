@@ -143,6 +143,8 @@ describe('NotesStack', () => {
       'GET /api/vaults/{vaultId}/tree',
       'POST /api/vaults/{vaultId}/folders',
       'DELETE /api/vaults/{vaultId}/folders',
+      // M12: folder move / rename job
+      'POST /api/vaults/{vaultId}/folders/move',
       'POST /api/vaults/{vaultId}/notes',
       'GET /api/vaults/{vaultId}/notes/{noteId}',
       'PUT /api/vaults/{vaultId}/notes/{noteId}',

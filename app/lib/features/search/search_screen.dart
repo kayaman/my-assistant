@@ -3,11 +3,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/models.dart';
 import '../../offline/sync_engine.dart' show isNetworkError;
 import '../../providers.dart';
+import '../../workspace/skeleton.dart' show EmptyState;
 
 const searchDebounce = Duration(milliseconds: 250);
 const searchLimit = 30;
@@ -242,16 +245,20 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text("Couldn't search: $_error", textAlign: TextAlign.center),
+              Text(couldnt('search', _error!), textAlign: TextAlign.center),
               const SizedBox(height: 8),
-              FilledButton(onPressed: _run, child: const Text('Retry')),
+              FilledButton(onPressed: _run, child: const Text('Try again')),
             ],
           ),
         );
       case _Status.loading when _hits.isEmpty:
         return const SizedBox.shrink();
       case _Status.done when _hits.isEmpty:
-        return const Center(child: Text('No matching notes.'));
+        return const EmptyState(
+          icon: Icons.search_off,
+          title: 'No matching notes',
+          message: 'Try other words, or fewer of them.',
+        );
       case _Status.loading:
       case _Status.done:
         return ListView.separated(

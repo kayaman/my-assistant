@@ -1,42 +1,52 @@
-import type { FileMeta } from '@notes/core';
+import { pathKey } from '@notes/core';
 import { useId, useState } from 'react';
+import { folderLabel } from '../files/fileList';
+import { folderOfItem, type MoveItem, nameOfItem, pickerFolders } from '../folderMove';
 import { Modal } from '../ui/Modal';
-import { folderLabel } from './fileList';
 
 type Props = {
-  file: FileMeta;
+  /** A note, an attachment (M11b) or a folder (M12). */
+  item: MoveItem;
   /** The vault's folders (the root is added). */
   folders: readonly string[];
+  /** Note paths, for folders only they imply. */
+  notePaths?: readonly string[];
   /** Resolves with an error message to keep the dialog open and show it. */
   onMove: (folder: string) => Promise<string | undefined>;
   onClose: () => void;
 };
 
-/** M11b: "Move to folder…" for an attachment: pick the vault root or a folder. */
-export function MoveFileDialog(props: Props) {
+const HINTS: Record<MoveItem['kind'], string> = {
+  note: 'Links to it by name keep working.',
+  file: 'Embeds by name keep finding the file, unless a file of the same name sits closer to the note.',
+  folder: 'Its notes, subfolders and attachments move with it. Links by name keep working.',
+};
+
+/** "Move to folder…": pick the vault root or a folder. A folder can't go inside itself. */
+export function MoveToFolderDialog(props: Props) {
   return (
-    <Modal title={`Move “${props.file.name}”`} onClose={props.onClose}>
-      <MoveFileForm {...props} />
+    <Modal title={`Move “${nameOfItem(props.item)}”`} onClose={props.onClose}>
+      <MoveToFolderForm {...props} />
     </Modal>
   );
 }
 
-export function MoveFileForm({ file, folders, onMove, onClose }: Props) {
-  const [folder, setFolder] = useState(file.folder);
+export function MoveToFolderForm({ item, folders, notePaths, onMove, onClose }: Props) {
+  const options = pickerFolders(folders, item.kind === 'folder' ? item.path : undefined, notePaths);
+  const here = folderOfItem(item);
+  const [folder, setFolder] = useState(
+    () => options.find((f) => pathKey(f) === pathKey(here)) ?? '',
+  );
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const selectId = useId();
   const errId = useId();
-  const options = [
-    '',
-    ...[...new Set(folders)].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })),
-  ];
   return (
     <form
       onSubmit={async (e) => {
         e.preventDefault();
         if (busy) return;
-        if (folder === file.folder) {
+        if (pathKey(folder) === pathKey(here)) {
           onClose();
           return;
         }
@@ -68,10 +78,7 @@ export function MoveFileForm({ file, folders, onMove, onClose }: Props) {
           ))}
         </select>
       </label>
-      <p className="field-hint">
-        Embeds by name keep finding the file, unless a file of the same name sits closer to the
-        note.
-      </p>
+      <p className="field-hint">{HINTS[item.kind]}</p>
       {error && (
         <p className="field-error" id={errId} role="alert">
           {error}

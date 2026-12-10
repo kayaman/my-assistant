@@ -29,6 +29,7 @@ import type {
   Member,
   MembersRes,
   MoveFileReq,
+  MoveFolderReq,
   Note,
   NoteMeta,
   NotesBatchReq,
@@ -202,6 +203,15 @@ export function createApi(fetcher: Fetcher, publicFetcher: Fetcher = anonymousFe
       } satisfies NotesBatchReq),
     createFolder: (vaultId: string, req: CreateFolderReq) =>
       write<{ path: string }>('POST', `${vault(vaultId)}/folders`, req),
+    /**
+     * M12: move or rename a folder with everything in it (a job). 400 invalid_path, 404
+     * folder_not_found, 409 path_taken (PathTakenError) or job_running.
+     */
+    moveFolder: (vaultId: string, from: string, to: string) =>
+      write<JobRes>('POST', `${vault(vaultId)}/folders/move`, {
+        from,
+        to,
+      } satisfies MoveFolderReq),
     deleteFolder: async (vaultId: string, path: string) => {
       await send(`${vault(vaultId)}/folders?path=${enc(path)}`, { method: 'DELETE' });
     },

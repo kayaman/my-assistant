@@ -53,3 +53,30 @@ export function ancestorFolders(p: string): string[] {
 export function pathKey(p: string): string {
   return p.toLowerCase();
 }
+
+/** True when `p` is `folder` or lies below it (case-insensitive). '' is the root. */
+export function isUnderFolder(p: string, folder: string): boolean {
+  if (folder === '') return true;
+  const k = pathKey(p);
+  const f = pathKey(folder);
+  return k === f || k.startsWith(`${f}/`);
+}
+
+/**
+ * Path `p` after moving folder `from` to `to` (M12): the `from` prefix is replaced by `to`,
+ * the rest keeps its casing. Paths outside `from` come back unchanged.
+ */
+export function remapPath(p: string, from: string, to: string): string {
+  if (!from || !isUnderFolder(p, from)) return p;
+  return to + p.slice(from.length);
+}
+
+/**
+ * Why a folder move is refused, before looking at the vault: 'invalid_path' when `to` is
+ * `from` itself or lies inside it. A case-only rename ('a' -> 'A') is allowed.
+ */
+export function checkFolderMove(from: string, to: string): 'invalid_path' | undefined {
+  if (from === to) return 'invalid_path';
+  if (pathKey(from) === pathKey(to)) return undefined;
+  return isUnderFolder(to, from) ? 'invalid_path' : undefined;
+}

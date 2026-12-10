@@ -48,10 +48,11 @@ function target(): ThemeTarget & {
 }
 
 describe('theme preferences', () => {
-  it('defaults to system, teal (#1F5D77) and medium text', () => {
-    expect(DEFAULT_THEME).toEqual({ mode: 'system', accent: 'teal', fontSize: 'M' });
-    // Shared with the Flutter app: same names, order and colours.
+  it('defaults to system, Cobalt (#2545D3) and medium text', () => {
+    expect(DEFAULT_THEME).toEqual({ mode: 'system', accent: 'cobalt', fontSize: 'M' });
+    // Shared with the Flutter app: same names, order and colours. M13: Cobalt first.
     expect(ACCENTS.map((a) => [a.label, a.light])).toEqual([
+      ['Cobalt', '#2545D3'],
       ['Teal', '#1F5D77'],
       ['Blue', '#2563EB'],
       ['Green', '#2F7D4F'],
@@ -60,6 +61,13 @@ describe('theme preferences', () => {
       ['Amber', '#B45309'],
     ]);
     expect(loadTheme(memory())).toEqual(DEFAULT_THEME);
+    expect(ACCENTS[0]?.dark).toBe('#8FA5FF');
+  });
+
+  it('keeps an accent chosen before M13 (teal stays a preset)', () => {
+    const s = memory();
+    saveTheme(s, { mode: 'light', accent: 'teal', fontSize: 'M' });
+    expect(loadTheme(s).accent).toBe('teal');
   });
 
   it('round-trips through notes.theme and ignores junk', () => {
@@ -85,9 +93,9 @@ describe('applyTheme', () => {
     const t = target();
     applyTheme(t, DEFAULT_THEME);
     expect(t.attrs.has('data-theme')).toBe(false);
-    expect(t.props.get('--accent-l')).toBe('#1F5D77');
-    expect(t.props.get('--editor-font-size')).toBe('1.1875rem');
-    expect(t.metas.map((m) => m.content)).toEqual(['#f5f6f2', '#1a2023']);
+    expect(t.props.get('--accent-l')).toBe('#2545D3');
+    expect(t.props.get('--editor-font-size')).toBe('1.0625rem');
+    expect(t.metas.map((m) => m.content)).toEqual(['#E9ECEF', '#0D0F12']);
   });
 
   it('dark: data-theme=dark, both metas dark, accent and size applied', () => {
@@ -96,14 +104,14 @@ describe('applyTheme', () => {
     applyTheme(t, { mode: 'dark', accent: 'green', fontSize: 'S' });
     expect(t.attrs.get('data-theme')).toBe('dark');
     expect(t.props.get('--accent-d')).toBe(green?.dark);
-    expect(t.props.get('--editor-font-size')).toBe('1.0625rem');
-    expect(t.metas.map((m) => m.content)).toEqual(['#1a2023', '#1a2023']);
+    expect(t.props.get('--editor-font-size')).toBe('0.9375rem');
+    expect(t.metas.map((m) => m.content)).toEqual(['#0D0F12', '#0D0F12']);
   });
 
   it('light: both metas light', () => {
     const t = target();
     applyTheme(t, { mode: 'light', accent: 'teal', fontSize: 'L' });
     expect(t.attrs.get('data-theme')).toBe('light');
-    expect(t.metas.map((m) => m.content)).toEqual(['#f5f6f2', '#f5f6f2']);
+    expect(t.metas.map((m) => m.content)).toEqual(['#E9ECEF', '#E9ECEF']);
   });
 });

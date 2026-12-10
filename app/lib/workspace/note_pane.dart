@@ -25,6 +25,8 @@ import 'conflict_policy.dart';
 import 'dialogs.dart';
 import 'note_actions.dart' show blockedHint;
 import 'note_preview.dart';
+import 'skeleton.dart';
+import 'trail/trail_columns.dart';
 
 /// How long leaving a note (or closing the app) waits for pending text to reach the server
 /// before asking.
@@ -43,7 +45,31 @@ class NotePane extends ConsumerStatefulWidget {
     this.headerActions = const [],
     this.onStaleTask,
     this.onRemapped,
+    this.columnNumber,
+    this.compact = false,
+    this.footer,
+    this.initialPreview = false,
+    this.onPreviewChanged,
+    this.guardPop = true,
+    this.peek,
   });
+
+  /// M13: the trail column this pane is in (1-based), shown in its header.
+  final int? columnNumber;
+
+  /// Phones: a smaller title.
+  final bool compact;
+
+  /// Under the body ("Linked from N notes").
+  final Widget? footer;
+
+  /// Start in read mode (rendered, read-only); [onPreviewChanged] reports switches.
+  final bool initialPreview;
+  final void Function(bool preview)? onPreviewChanged;
+
+  /// False when the workspace handles back itself (phones: back goes to the previous
+  /// column through [NotePaneState.confirmLeave]).
+  final bool guardPop;
 
   final VaultSummary vault;
   final String noteId;
@@ -67,6 +93,9 @@ class NotePane extends ConsumerStatefulWidget {
 
   /// M10: the note, created offline under [oldId], now has its server id (`note.id`).
   final void Function(String oldId, Note note)? onRemapped;
+
+  /// M13: the start of the note a raw wikilink points at, for link previews.
+  final Future<String> Function(String raw)? peek;
 
   @override
   ConsumerState<NotePane> createState() => NotePaneState();
@@ -111,7 +140,7 @@ class NotePaneState extends ConsumerState<NotePane> {
     _api = ref.read(apiProvider);
     _sync = ref.read(vaultSyncProvider(widget.vault.id));
     _events = _sync?.events.listen(_onSyncEvent);
-    _preview = readOnly;
+    _preview = readOnly || widget.initialPreview;
     _lifecycle = AppLifecycleListener(
       onInactive: _flushQuietly,
       onHide: _flushQuietly,
@@ -134,6 +163,7 @@ class NotePaneState extends ConsumerState<NotePane> {
     // Leaving the note: save what's pending, then stop.
     if (saver != null) unawaited(saver.flush().whenComplete(saver.dispose));
     _text.dispose();
+    _editorFocus.dispose();
     super.dispose();
   }
 
@@ -161,8 +191,9 @@ class NotePaneState extends ConsumerState<NotePane> {
     return showConfirmDialog(
       context,
       title: 'Discard unsaved changes to $title?',
-      message: 'Your latest changes to “$title” haven’t reached the server. '
-          'Stay to retry or resolve them, or discard them and leave.',
+      message:
+          'Your latest changes to “$title” haven’t reached the server. '
+          'Stay to try again or resolve them, or discard them and leave.',
       confirmLabel: 'Discard',
       cancelLabel: 'Stay',
       danger: true,
@@ -171,6 +202,7 @@ class NotePaneState extends ConsumerState<NotePane> {
 
   /// Back / route pop while text is unsaved: check first, then pop for real.
   Future<void> _onPopBlocked(bool didPop, Object? _) async {
+    if (!widget.guardPop) return;
     if (didPop || !await confirmLeave() || !mounted) return;
     final nav = Navigator.of(context);
     if (nav.canPop()) {
@@ -387,6 +419,12 @@ class NotePaneState extends ConsumerState<NotePane> {
     if (!toggleTask(line, taskText, wantDone: !shownDone)) widget.onStaleTask?.call();
   }
 
+  /// M12: the note's folder was moved or renamed on the server; show it at [path] (its
+  /// new version arrives with the next sync).
+  void followPath(String path) {
+    if (mounted && _note != null && path != _path) setState(() => _path = path);
+  }
+
   /// Rename or move this note. Returns an error message to show, or null on success.
   Future<String?> moveTo(String newPath) async {
     final saver = _saver;
@@ -443,13 +481,55 @@ class NotePaneState extends ConsumerState<NotePane> {
     }
   }
 
+  /// Read mode on or off (the header's Read button, Ctrl/Cmd-E). Viewers always read.
+  bool get preview => _preview || readOnly;
+
+  void togglePreview() {
+    if (readOnly || !mounted) return;
+    setState(() => _preview = !_preview);
+    widget.onPreviewChanged?.call(_preview);
+  }
+
+  /// The headings of the note as written: (level, text, character offset).
+  List<({int level, String text, int offset})> headings() {
+    final body = text ?? '';
+    final out = <({int level, String text, int offset})>[];
+    var offset = 0;
+    var fenced = false;
+    for (final line in body.split('\n')) {
+      final trimmed = line.trimLeft();
+      if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) fenced = !fenced;
+      final m = fenced ? null : _heading.firstMatch(line);
+      if (m != null) out.add((level: m[1]!.length, text: m[2]!.trim(), offset: offset));
+      offset += line.length + 1;
+    }
+    return out;
+  }
+
+  final _editorFocus = FocusNode();
+
+  /// Put the cursor on the heading at [offset] (editing; read mode is left) and show it.
+  void goToOffset(int offset) {
+    if (!mounted || _note == null) return;
+    if (_preview && !readOnly) {
+      setState(() => _preview = false);
+      widget.onPreviewChanged?.call(false);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final at = offset.clamp(0, _text.text.length);
+      _text.selection = TextSelection.collapsed(offset: at);
+      _editorFocus.requestFocus();
+    });
+  }
+
   @override
   Widget build(BuildContext context) => PopScope<Object?>(
-        // Saved text leaves freely; anything else goes through confirmLeave first.
-        canPop: !hasUnsavedChanges,
-        onPopInvokedWithResult: _onPopBlocked,
-        child: _body(context),
-      );
+    // Saved text leaves freely; anything else goes through confirmLeave first.
+    canPop: !widget.guardPop || !hasUnsavedChanges,
+    onPopInvokedWithResult: _onPopBlocked,
+    child: _body(context),
+  );
 
   /// Saved on this device, not yet on the server (M10 outbox).
   bool get _waiting => _sync?.hasPending(_noteId) ?? false;
@@ -482,34 +562,23 @@ class NotePaneState extends ConsumerState<NotePane> {
     final failure = _failure;
     if (note == null) {
       final err = _loadError;
-      if (err == null) return const Center(child: CircularProgressIndicator());
-      return Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(err is NotFoundException ? 'This note no longer exists.' : 'Couldn’t open this note.'),
-          if (err is! NotFoundException)
-            TextButton(onPressed: _load, child: const Text('Try again')),
-        ]),
+      if (err == null) return const NoteSkeleton();
+      return EmptyState(
+        icon: err is NotFoundException ? Icons.search_off : Icons.cloud_off,
+        title: err is NotFoundException ? 'This note no longer exists' : 'Couldn’t open this note',
+        message: err is NotFoundException ? null : 'Check the connection, then try again.',
+        action: err is NotFoundException ? null : FilledButton.tonal(onPressed: _load, child: const Text('Try again')),
       );
     }
-    final theme = Theme.of(context);
+    final reading = _preview || readOnly;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 8, 6),
-          child: Row(children: [
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(titleFromPath(_path), style: theme.textTheme.titleLarge, overflow: TextOverflow.ellipsis),
-                // Where the note lives; at the vault root this would only repeat the title.
-                if (_path.contains('/'))
-                  Text(
-                    _path,
-                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-              ]),
-            ),
+        ColumnHeader(
+          number: widget.columnNumber,
+          active: true,
+          path: _path,
+          trailing: [
             SaveStatusChip(
               state: _save,
               readOnly: readOnly,
@@ -521,14 +590,16 @@ class NotePaneState extends ConsumerState<NotePane> {
             if (!readOnly)
               IconButton(
                 key: const Key('toggle-preview'),
-                tooltip: _preview ? 'Edit' : 'Preview',
-                icon: Icon(_preview ? Icons.edit : Icons.visibility),
-                onPressed: () => setState(() => _preview = !_preview),
+                tooltip: _preview ? 'Edit' : 'Read',
+                isSelected: _preview,
+                icon: const Icon(Icons.chrome_reader_mode_outlined),
+                selectedIcon: const Icon(Icons.edit_outlined),
+                onPressed: togglePreview,
               ),
             ...widget.headerActions,
-          ]),
+          ],
         ),
-        const Divider(height: 1),
+        ColumnTitle(title: titleFromPath(_path), compact: widget.compact),
         if (failure != null)
           SyncFailedBar(
             status: failure.failure.status,
@@ -538,20 +609,26 @@ class NotePaneState extends ConsumerState<NotePane> {
             onDiscard: () => unawaited(_discardFailed(failure.isCreate)),
           ),
         Expanded(
-          child: _preview || readOnly
-              ? NotePreview(
-                  vault: widget.vault,
-                  noteFolder: parentFolder(_path),
-                  body: _saver?.text ?? note.body,
-                  isResolved: widget.isResolved,
-                  onWikilink: widget.onWikilink,
-                  onToggleTask: readOnly || _saver == null ? null : _onPreviewToggle,
+          child: reading
+              ? Padding(
+                  // The preview pads itself by 16: line its text up with the title.
+                  padding: EdgeInsets.symmetric(horizontal: widget.compact ? 4 : 12),
+                  child: NotePreview(
+                    vault: widget.vault,
+                    noteFolder: parentFolder(_path),
+                    body: _saver?.text ?? note.body,
+                    isResolved: widget.isResolved,
+                    onWikilink: widget.onWikilink,
+                    peek: widget.peek,
+                    onToggleTask: readOnly || _saver == null ? null : _onPreviewToggle,
+                  ),
                 )
               : Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  padding: EdgeInsets.symmetric(horizontal: widget.compact ? 20 : 28),
                   child: TextField(
                     key: const Key('note-editor'),
                     controller: _text,
+                    focusNode: _editorFocus,
                     // Refused text takes no more edits until it is copied or discarded.
                     readOnly: failure != null,
                     maxLines: null,
@@ -565,17 +642,20 @@ class NotePaneState extends ConsumerState<NotePane> {
                       enabledBorder: InputBorder.none,
                       focusedBorder: InputBorder.none,
                       filled: false,
-                      contentPadding: EdgeInsets.only(top: 16, bottom: 120),
+                      contentPadding: EdgeInsets.only(top: 8, bottom: 120),
                       hintText: 'Start writing…',
                     ),
                     onChanged: (t) => _saver?.edit(t),
                   ),
                 ),
         ),
+        ?widget.footer,
       ],
     );
   }
 }
+
+final _heading = RegExp(r'^(#{1,6})\s+(.+?)\s*#*\s*$');
 
 final _wikilink = RegExp(r'(?<!!)\[\[([^\]\[\n]*)\]\]');
 
@@ -616,34 +696,42 @@ class SaveStatusChip extends StatelessWidget {
     if (s == null) return const SizedBox.shrink();
     if (failed) return _label(context, Icons.error_outline, 'Couldn’t sync', scheme.error);
     return switch (s.status) {
-      AutosaveStatus.saved when waiting => _label(context, Icons.cloud_upload_outlined, 'Waiting to sync', scheme.outline),
+      AutosaveStatus.saved when waiting => _label(
+        context,
+        Icons.cloud_upload_outlined,
+        'Waiting to sync',
+        scheme.outline,
+      ),
       AutosaveStatus.saved => _label(context, Icons.check, 'Saved', scheme.outline),
       AutosaveStatus.dirty => _label(context, Icons.edit_note, 'Unsaved', scheme.outline),
       AutosaveStatus.saving => _label(context, Icons.sync, 'Saving…', scheme.outline),
       AutosaveStatus.conflict => TextButton.icon(
-          key: const Key('save-status'),
-          onPressed: onResolve,
-          icon: Icon(Icons.warning_amber, color: scheme.error),
-          label: Text('Conflict', style: TextStyle(color: scheme.error)),
-        ),
+        key: const Key('save-status'),
+        onPressed: onResolve,
+        icon: Icon(Icons.warning_amber, color: scheme.error),
+        label: Text('Conflict', style: TextStyle(color: scheme.error)),
+      ),
       AutosaveStatus.error => TextButton.icon(
-          key: const Key('save-status'),
-          onPressed: onRetry,
-          icon: Icon(Icons.error_outline, color: scheme.error),
-          label: Text('Error — retry', style: TextStyle(color: scheme.error)),
-        ),
+        key: const Key('save-status'),
+        onPressed: onRetry,
+        icon: Icon(Icons.error_outline, color: scheme.error),
+        label: Text('Not saved — try again', style: TextStyle(color: scheme.error)),
+      ),
     };
   }
 
   Widget _label(BuildContext context, IconData icon, String text, Color color) => Padding(
-        key: const Key('save-status'),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 16, color: color),
-          const SizedBox(width: 4),
-          Text(text, style: TextStyle(color: color)),
-        ]),
-      );
+    key: const Key('save-status'),
+    padding: const EdgeInsets.symmetric(horizontal: 8),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 16, color: color),
+        const SizedBox(width: 4),
+        Text(text, style: TextStyle(color: color)),
+      ],
+    ),
+  );
 }
 
 /// M10: this note's offline text was refused by the server for good. It stays on the
@@ -664,11 +752,11 @@ class SyncFailedBar extends StatelessWidget {
   final VoidCallback onDiscard;
 
   String get _why => switch (status) {
-        403 => 'you can no longer edit this vault',
-        413 => 'it is too large',
-        404 => 'the vault is gone',
-        _ => 'the server refused it',
-      };
+    403 => 'you can no longer edit this vault',
+    413 => 'it is too large',
+    404 => 'the vault is gone',
+    _ => 'the server refused it',
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -678,19 +766,21 @@ class SyncFailedBar extends StatelessWidget {
       key: const Key('sync-failed'),
       color: scheme.errorContainer,
       padding: const EdgeInsets.fromLTRB(20, 8, 8, 8),
-      child: Row(children: [
-        Icon(Icons.error_outline, color: scheme.onErrorContainer),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Text(
-            '$what couldn’t be saved to the server: $_why ($status $code). '
-            'Copy the text to keep it, or discard it.',
-            style: TextStyle(color: scheme.onErrorContainer),
+      child: Row(
+        children: [
+          Icon(Icons.error_outline, color: scheme.onErrorContainer),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              '$what couldn’t be saved to the server: $_why. '
+              'Copy the text to keep it, or discard it.',
+              style: TextStyle(color: scheme.onErrorContainer),
+            ),
           ),
-        ),
-        TextButton(onPressed: onCopy, child: const Text('Copy text')),
-        TextButton(onPressed: onDiscard, child: const Text('Discard')),
-      ]),
+          TextButton(onPressed: onCopy, child: const Text('Copy text')),
+          TextButton(onPressed: onDiscard, child: const Text('Discard')),
+        ],
+      ),
     );
   }
 }

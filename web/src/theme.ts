@@ -15,6 +15,8 @@ export type ThemePrefs = { mode: ThemeMode; accent: string; fontSize: FontSize }
  * tint of the same hue for use on the dark paper (web only).
  */
 export const ACCENTS: readonly Accent[] = [
+  // M13: Cobalt is the default; the earlier six stay so a stored choice is kept.
+  { id: 'cobalt', label: 'Cobalt', light: '#2545D3', dark: '#8FA5FF' },
   { id: 'teal', label: 'Teal', light: '#1F5D77', dark: '#86BFD1' },
   { id: 'blue', label: 'Blue', light: '#2563EB', dark: '#93B4F5' },
   { id: 'green', label: 'Green', light: '#2F7D4F', dark: '#8FCCA5' },
@@ -23,17 +25,18 @@ export const ACCENTS: readonly Accent[] = [
   { id: 'amber', label: 'Amber', light: '#B45309', dark: '#E8B27A' },
 ];
 
+/** M13: Medium is the spec's 17 px body. */
 export const FONT_SIZES: Record<FontSize, { label: string; rem: string }> = {
-  S: { label: 'Small', rem: '1.0625rem' },
-  M: { label: 'Medium', rem: '1.1875rem' },
-  L: { label: 'Large', rem: '1.375rem' },
+  S: { label: 'Small', rem: '0.9375rem' },
+  M: { label: 'Medium', rem: '1.0625rem' },
+  L: { label: 'Large', rem: '1.25rem' },
 };
 
-/** Paper colours; the browser chrome (theme-color) matches the page. */
-const PAPER = { light: '#f5f6f2', dark: '#1a2023' } as const;
+/** The colour behind the columns (M13 `--bg`); the browser chrome (theme-color) matches it. */
+const PAPER = { light: '#E9ECEF', dark: '#0D0F12' } as const;
 
 export const THEME_KEY = 'notes.theme';
-export const DEFAULT_THEME: ThemePrefs = { mode: 'system', accent: 'teal', fontSize: 'M' };
+export const DEFAULT_THEME: ThemePrefs = { mode: 'system', accent: 'cobalt', fontSize: 'M' };
 
 type KV = Pick<Storage, 'getItem' | 'setItem'>;
 

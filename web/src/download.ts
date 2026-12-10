@@ -226,16 +226,16 @@ export function printDocument(bodyHtml: string, title: string, fontUrl: string):
 <title>${escapeHtml(title)}</title>
 <style>
 @font-face {
-  font-family: 'Newsreader Variable';
+  font-family: 'Figtree Variable';
   font-style: normal;
-  font-weight: 200 800;
+  font-weight: 300 900;
   src: url('${fontUrl}') format('woff2-variations');
 }
 @page { margin: 20mm 18mm; }
 html { color: #1b1b1b; background: #fff; }
 body {
   margin: 0;
-  font-family: 'Newsreader Variable', Georgia, 'Times New Roman', serif;
+  font-family: 'Figtree Variable', system-ui, sans-serif;
   font-size: 12pt;
   line-height: 1.55;
   -webkit-print-color-adjust: exact;

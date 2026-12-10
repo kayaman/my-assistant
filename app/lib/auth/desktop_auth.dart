@@ -66,7 +66,7 @@ class DesktopAuthService extends OAuthAuthService {
     try {
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
     } on SocketException catch (e) {
-      throw AuthException('Port $port is busy (${e.osError?.message ?? e.message}). Close other sign-in windows and retry.');
+      throw AuthException('Port $port is busy (${e.osError?.message ?? e.message}). Close other sign-in windows and try again.');
     }
     try {
       final redirectUri = redirectUriFor(server.port);

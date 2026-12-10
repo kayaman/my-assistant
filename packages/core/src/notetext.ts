@@ -3,7 +3,7 @@
  * tasks (M9 tasks view), wikilink rewriting (M9 rename relinks) and templates / daily notes.
  */
 import type { VaultSettings } from './api';
-import { fenceMask, maskInlineCode } from './markdown';
+import { fenceMask, maskInlineCode, splitNoteFrontmatter } from './markdown';
 import { titleFromPath } from './paths';
 
 /* ─────────────────────────────── tasks ─────────────────────────────── */
@@ -199,4 +199,52 @@ export function dailyNotePath(settings: VaultSettings, now: Date): string {
   const name = `${formatDate(now, settings.dailyFormat)}.md`;
   const folder = settings.dailyFolder.replace(/^\/+|\/+$/g, '');
   return folder ? `${folder}/${name}` : name;
+}
+
+/* ─────────────────────────── preview excerpt ─────────────────────────── */
+
+/**
+ * M13 link previews: the start of a note as plain text, at most `max` characters (plus an
+ * ellipsis when cut, on a word boundary). Frontmatter, fenced code, embeds and Markdown
+ * markup (headings, lists, tasks, quotes, emphasis, links) are dropped; whitespace collapses.
+ */
+export function previewExcerpt(markdown: string, max: number): string {
+  const ls = splitNoteFrontmatter(markdown)
+    .body.split('\n')
+    .map((l) => l.replace(/\r$/, ''));
+  const inFence = fenceMask(ls);
+  const kept: string[] = [];
+  ls.forEach((line, i) => {
+    if (inFence[i]) return;
+    // Headings and list items are separate thoughts: end them with a full stop so they do not
+    // run into the next line once newlines collapse.
+    const block = /^\s{0,3}#{1,6}\s|^\s*(?:[-*+]|\d+[.)])\s/.test(line);
+    const plain = line
+      .replace(/^\s{0,3}#{1,6}\s+/, '') // heading marks
+      .replace(/\s#+\s*$/, '') // closing heading marks
+      .replace(/^(\s*>)+\s?/, '') // quotes
+      .replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, '') // bullets and task markers
+      .replace(/^\s*([-*_])(\s*\1){2,}\s*$/, ''); // horizontal rules
+    kept.push(block && plain.trim() && !/[.!?:;…]\s*$/.test(plain) ? `${plain.trimEnd()}.` : plain);
+  });
+  const text = kept
+    .join(' ')
+    .replace(/!\[\[[^\]\n]*\]\]/g, '') // embeds
+    .replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, '') // images
+    .replace(/\[\[([^\][\n]*)\]\]/g, (_m, inner: string) => {
+      const [target = '', alias] = inner.split('|');
+      if (alias?.trim()) return alias.trim();
+      const [name = '', heading] = target.split('#');
+      return heading ? `${name.trim()} › ${heading.trim()}` : name.trim();
+    })
+    .replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1') // links
+    .replace(/\*\*|__|~~|`/g, '')
+    .replace(/(^|[\s(])[*_]([^*_\s][^*_]*?)[*_](?=[\s).,;:!?]|$)/g, '$1$2') // single emphasis
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max + 1);
+  const space = cut.lastIndexOf(' ');
+  const head = space > 0 ? cut.slice(0, space) : text.slice(0, max);
+  return `${head.replace(/[\s.,;:!?-]+$/, '')}…`;
 }

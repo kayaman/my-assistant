@@ -1,0 +1,75 @@
+/**
+ * M13 phone trail strip (52 px): a menu button (the folder drawer), the trail as pills (the
+ * active one filled, kept in view) and a search button (the palette).
+ */
+import type { Trail } from '@notes/core';
+import { useEffect, useRef } from 'react';
+import { Icon } from '../../ui/Icon';
+
+export function TrailStrip({
+  trail,
+  title,
+  menuOpen,
+  onMenu,
+  onSearch,
+  onActivate,
+}: {
+  trail: Trail;
+  title: (id: string) => string;
+  menuOpen: boolean;
+  onMenu: () => void;
+  onSearch: () => void;
+  onActivate: (index: number) => void;
+}) {
+  const activeRef = useRef<HTMLButtonElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when the active pill or the trail changes
+  useEffect(() => {
+    activeRef.current?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
+  }, [trail.active, trail.ids.length]);
+  return (
+    <header className="strip">
+      <button
+        type="button"
+        className="icon-btn strip-btn"
+        aria-label="Folders"
+        aria-expanded={menuOpen}
+        onClick={onMenu}
+      >
+        <Icon name="menu" size={20} />
+      </button>
+      <nav className="strip-pills" aria-label="Trail">
+        {trail.ids.length === 0 ? (
+          <span className="strip-empty">Notes</span>
+        ) : (
+          <ol>
+            {trail.ids.map((id, i) => {
+              const active = i === trail.active;
+              return (
+                <li key={id}>
+                  <button
+                    ref={active ? activeRef : undefined}
+                    type="button"
+                    className={active ? 'pill active' : 'pill'}
+                    aria-current={active ? 'true' : undefined}
+                    onClick={() => onActivate(i)}
+                  >
+                    <span className="pill-num">{i + 1}</span>
+                    <span className="pill-title">{title(id)}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </nav>
+      <button
+        type="button"
+        className="icon-btn strip-btn"
+        aria-label="Go to or do anything"
+        onClick={onSearch}
+      >
+        <Icon name="search" size={20} />
+      </button>
+    </header>
+  );
+}

@@ -7,6 +7,8 @@
 // (no session) instead of writing to a deleted account. The AuthGate then pops every route
 // back to the sign-in screen, which shows the notice.
 import 'package:flutter/material.dart';
+
+import '../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
@@ -70,7 +72,7 @@ class _DeleteAccountScreenState extends ConsumerState<DeleteAccountScreen> {
         if (e is ApiException && e.code == 'confirm_mismatch') {
           _error = "That email doesn't match your account.";
         } else {
-          _error = 'Could not delete your account (${e is ApiException ? e.code : e}). Try again.';
+          _error = couldnt('delete your account', e);
           _retryable = true;
         }
       });
@@ -92,9 +94,9 @@ class _DeleteAccountScreenState extends ConsumerState<DeleteAccountScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('Could not load your account (${error is ApiException ? error.code : error}).'),
+              Text(couldnt('load your account', error)),
               const SizedBox(height: 12),
-              FilledButton(onPressed: () => ref.invalidate(meProvider), child: const Text('Retry')),
+              FilledButton(onPressed: () => ref.invalidate(meProvider), child: const Text('Try again')),
             ],
           ),
         ),
@@ -178,7 +180,7 @@ class _DeleteAccountScreenState extends ConsumerState<DeleteAccountScreen> {
                 if (_retryable)
                   Align(
                     alignment: Alignment.centerLeft,
-                    child: TextButton(onPressed: _busy || !matches ? null : _delete, child: const Text('Retry')),
+                    child: TextButton(onPressed: _busy || !matches ? null : _delete, child: const Text('Try again')),
                   ),
               ],
               const SizedBox(height: 24),

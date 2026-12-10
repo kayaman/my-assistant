@@ -1,5 +1,6 @@
-import '@fontsource-variable/newsreader/opsz.css';
-import '@fontsource-variable/newsreader/opsz-italic.css';
+import '@fontsource-variable/figtree/wght.css';
+import '@fontsource-variable/figtree/wght-italic.css';
+import '@fontsource-variable/bricolage-grotesque/wght.css';
 import './styles/app.css';
 import './styles/editor.css';
 import './styles/power.css';

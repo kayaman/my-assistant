@@ -11,6 +11,7 @@ import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
 import 'package:notes_app/offline/offline_store.dart';
 import 'package:notes_app/providers.dart';
+import 'package:notes_app/workspace/trail/trail_state.dart';
 import 'package:notes_app/workspace/workspace_screen.dart';
 
 class MockApi extends Mock implements NotesApi {}
@@ -54,7 +55,7 @@ Future<void> pump(WidgetTester tester) async {
   addTearDown(tester.view.reset);
   container = ProviderContainer(
     overrides: [
-      apiProvider.overrideWithValue(api),
+      apiProvider.overrideWithValue(api), rowMenuButtonsProvider.overrideWithValue(true),
       offlineStorageProvider.overrideWithValue(storage),
       openDownloadProvider.overrideWithValue((url) async {
         downloads.add(url);

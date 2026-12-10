@@ -14,7 +14,7 @@ import { ddb, TABLE } from '../db/client';
 import { vaultLive } from '../db/guards';
 import { type Key, keys, noteObjectKey } from '../db/keys';
 import { BUCKET, getBody, putBody, s3 } from '../db/s3';
-import { canceledAt, isTxConflict, type TxItem, transact } from '../db/tx';
+import { canceledAt, isTxConflict, type TxItem, transact, txRetry } from '../db/tx';
 import { HttpError } from '../http';
 import {
   ancestorFolders,
@@ -527,6 +527,37 @@ export async function saveNote(
     updatedBy: sub,
     ...(cur.publicToken ? { publicToken: cur.publicToken } : {}),
   };
+}
+
+/** Attempts of moveNote when the note keeps changing (or the vault is busy) underneath. */
+export const MOVE_ATTEMPTS = 5;
+
+/**
+ * M12: moves (or re-cases) note `id` to `newPath` with its current body. It is saveNote's
+ * rename path, so the path lock swaps, the version goes up (clients refetch), and history,
+ * search and the relink of [[path links]] follow. On version_conflict or busy it re-reads and
+ * tries again, up to MOVE_ATTEMPTS. A note already at exactly `newPath` is answered unchanged.
+ * 404 note_not_found when it is gone (trashed meanwhile), 409 path_taken on a clash.
+ */
+export async function moveNote(
+  v: string,
+  sub: string,
+  id: string,
+  newPath: string,
+): Promise<NoteMeta> {
+  for (let attempt = 1; ; attempt++) {
+    const cur = await getNoteItem(v, id);
+    if (cur.path === newPath) return toMeta(cur);
+    const body = await getBody(noteObjectKey(v, id), cur.s3VersionId);
+    try {
+      return await saveNote(v, sub, id, cur.version, { body, path: newPath });
+    } catch (err) {
+      const retry =
+        err instanceof HttpError && (err.error === 'version_conflict' || err.error === 'busy');
+      if (!retry || attempt >= MOVE_ATTEMPTS) throw err;
+      await txRetry.sleep(txRetry.delay(attempt));
+    }
+  }
 }
 
 // ---- history ----

@@ -229,13 +229,20 @@ describe('McpFn', () => {
     }
   });
 
-  it('may enqueue index work, nothing else (no Lambda invokes, no Cognito admin, no purges)', () => {
+  it('may enqueue index work and start folder moves, nothing else (no Cognito admin, no purges)', () => {
     const [queueId] = byLogicalId(t, 'AWS::SQS::Queue', 'IndexQueue');
     expect(actionsOn('McpFn', queueId)).toContain('sqs:SendMessage');
     const [purgeId] = byLogicalId(t, 'AWS::SQS::Queue', 'PurgeQueue');
     expect(actionsOn('McpFn', purgeId)).toEqual([]);
     const actions = actionsOf('McpFn');
-    expect(actions.some((a) => a.startsWith('lambda:'))).toBe(false);
+    // M12 move_folder: invoking MoveFn is the only Lambda permission (m12-stack.test.ts).
+    const [moveId] = byLogicalId(t, 'AWS::Lambda::Function', 'MoveFn');
+    for (const s of statementsOf('McpFn').filter((x) =>
+      [x.Action].flat().some((a) => a.startsWith('lambda:')),
+    )) {
+      expect([s.Action].flat()).toEqual(['lambda:InvokeFunction']);
+      expect(JSON.stringify(s.Resource)).toContain(moveId);
+    }
     expect(actions.some((a) => a.startsWith('cognito-idp:'))).toBe(false);
   });
 });

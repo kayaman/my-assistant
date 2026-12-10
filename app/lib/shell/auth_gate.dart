@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../auth/auth.dart';
 import '../offline/offline_store.dart';
 import '../providers.dart';
+import '../workspace/trail/trail_state.dart';
 import '../settings/app_settings.dart';
 import 'home.dart';
 import 'sign_in_screen.dart';
@@ -71,6 +72,9 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       // Local vault overrides (settings, pins) belong to the previous session.
       ref.invalidate(vaultSettingsOverrideProvider);
       ref.invalidate(pinsOverrideProvider);
+      // The open columns and read modes (M13) belong to the previous session too.
+      ref.invalidate(trailProvider);
+      ref.invalidate(readModeProvider);
       _session(s);
     }
     setState(() => _state = s);

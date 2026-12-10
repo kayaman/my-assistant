@@ -49,7 +49,7 @@ import {
   type WriteResult,
 } from '../api';
 import { clearDraft, type Draft, stashDraft, takeDraft } from '../drafts';
-import { wantedFiles } from './attachments';
+import { prunePins, remapPins, wantedFiles } from './attachments';
 import { isNetworkError } from './net';
 import { nextToReplay, noteIdOf, UNDO_GRACE_MS } from './outbox';
 import type {
@@ -603,8 +603,27 @@ export class SyncEngine {
       for (const noteId of drop) this.emitNote({ kind: 'gone', vaultId, noteId });
       changed = true;
     }
-    if (res.kind === 'tree') await store.putTree(vaultId, res.tree, res.etag);
+    if (res.kind === 'tree') {
+      await store.putTree(vaultId, res.tree, res.etag);
+      await this.dropGonePins(vaultId);
+    }
     if (changed) await this.emitTree(vaultId);
+  }
+
+  /**
+   * M12: a pinned folder that is no longer in the tree (moved or deleted on another device)
+   * stops being kept. The vault pin ('') always stays.
+   */
+  private async dropGonePins(vaultId: string): Promise<void> {
+    const { store } = this.deps;
+    const pinned = await store.getPinned(vaultId);
+    if (!pinned.some((p) => p !== '')) return;
+    const tree = await this.readTree(vaultId);
+    if (!tree) return;
+    const kept = prunePins(pinned, tree);
+    if (kept.length === pinned.length) return;
+    await store.setPinned(vaultId, kept);
+    this.emitFiles(vaultId);
   }
 
   // ---------------------------------------------------------------- push
@@ -1270,6 +1289,31 @@ export class SyncEngine {
     await this.deps.store.queueFolder(vaultId, 'rmdir', p);
     await this.queued(vaultId);
     return 'queued';
+  }
+
+  /**
+   * M12: send what waits before a folder move (the server moves what it holds). True when
+   * nothing unsent is left for the vault; refused entries don't count, they are never sent.
+   */
+  async flush(vaultId: string): Promise<boolean> {
+    await this.sync();
+    return !(await this.vaultQueued(vaultId));
+  }
+
+  /**
+   * M12: this device moved folder `from` to `to` (the job is done). The pins under `from`
+   * follow it before the new tree is pulled, so its attachments stay held; then a sync.
+   */
+  async folderMoved(vaultId: string, from: string, to: string): Promise<void> {
+    const { store } = this.deps;
+    const pinned = await store.getPinned(vaultId);
+    const next = remapPins(pinned, from, to);
+    if (next.some((p, i) => p !== pinned[i])) {
+      await store.setPinned(vaultId, next);
+      this.emitFiles(vaultId);
+    }
+    this.lastPulled.delete(vaultId);
+    await this.sync();
   }
 
   /** The note has text that hasn't reached the server (deleting it would discard it). */
