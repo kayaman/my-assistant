@@ -87,6 +87,7 @@ describe('tools/list', () => {
       'list_tasks',
       'list_prompts',
       'run_prompt',
+      'read_attachment',
     ];
     const writes = [
       'create_note',

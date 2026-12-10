@@ -1,9 +1,14 @@
 /**
- * The files a saved prompt embeds (`![[name]]`) travel with it to Claude: images Claude can
- * read go inline as image content, text files as embedded text resources, and anything else
- * (PDFs, archives, big files) as a link that downloads it for URL_TTL seconds. A response stays
- * well under Lambda's 6 MB payload limit: inline bytes stop at INLINE_TOTAL_BYTES and the
- * rest falls back to links.
+ * Attachments over MCP. A file reaches Claude in one of four ways, chosen by fileKind:
+ * - images Claude reads (PNG, JPEG, GIF, WebP): an image block;
+ * - text files: an embedded text resource;
+ * - anything else (PDF, Word, archives…): an embedded blob resource, base64 bytes;
+ * - too big for one response: a resource_link to `notes://vaults/{vault}/files/{id}` plus a
+ *   short-lived download URL. The file can still be read whole with read_attachment or
+ *   resources/read on its own when it fits MAX_READ_BYTES.
+ * Saved prompts send the files they embed (`![[name]]`) along this way; the read_attachment
+ * tool and resources/read (resources.ts) read one file. A response stays under Lambda's 6 MB
+ * payload limit: base64 grows bytes by a third.
  */
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { embedNames, type FileMeta, parentFolder, resolveEmbed } from '@notes/core';
@@ -11,23 +16,36 @@ import { fileObjectKey } from '../db/keys';
 import { BUCKET, s3 } from '../db/s3';
 import { listFiles, signedFileUrl, URL_TTL } from '../repo/files';
 
-/** Largest image sent inline. */
-export const INLINE_IMAGE_BYTES = 2_500_000;
-/** Largest text file sent inline. */
-export const INLINE_TEXT_BYTES = 200_000;
-/** All inline files of one prompt together (before base64). */
+/** Largest file sent whole in one read (read_attachment, resources/read). */
+export const MAX_READ_BYTES = 4_000_000;
+/** All files of one prompt sent inline together; the rest are links. */
 export const INLINE_TOTAL_BYTES = 3_500_000;
-/** At most this many files are attached; more embeds are listed as left out. */
+/** Text files above this are sent as bytes (blob), not text. */
+export const MAX_TEXT_BYTES = 1_000_000;
+/** At most this many files are attached to a prompt; more embeds are listed as left out. */
 export const MAX_PROMPT_FILES = 10;
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-const TEXT_TYPES = /^(text\/|application\/(json|xml|yaml|x-yaml|toml|javascript|typescript))/;
+const TEXT_TYPES =
+  /^(text\/|application\/(json|xml|yaml|x-yaml|toml|javascript|typescript|x-sh|sql|csv))/;
 const TEXT_EXT = /\.(md|markdown|txt|csv|tsv|json|ya?ml|toml|xml|html?|css|js|ts|tsx|py|sql|sh)$/i;
 
-export type PromptBlock =
+export type FileBlock =
   | { type: 'image'; data: string; mimeType: string }
   | { type: 'resource'; resource: { uri: string; mimeType: string; text: string } }
+  | { type: 'resource'; resource: { uri: string; mimeType: string; blob: string } }
+  | {
+      type: 'resource_link';
+      uri: string;
+      name: string;
+      mimeType: string;
+      size: number;
+      description: string;
+    }
   | { type: 'text'; text: string };
+
+/** Kept for callers that only care about prompt content. */
+export type PromptBlock = FileBlock;
 
 export type AttachedFile = Pick<FileMeta, 'id' | 'name' | 'folder' | 'size' | 'contentType'>;
 
@@ -39,6 +57,20 @@ export type PromptFiles = {
   /** Embeds past MAX_PROMPT_FILES. */
   leftOut: number;
 };
+
+export const fileUri = (vaultId: string, fileId: string) =>
+  `notes://vaults/${encodeURIComponent(vaultId)}/files/${encodeURIComponent(fileId)}`;
+
+/** `notes://vaults/{vault}/files/{id}` → its parts; anything else → undefined. */
+export function parseFileUri(uri: string): { vaultId: string; fileId: string } | undefined {
+  const m = /^notes:\/\/vaults\/([^/]+)\/files\/([^/?#]+)$/.exec(uri);
+  if (!m?.[1] || !m[2]) return undefined;
+  try {
+    return { vaultId: decodeURIComponent(m[1]), fileId: decodeURIComponent(m[2]) };
+  } catch {
+    return undefined;
+  }
+}
 
 /** Which ready files of the vault the prompt at `path` embeds. */
 export function pickPromptFiles(
@@ -62,16 +94,18 @@ export function pickPromptFiles(
   return { files, missing, leftOut };
 }
 
-/** How a file goes to Claude, by type and size, given the inline bytes still free. */
-export function fileKind(f: AttachedFile, budget: number): 'image' | 'text' | 'link' {
-  const type = f.contentType.toLowerCase().split(';')[0]?.trim() ?? '';
-  if (IMAGE_TYPES.has(type) && f.size <= INLINE_IMAGE_BYTES && f.size <= budget) return 'image';
-  const texty = TEXT_TYPES.test(type) || TEXT_EXT.test(f.name);
-  if (texty && f.size <= INLINE_TEXT_BYTES && f.size <= budget) return 'text';
-  return 'link';
+const baseType = (f: AttachedFile) => f.contentType.toLowerCase().split(';')[0]?.trim() ?? '';
+
+/** How a file goes to Claude, by type and size, given the bytes still free in the response. */
+export function fileKind(f: AttachedFile, budget: number): 'image' | 'text' | 'blob' | 'link' {
+  if (f.size > budget) return 'link';
+  if (IMAGE_TYPES.has(baseType(f))) return 'image';
+  const texty = TEXT_TYPES.test(baseType(f)) || TEXT_EXT.test(f.name);
+  if (texty && f.size <= MAX_TEXT_BYTES) return 'text';
+  return 'blob';
 }
 
-const human = (n: number) =>
+export const human = (n: number) =>
   n < 1024
     ? `${n} B`
     : n < 1024 * 1024
@@ -86,55 +120,85 @@ async function readBytes(vaultId: string, id: string): Promise<Uint8Array> {
   return (Body as { transformToByteArray(): Promise<Uint8Array> }).transformToByteArray();
 }
 
-/** The vault's ready files, for pickPromptFiles. */
+/** The vault's ready files. */
 export async function readyFiles(vaultId: string): Promise<AttachedFile[]> {
   return (await listFiles(vaultId)).filter((f) => f.status === 'ready');
+}
+
+/**
+ * One file as content: the block itself and a line saying how it was sent. `budget`: the
+ * bytes it may use inline; past it, a resource_link and a download URL.
+ */
+export async function fileBlock(
+  vaultId: string,
+  f: AttachedFile,
+  budget: number,
+): Promise<{ block: FileBlock; kind: ReturnType<typeof fileKind>; line: string }> {
+  const kind = fileKind(f, budget);
+  const uri = fileUri(vaultId, f.id);
+  const mimeType = f.contentType || 'application/octet-stream';
+  const label = `${f.name} (${mimeType}, ${human(f.size)})`;
+  if (kind === 'link') {
+    const url = await signedFileUrl(vaultId, f, true);
+    const whole =
+      f.size <= MAX_READ_BYTES
+        ? `read it with read_attachment (file id ${f.id})`
+        : `too big to read here (over ${human(MAX_READ_BYTES)})`;
+    return {
+      kind,
+      block: {
+        type: 'resource_link',
+        uri,
+        name: f.name,
+        mimeType,
+        size: f.size,
+        description: `Attachment ${f.name}; ${whole}.`,
+      },
+      line: `- ${label}: not included; ${whole}, or download it within ${URL_TTL / 60} minutes at ${url}`,
+    };
+  }
+  const bytes = Buffer.from(await readBytes(vaultId, f.id));
+  if (kind === 'image') {
+    return {
+      kind,
+      block: { type: 'image', data: bytes.toString('base64'), mimeType },
+      line: `- ${label}: image below`,
+    };
+  }
+  if (kind === 'text') {
+    return {
+      kind,
+      block: { type: 'resource', resource: { uri, mimeType, text: bytes.toString('utf8') } },
+      line: `- ${label}: text below`,
+    };
+  }
+  return {
+    kind,
+    block: { type: 'resource', resource: { uri, mimeType, blob: bytes.toString('base64') } },
+    line: `- ${label}: file below (${mimeType}, base64)`,
+  };
 }
 
 /**
  * The content blocks for a prompt's files: a short text block naming them (and any embed that
  * was not found), then one block per file. No files and nothing missing: no blocks.
  */
-export async function promptFileBlocks(
-  vaultId: string,
-  picked: PromptFiles,
-): Promise<PromptBlock[]> {
+export async function promptFileBlocks(vaultId: string, picked: PromptFiles): Promise<FileBlock[]> {
   const { files, missing, leftOut } = picked;
   if (!files.length && !missing.length) return [];
   let budget = INLINE_TOTAL_BYTES;
-  const blocks: PromptBlock[] = [];
+  const blocks: FileBlock[] = [];
   const lines: string[] = [];
   for (const f of files) {
-    const kind = fileKind(f, budget);
-    const label = `${f.name} (${f.contentType || 'unknown type'}, ${human(f.size)})`;
-    if (kind === 'link') {
-      const url = await signedFileUrl(vaultId, f, true);
-      lines.push(`- ${label}: not inline; download it within ${URL_TTL / 60} minutes at ${url}`);
-      continue;
-    }
-    budget -= f.size;
-    const bytes = await readBytes(vaultId, f.id);
-    if (kind === 'image') {
-      blocks.push({
-        type: 'image',
-        data: Buffer.from(bytes).toString('base64'),
-        mimeType: f.contentType,
-      });
-      lines.push(`- ${label}: image below`);
-    } else {
-      blocks.push({
-        type: 'resource',
-        resource: {
-          uri: `notes://${vaultId}/files/${encodeURIComponent(f.name)}`,
-          mimeType: f.contentType || 'text/plain',
-          text: Buffer.from(bytes).toString('utf8'),
-        },
-      });
-      lines.push(`- ${label}: text below`);
-    }
+    const { block, kind, line } = await fileBlock(vaultId, f, budget);
+    // Text can grow when escaped in JSON (newlines, quotes): it counts double.
+    if (kind !== 'link') budget -= kind === 'text' ? f.size * 2 : f.size;
+    blocks.push(block);
+    lines.push(line);
   }
   for (const m of missing) lines.push(`- ${m}: embedded, but no such file in the vault`);
-  if (leftOut)
+  if (leftOut) {
     lines.push(`- ${leftOut} more embedded file(s) left out (at most ${MAX_PROMPT_FILES})`);
+  }
   return [{ type: 'text', text: `Files attached to this prompt:\n${lines.join('\n')}` }, ...blocks];
 }
