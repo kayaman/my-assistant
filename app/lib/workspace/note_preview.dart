@@ -116,12 +116,21 @@ class NotePreview extends StatelessWidget {
       // Built after the whole document was generated, so the count is final.
       final task = toggle != null && boxes.count == tasks.length ? tasks[i] : null;
       final icon = Icon(checked ? Icons.check_box : Icons.check_box_outline_blank, size: 20);
-      if (task == null) return Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: icon);
-      return InkWell(
-        key: const ValueKey('task-box'),
-        customBorder: const CircleBorder(),
-        onTap: () => toggle!(task.line, task.text, checked),
-        child: Padding(padding: const EdgeInsets.all(2), child: icon),
+      if (task == null) {
+        return Semantics(
+          checked: checked,
+          child: Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: icon),
+        );
+      }
+      return Semantics(
+        checked: checked,
+        label: task.text,
+        child: InkWell(
+          key: const ValueKey('task-box'),
+          customBorder: const CircleBorder(),
+          onTap: () => toggle!(task.line, task.text, checked),
+          child: Padding(padding: const EdgeInsets.all(2), child: icon),
+        ),
       );
     }));
   }
