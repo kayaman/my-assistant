@@ -9,6 +9,7 @@ import '../../api/api.dart';
 import '../../api/models.dart';
 import '../../core/notetext.dart';
 import '../../providers.dart';
+import '../../workspace/skeleton.dart' show EmptyState;
 
 final tasksProvider = FutureProvider.autoDispose.family<List<VaultTask>, (String, TaskStatus)>(
   (ref, k) => ref.watch(apiProvider).tasks(k.$1, status: k.$2),
@@ -144,16 +145,17 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                 AsyncData(:final value) when value.isEmpty => ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.all(32),
-                        child: Text(
-                          switch (_status) {
-                            TaskStatus.open => 'No open tasks. Add one with “- [ ] something” in any note.',
-                            TaskStatus.done => 'No finished tasks yet.',
-                            TaskStatus.all => 'No tasks yet. Add one with “- [ ] something” in any note.',
-                          },
-                          textAlign: TextAlign.center,
-                        ),
+                      EmptyState(
+                        scroll: false,
+                        icon: Icons.checklist,
+                        title: switch (_status) {
+                          TaskStatus.open => 'No open tasks',
+                          TaskStatus.done => 'No finished tasks yet',
+                          TaskStatus.all => 'No tasks yet',
+                        },
+                        message: _status == TaskStatus.done
+                            ? 'Tick a task in any note and it shows up here.'
+                            : 'Add one with “- [ ] something” in any note.',
                       ),
                     ],
                   ),

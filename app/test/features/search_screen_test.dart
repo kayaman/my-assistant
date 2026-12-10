@@ -53,7 +53,7 @@ void main() {
     verify(() => api.search('v1', 'ab', limit: any(named: 'limit'))).called(1);
     verifyNever(() => api.search('v1', 'a', limit: any(named: 'limit')));
     await tester.pumpAndSettle();
-    expect(find.text('No matching notes.'), findsOneWidget);
+    expect(find.text('No matching notes'), findsOneWidget);
   });
 
   testWidgets('blank or whitespace queries never call the API', (tester) async {

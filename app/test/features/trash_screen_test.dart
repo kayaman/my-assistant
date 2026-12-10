@@ -88,6 +88,6 @@ void main() {
   testWidgets('an empty trash says so', (tester) async {
     when(() => api.trash('v1')).thenAnswer((_) async => const Trash(notes: [], files: []));
     await pump(tester, editorVault);
-    expect(find.textContaining('The trash is empty.'), findsOneWidget);
+    expect(find.text('The trash is empty'), findsOneWidget);
   });
 }
