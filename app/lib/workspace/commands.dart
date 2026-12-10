@@ -33,6 +33,7 @@ class CommandCtx {
     this.themeMode = ThemeMode.system,
     this.apple = false,
     this.newNote,
+    this.newPrompt,
     this.newFromTemplate,
     this.newFolder,
     this.daily,
@@ -94,6 +95,9 @@ class CommandCtx {
 
   // Create.
   final VoidCallback? newNote;
+
+  /// A note in Prompts/ from the starter text.
+  final VoidCallback? newPrompt;
   final VoidCallback? newFromTemplate;
   final VoidCallback? newFolder;
   final VoidCallback? daily;
@@ -247,6 +251,11 @@ _Spec _theme(ThemeMode mode, String name) => _cmd(
 final List<_Spec> _registry = [
   _cmd('newNote', 'New note', CommandGroup.create,
       keywords: ['create', 'add'], needs: (c) => c.newNote, when: (c) => c.canEdit, run: (c) => c.newNote?.call()),
+  _cmd('newPrompt', 'New prompt', CommandGroup.create,
+      keywords: ['create', 'add', 'template', 'saved prompt'],
+      needs: (c) => c.newPrompt,
+      when: (c) => c.canEdit,
+      run: (c) => c.newPrompt?.call()),
   _cmd('newFromTemplate', 'New note from template…', CommandGroup.create,
       keywords: ['create', 'template'],
       needs: (c) => c.newFromTemplate,

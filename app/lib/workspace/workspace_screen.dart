@@ -2,6 +2,7 @@
 // column to the right, so the path of thought stays visible. Desktop (>= 1200): rail, folder
 // panel, spines and two open columns; tablet (700-1199): one open column; phone: a trail strip
 // and one column. Port of web/src/workspace/Workspace.tsx; trail rules in core/trail.dart.
+import '../core/prompts.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -535,7 +536,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     String? createdId;
     await showPromptDialog(
       context,
-      title: template == null ? 'New note' : 'New note from “${template.title}”',
+      title: template != null
+          ? 'New note from “${template.title}”'
+          : isPromptPath('$folder/x')
+              ? 'New prompt'
+              : 'New note',
       label: 'Name',
       initial: 'Untitled',
       hint: folder.isEmpty ? null : 'In $folder',
@@ -550,7 +555,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         } on InvalidPathException {
           return 'That isn’t a valid name.';
         }
-        final body = template == null ? null : applyTemplate(template.body, now: DateTime.now(), title: name);
+        final body = template != null
+            ? applyTemplate(template.body, now: DateTime.now(), title: name)
+            : isPromptPath(path)
+                ? newPromptBody
+                : null;
         try {
           final note = await _createNote(path, body: body);
           _refreshTree();
@@ -1516,6 +1525,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       themeMode: ref.read(settingsProvider).themeMode,
       apple: isApplePlatform,
       newNote: () => _newNote(''),
+      newPrompt: () => _newNote(promptsFolder),
       newFromTemplate: _newFromTemplate,
       newFolder: () => _newFolder(''),
       daily: _openDaily,

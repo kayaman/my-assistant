@@ -4,6 +4,9 @@ import {
   parentFolder as dirname,
   emptyTrail,
   folderContents,
+  isPromptPath,
+  NEW_PROMPT_BODY,
+  PROMPTS_FOLDER,
   roleAtLeast,
   titleFromPath,
   trailActivate,
@@ -64,6 +67,7 @@ import { HistoryDrawer } from './HistoryDrawer';
 import { InstallIosDialog } from './InstallIosDialog';
 import { MoveToFolderDialog } from './MoveToFolderDialog';
 import { type NoteController, NotePane } from './NotePane';
+import { PromptPanel } from './PromptPanel';
 import { PublishDialog, publicUrl } from './PublishDialog';
 import { QuickSwitcher } from './QuickSwitcher';
 import { SettingsDialog } from './SettingsDialog';
@@ -411,10 +415,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     else if (outcome === 'failed') setToast('Sharing isn’t available in this browser.');
   };
 
-  const newNote = (folder: string) =>
-    void createNoteAt(folder ? `${folder}/Untitled.md` : 'Untitled.md', '', true).catch((e) =>
-      alertError(e),
-    );
+  // A new note in Prompts/ starts from the prompt starter text.
+  const newNote = (folder: string) => {
+    const path = folder ? `${folder}/Untitled.md` : 'Untitled.md';
+    const body = isPromptPath(path) ? NEW_PROMPT_BODY : '';
+    void createNoteAt(path, body, true).catch((e) => alertError(e));
+  };
 
   // M13: a stack of up to three toasts; errors stay until dismissed.
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -668,8 +674,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               if (engine) await engine.createFolder(vaultId, p);
               else await api.createFolder(vaultId, { path: p });
             },
-            restoreFile: async (f) =>
-              onRestoredFile(await api.restoreTrashedFile(vaultId, f.id)),
+            restoreFile: async (f) => onRestoredFile(await api.restoreTrashedFile(vaultId, f.id)),
           })
             .catch(alertError)
             .finally(() => {
@@ -1195,6 +1200,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       theme: theme.mode,
       vaultCount: me.vaults.length,
       newNote: () => newNote(noteFolder),
+      newPrompt: () => newNote(isPromptPath(`${noteFolder}/x`) ? noteFolder : PROMPTS_FOLDER),
       newFolder: () => setDialog({ kind: 'newFolder', parent: noteFolder }),
       daily: () => void dailyRef.current(),
       rename: () => setDialog({ kind: 'move' }),
@@ -1496,6 +1502,19 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           onMeta={onMeta}
           onOpenNote={(nid) => openNote(nid, { from: index })}
           editorExtensions={m13.editorExtensions}
+          aboveEditor={
+            currentMeta && isPromptPath(currentMeta.path) && currentMeta.id === noteId ? (
+              <PromptPanel
+                key={noteId}
+                title={currentMeta.title}
+                body={text}
+                noteFolder={noteFolderOf(currentMeta.path)}
+                files={files.files ?? []}
+                asFile={files.asFile}
+                notify={setToast}
+              />
+            ) : undefined
+          }
           onMissing={() => {
             if (trashingRef.current === noteId) return;
             errorToast('That note no longer exists.');

@@ -3,6 +3,8 @@
 // by note id, so switching notes disposes this state, which flushes pending text. Every way
 // of leaving the note (another note, back, All vaults, closing the app) first runs
 // [NotePaneState.confirmLeave] or the exit check, so unsaved text is never dropped silently.
+import '../core/prompts.dart';
+import 'prompt_panel.dart';
 import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 
@@ -600,6 +602,17 @@ class NotePaneState extends ConsumerState<NotePane> {
           ],
         ),
         ColumnTitle(title: titleFromPath(_path), compact: widget.compact),
+        // Saved prompts: fill in and use. Open in read mode; folded while editing, where the
+        // keyboard needs the room.
+        if (isPromptPath(_path))
+          PromptPanel(
+            key: ValueKey('prompt:$_noteId:$reading'),
+            vaultId: widget.vault.id,
+            title: titleFromPath(_path),
+            body: _saver?.text ?? note.body,
+            noteFolder: parentFolder(_path),
+            initiallyExpanded: reading,
+          ),
         if (failure != null)
           SyncFailedBar(
             status: failure.failure.status,

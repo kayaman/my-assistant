@@ -25,13 +25,14 @@ export const seed: SeedVault[] = [
     id: 'personal',
     name: 'Personal',
     role: 'owner',
-    folders: ['Journal', 'Projects', 'Projects/Notes app', 'Reading', 'Templates'],
+    folders: ['Journal', 'Projects', 'Projects/Notes app', 'Prompts', 'Reading', 'Templates'],
     settings: { dailyTemplate: 'Templates/Daily.md' },
     pins: ['Projects/Notes app.md'],
     published: [['Projects/Notes app.md', 'demo-notes-app']],
     files: [
       ['Projects/Notes app', 'diagram.png', 'image/png', STRIPES_PNG],
       ['', 'readme.txt', 'text/plain', btoa('An attachment at the vault root.\n')],
+      ['Prompts', 'house-style.md', 'text/markdown', btoa('Short sentences. No jargon.\n')],
     ],
     trashed: [
       ['Old ideas.md', 'Things I no longer need.\n\n- [ ] Learn the banjo', 'u-ana', 3],
@@ -115,6 +116,11 @@ Options are listed in \`web/src/conflict.ts\`. Back to [[Notes app]].
 
 ## Actions
 - [ ] `,
+      ],
+      [
+        'Prompts/Cover letter.md',
+        `Write a cover letter for the {{role}} role at {{company}}, dated {{date}}.
+Keep it under 250 words and follow ![[house-style.md]].`,
       ],
       [
         'Reading/Reading list.md',

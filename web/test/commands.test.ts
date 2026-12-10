@@ -23,6 +23,7 @@ function full(over: Partial<CommandContext> = {}): CommandContext {
     theme: 'system',
     vaultCount: 2,
     newNote: cb(),
+    newPrompt: cb(),
     newFolder: cb(),
     daily: cb(),
     rename: cb(),
@@ -56,6 +57,7 @@ describe('command registry', () => {
   it('lists every action of the spec, in registry order, for an editor online', () => {
     expect(ids(full())).toEqual([
       'newNote',
+      'newPrompt',
       'newFolder',
       'daily',
       'rename',
@@ -104,7 +106,15 @@ describe('command registry', () => {
 
   it('hides editing actions from viewers', () => {
     const v = ids(full({ role: 'viewer' }));
-    for (const id of ['newNote', 'newFolder', 'rename', 'moveTo', 'trash', 'importVault']) {
+    for (const id of [
+      'newNote',
+      'newPrompt',
+      'newFolder',
+      'rename',
+      'moveTo',
+      'trash',
+      'importVault',
+    ]) {
       expect(v).not.toContain(id);
     }
     // Viewers can still pin, read history, export and open the daily note.

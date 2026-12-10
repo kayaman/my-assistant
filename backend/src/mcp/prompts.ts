@@ -7,24 +7,28 @@
  * goes back to the caller's Claude, which follows it.
  */
 import { INVALID_PARAMS, type McpServer, ProtocolError } from '@modelcontextprotocol/server';
-import { applyTemplate, frontmatterField, splitNoteFrontmatter } from '@notes/core';
+import {
+  fillPrompt,
+  frontmatterField,
+  PROMPTS_FOLDER,
+  promptArgs,
+  splitNoteFrontmatter,
+} from '@notes/core';
 import { titleFromPath } from '../lib/parse';
 import { getTree } from '../repo/folders';
 import { getNoteItem, readNote } from '../repo/notes';
 import { listVaults } from '../repo/users';
 import { gateConnection } from './connections';
+import { pickPromptFiles, promptFileBlocks, readyFiles } from './promptFiles';
 import { ToolError } from './resolve';
 import { mcpHooks, utcFields } from './tools';
 
-/** The folder whose notes are prompts (any case). */
-export const PROMPTS_FOLDER = 'Prompts';
+export { PROMPTS_FOLDER, promptArgs };
 /** At most this many prompts are listed. */
 export const MAX_PROMPTS = 100;
 /** Prompt bodies are cut at this many characters. */
 export const MAX_PROMPT_CHARS = 100_000;
 
-const BUILT_INS = new Set(['date', 'time', 'title']);
-const PLACEHOLDER = /\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g;
 const quoted = (s: string) => JSON.stringify(s);
 
 export type PromptEntry = {
@@ -58,16 +62,6 @@ function baseName(path: string): string | undefined {
   if (!path.toLowerCase().startsWith(prefix)) return undefined;
   const rest = path.slice(prefix.length).replace(/\.md$/i, '');
   return slug(rest.split('/').join('-')) || undefined;
-}
-
-/** Argument names in order of first use, built-ins left out. */
-export function promptArgs(text: string): string[] {
-  const out: string[] = [];
-  for (const m of text.matchAll(PLACEHOLDER)) {
-    const name = m[1] ?? '';
-    if (!BUILT_INS.has(name.toLowerCase()) && !out.includes(name)) out.push(name);
-  }
-  return out;
 }
 
 function describe(front: string[], text: string): string {
@@ -137,13 +131,19 @@ export async function collectPrompts(sub: string, vaultId?: string): Promise<Pro
 
 /** The text handed to Claude: a header saying what to do, then the filled-in prompt. */
 export function renderPrompt(p: PromptEntry, values: Record<string, string>, now: Date): string {
-  const filled = p.text.replace(PLACEHOLDER, (m, name: string) => {
-    if (BUILT_INS.has(name.toLowerCase())) return m;
-    const v = values[name];
-    return v?.trim() ? v : `[${name}: not given, ask the user]`;
+  const text = fillPrompt(p.text, values, {
+    now: utcFields(now),
+    title: p.title,
+    missing: (name) => `[${name}: not given, ask the user]`,
   });
-  const text = applyTemplate(filled, { now: utcFields(now), title: p.title });
   return `Saved prompt ${quoted(p.name)} from vault ${quoted(p.vaultName)} (${p.path}). Follow it now. [[links]] in it are notes in that vault; read them with read_note when needed.\n\n${text}`;
+}
+
+/** The filled-in prompt text, then the files it embeds (promptFiles.ts). */
+export async function promptContent(p: PromptEntry, values: Record<string, string>) {
+  const text = { type: 'text' as const, text: renderPrompt(p, values, mcpHooks.now()) };
+  const picked = pickPromptFiles(p.text, p.path, await readyFiles(p.vaultId));
+  return [text, ...(await promptFileBlocks(p.vaultId, picked))];
 }
 
 /**
@@ -209,17 +209,10 @@ export function registerPromptHandlers(
       if (err instanceof ToolError) throw new ProtocolError(INVALID_PARAMS, err.message);
       throw err;
     }
+    const blocks = await promptContent(p, req.params.arguments ?? {});
     return {
       description: p.description,
-      messages: [
-        {
-          role: 'user' as const,
-          content: {
-            type: 'text' as const,
-            text: renderPrompt(p, req.params.arguments ?? {}, mcpHooks.now()),
-          },
-        },
-      ],
+      messages: blocks.map((content) => ({ role: 'user' as const, content })),
     };
   });
 }

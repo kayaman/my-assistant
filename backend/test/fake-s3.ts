@@ -60,7 +60,13 @@ export function fakeBucket(s3: AwsClientStub<S3Client>): FakeBucket {
           $metadata: { httpStatusCode: 304 },
         });
       }
-      return { Body: { transformToString: async () => v.body }, ETag: etag(v) };
+      return {
+        Body: {
+          transformToString: async () => v.body,
+          transformToByteArray: async () => new Uint8Array(Buffer.from(v.body, 'utf8')),
+        },
+        ETag: etag(v),
+      };
     },
   );
   s3.on(HeadObjectCommand).callsFake((input: { Key: string }) => {

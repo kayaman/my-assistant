@@ -12,7 +12,9 @@ import {
   type Job,
   type Note,
   type NoteMeta,
+  parentFolder,
   pathKey,
+  promptFileNames,
   roleAtLeast,
   toggleTaskLine,
 } from '@notes/core';
@@ -37,7 +39,9 @@ import { listVaults } from '../repo/users';
 import { settingsOf } from '../repo/vaults';
 import { MAX_LIMIT, searchVault } from '../search/query';
 import { listTasks } from '../search/tasks';
-import { collectPrompts, pickPrompt, renderPrompt } from './prompts';
+import { readAttachment } from './attachments';
+import type { PromptBlock } from './promptFiles';
+import { collectPrompts, pickPrompt, promptContent } from './prompts';
 import {
   ACCOUNT_DELETED,
   noteIdAtPath,
@@ -64,7 +68,7 @@ export const MAX_LIST_NOTES = 2_000;
 /** Attempts of append_to_note / set_task when the note keeps changing underneath. */
 export const WRITE_ATTEMPTS = 3;
 
-type Result = { content: { type: 'text'; text: string }[]; isError?: boolean };
+type Result = { content: ({ type: 'text'; text: string } | PromptBlock)[]; isError?: boolean };
 
 const ok = (data: unknown): Result => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
 const fail = (text: string): Result => ({ content: [{ type: 'text', text }], isError: true });
@@ -267,6 +271,7 @@ export function registerTools(server: McpServer, sub: string): void {
             path: p.path,
             description: p.description,
             arguments: p.args,
+            files: promptFileNames(p.text),
           })),
         });
       }),
@@ -295,7 +300,30 @@ export function registerTools(server: McpServer, sub: string): void {
       run('run_prompt', async () => {
         const vr = vault ? await resolveVault(sub, vault, 'viewer') : undefined;
         const p = pickPrompt(await collectPrompts(sub, vr?.id), name);
-        return { content: [{ type: 'text', text: renderPrompt(p, values ?? {}, mcpHooks.now()) }] };
+        return { content: await promptContent(p, values ?? {}) };
+      }),
+  );
+
+  server.registerTool(
+    'read_attachment',
+    {
+      title: 'Read an attachment',
+      description:
+        'Returns a file attached in a vault (uploaded next to the notes and embedded as ![[name]]): images as images, text files as text, other files (PDF, Word, …) as their bytes (base64, with their MIME type). Use it for the files a saved prompt or note embeds. "file" is the file id, its path in the vault ("Prompts/cv.pdf") or its name as written in the embed; pass "note" to resolve a bare name the way that note\'s embed does (its folder first).',
+      inputSchema: z.object({
+        vault: vaultArg,
+        file: z.string().min(1).describe('File id, path in the vault, or name as in ![[name]].'),
+        note: noteArg
+          .optional()
+          .describe('The note or prompt that embeds the file, to resolve a bare name.'),
+      }),
+      annotations: READ,
+    },
+    ({ vault, file, note }) =>
+      run('read_attachment', async () => {
+        const vr = await resolveVault(sub, vault, 'viewer');
+        const folder = note ? parentFolder((await resolveNote(vr, note)).path) : '';
+        return { content: await readAttachment(vr, file, folder) };
       }),
   );
 

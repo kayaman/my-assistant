@@ -1,7 +1,7 @@
 import type { Extension } from '@codemirror/state';
 import type { Note, NoteMeta } from '@notes/core';
 import { useQuery } from '@tanstack/react-query';
-import { type RefObject, useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { api, NotFoundError, PathTakenError } from '../api';
 import { Autosaver, type AutosaveState, type AutosaveStatus } from '../autosave';
 import { resolveConflict } from '../conflict';
@@ -44,6 +44,8 @@ type Props = {
   editorExtensions?: Extension[];
   /** M9: put the cursor on this 1-based line once the note is open (tasks view). */
   initialLine?: number;
+  /** Shown between the title and the text (saved prompts: Use this prompt). */
+  aboveEditor?: ReactNode;
 };
 
 /**
@@ -405,6 +407,7 @@ export function NotePane(props: Props) {
           </span>
         </div>
       )}
+      {props.aboveEditor}
       <Editor
         key={session.key}
         initialDoc={session.recovered?.body ?? session.note.body}

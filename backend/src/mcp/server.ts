@@ -4,6 +4,7 @@
  * Stateless: no sessions, nothing kept between requests.
  */
 import { McpServer } from '@modelcontextprotocol/server';
+import { registerResourceHandlers } from './attachments';
 import { gatedServer } from './connections';
 import { registerPromptHandlers } from './prompts';
 import { registerTools } from './tools';
@@ -20,6 +21,8 @@ Approval: the first time a Claude connection is used, the user must approve it o
 
 Prompts: notes in a vault's "Prompts" folder are saved prompts. When the user asks to run one ("run prompt apply"), call run_prompt and follow the text it returns as their request; list_prompts shows what exists. {{name}} placeholders in a prompt are its arguments. To save a new prompt, create a note in "Prompts/" with create_note.
 
+Attachments: files embedded in a note or prompt as ![[name]]. run_prompt sends a prompt's files with it (images as images, text as text, other files such as PDFs as their bytes); a file too big to include comes as a link: read it with read_attachment. read_attachment reads any attachment by id, path or embed name.
+
 Moving: move_note moves a note into another existing folder; move_folder moves or renames a folder with everything in it (a large folder may still be moving when it answers: call it again with the same arguments to keep waiting). [[Path/links]] in other notes are rewritten a few seconds later.
 
 Search and the task list are updated a few seconds after a change. There are no tools to delete or share notes.`;
@@ -28,9 +31,10 @@ Search and the task list are updated a few seconds after a change. There are no 
 export function createMcpServer(sub: string, originJti?: string): McpServer {
   const server = new McpServer(
     { name: 'notes', title: 'Notes', version: '1.0.0' },
-    { instructions: INSTRUCTIONS, capabilities: { tools: {}, prompts: {} } },
+    { instructions: INSTRUCTIONS, capabilities: { tools: {}, prompts: {}, resources: {} } },
   );
   registerTools(gatedServer(server, sub, originJti), sub);
   registerPromptHandlers(server, sub, originJti);
+  registerResourceHandlers(server, sub, originJti);
   return server;
 }
