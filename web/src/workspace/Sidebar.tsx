@@ -95,6 +95,11 @@ export function pinItem(pin: FolderPin, what: 'folder' | 'vault' = 'folder'): Me
 export type FolderEdit = {
   onMove: (path: string) => void;
   onRename: (path: string) => void;
+  onNewNote?: (path: string) => void;
+  /** Delete the folder; one that isn't empty goes to the trash with what it holds. */
+  onDelete?: (path: string) => void;
+  /** Nothing inside: deleting it needs no server (the sync engine queues it offline). */
+  empty?: boolean;
   busy?: boolean;
 };
 
@@ -112,6 +117,9 @@ export function folderMenuItems(
     edit?.busy && !offline ? { ...item, disabled: true as const, hint: FOLDER_MOVE_BUSY } : item;
   const structure: MenuItem[] = edit
     ? [
+        ...(edit.onNewNote
+          ? [{ label: 'New note here', onSelect: () => edit.onNewNote?.(path) }]
+          : []),
         waits(
           onlineOnly({ label: 'Rename folder…', onSelect: () => edit.onRename(path) }, offline),
         ),
@@ -126,6 +134,17 @@ export function folderMenuItems(
     ...(structure.length && download.length ? [{ separator: true as const }] : []),
     ...download,
     ...(pin ? [{ separator: true as const }, pinItem(pin)] : []),
+    ...(edit?.onDelete
+      ? [
+          { separator: true as const },
+          waits(
+            onlineOnly(
+              { label: 'Delete folder…', danger: true, onSelect: () => edit.onDelete?.(path) },
+              offline && !edit.empty,
+            ),
+          ),
+        ]
+      : []),
   ];
 }
 
@@ -641,7 +660,7 @@ function TreeItem({
           <span className="tree-label">{node.name}</span>
         </a>
         {noteMenu ? (
-          <span className="row-actions note-actions">
+          <span className="row-more note-actions">
             <Menu
               label={`Actions for note ${node.name}`}
               button={<Icon name="more" size={14} />}
@@ -651,7 +670,7 @@ function TreeItem({
           </span>
         ) : (
           edit && (
-            <span className="row-actions note-actions">
+            <span className="row-more note-actions">
               <Menu
                 label={`Actions for note ${node.name}`}
                 button={<Icon name="more" size={14} />}
@@ -675,6 +694,9 @@ function TreeItem({
     edit && {
       onMove: () => edit.onMoveItem(folderItem),
       onRename: edit.onRenameFolder,
+      onNewNote,
+      onDelete: onDeleteFolder,
+      empty: node.children.length === 0,
       busy: edit.busy,
     },
   );
@@ -701,38 +723,27 @@ function TreeItem({
             {node.name}
           </span>
         </button>
-        {(canEdit || menuItems.length > 0) && (
+        {canEdit && (
           <span className="row-actions">
-            {canEdit && (
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={`New note in ${node.name}`}
-                title="New note here"
-                onClick={() => onNewNote(node.path)}
-              >
-                <Icon name="plus" size={14} />
-              </button>
-            )}
-            {canEdit && node.children.length === 0 && (
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={`Delete empty folder ${node.name}`}
-                title="Delete folder"
-                onClick={() => onDeleteFolder(node.path)}
-              >
-                <Icon name="trash" size={14} />
-              </button>
-            )}
-            {menuItems.length > 0 && (
-              <Menu
-                label={`Actions for folder ${node.name}`}
-                button={<Icon name="more" size={14} />}
-                items={menuItems}
-                align="end"
-              />
-            )}
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`New note in ${node.name}`}
+              title="New note here"
+              onClick={() => onNewNote(node.path)}
+            >
+              <Icon name="plus" size={14} />
+            </button>
+          </span>
+        )}
+        {menuItems.length > 0 && (
+          <span className="row-more">
+            <Menu
+              label={`Actions for folder ${node.name}`}
+              button={<Icon name="more" size={14} />}
+              items={menuItems}
+              align="end"
+            />
           </span>
         )}
       </div>
@@ -826,7 +837,7 @@ function FileRow({
         <span className="tree-label">{file.name}</span>
       </button>
       {menu && (
-        <span className="row-actions note-actions">
+        <span className="row-more note-actions">
           <Menu
             label={`Actions for attachment ${file.name}`}
             button={<Icon name="more" size={14} />}

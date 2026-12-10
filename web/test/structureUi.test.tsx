@@ -390,7 +390,8 @@ describe('structure changes offline', () => {
     await render(engine, '/v/v');
     const add = byLabel('New folder');
     expect(add?.disabled).toBe(false);
-    const del = byLabel('Delete empty folder Empty');
+    await click(byLabel('Actions for folder Empty'));
+    const del = byText('Delete folder…');
     expect(del?.disabled).toBe(false);
     await click(del);
     await click(byText('Delete folder'));

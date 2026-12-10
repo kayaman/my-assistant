@@ -263,7 +263,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
   }
 
   /// The folder menu at a long press.
-  Future<void> _showFolderMenu(String folder, Offset position) async {
+  Future<void> _showFolderMenu(String folder, Offset position, {required bool empty}) async {
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
     final local = overlay.globalToLocal(position);
     final picked = await showMenu<_FolderAction>(
@@ -274,7 +274,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
         overlay.size.width - local.dx,
         overlay.size.height - local.dy,
       ),
-      items: _folderItems(folder),
+      items: _folderItems(folder, empty: empty),
     );
     if (picked != null) _onFolderAction(folder, picked);
   }
@@ -289,7 +289,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
     _FolderAction.keepOffline => widget.onKeepOffline?.call(folder, !(widget.attachments?.marked(folder) ?? false)),
   };
 
-  List<PopupMenuEntry<_FolderAction>> _folderItems(String folder) => [
+  List<PopupMenuEntry<_FolderAction>> _folderItems(String folder, {required bool empty}) => [
     if (widget.canEdit) ...[
       const PopupMenuItem(value: _FolderAction.newNote, child: Text('New note here')),
       // Folders are made and removed offline too (M11a).
@@ -297,11 +297,23 @@ class _NoteTreeViewState extends State<NoteTreeView> {
       // A move or rename is one server job (M12): online only.
       if (widget.onMoveFolder != null) _onlineItem(_FolderAction.move, 'Move to folder…'),
       if (widget.onRenameFolder != null) _onlineItem(_FolderAction.rename, 'Rename folder…'),
-      const PopupMenuItem(value: _FolderAction.delete, child: Text('Delete folder')),
       const PopupMenuDivider(),
     ],
     _onlineItem(_FolderAction.download, 'Download folder (.zip)'),
     if (widget.attachments != null && widget.onKeepOffline != null) _keepOfflineItem(folder),
+    if (widget.canEdit) ...[
+      const PopupMenuDivider(),
+      // An empty folder goes offline too (queued, M11a); one with notes or files in it
+      // sends them to the trash, which needs the server.
+      PopupMenuItem(
+        value: _FolderAction.delete,
+        enabled: empty || widget.online,
+        child: Text(
+          empty || widget.online ? 'Delete folder…' : 'Delete folder… ($onlineOnlyHint)',
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+      ),
+    ],
   ];
 
   /// A folder action that needs the server: off, with the hint, while offline.
@@ -329,7 +341,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
                   key: ValueKey('folder-menu:${node.path}'),
                   tooltip: 'Folder actions',
                   onSelected: (a) => _onFolderAction(node.path, a),
-                  itemBuilder: (_) => _folderItems(node.path),
+                  itemBuilder: (_) => _folderItems(node.path, empty: node.children.isEmpty),
                 )
               : null,
           children: [for (final c in node.children) _node(context, c, depth + 1)],
@@ -340,7 +352,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
           Icons.folder_outlined,
           tile,
           enabled: widget.online,
-          onMenu: (at) => _showFolderMenu(node.path, at),
+          onMenu: (at) => _showFolderMenu(node.path, at, empty: node.children.isEmpty),
           menuHeader: 56,
         );
         return _canDrag ? _target(node.path, dragged) : dragged;

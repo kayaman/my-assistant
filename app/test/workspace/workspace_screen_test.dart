@@ -662,16 +662,25 @@ void main() {
     verify(() => api.deleteNote('v1', 'n3')).called(1);
   });
 
-  testWidgets('deleting a non-empty folder explains why it failed', (tester) async {
-    when(() => api.deleteFolder('v1', 'Projects')).thenThrow(ApiException(409, 'folder_not_empty'));
+  testWidgets('deleting a folder with notes in it trashes them, then the folder, with Undo', (tester) async {
+    when(() => api.deleteNote('v1', 'n2', version: 5)).thenAnswer((_) async => const Deleted());
+    when(() => api.deleteFolder('v1', 'Projects')).thenAnswer((_) async {});
+    when(() => api.restoreNote('v1', 'n2')).thenAnswer((_) async => plan);
+    when(() => api.createFolder('v1', 'Projects')).thenThrow(ApiException(409, 'path_taken'));
     await pumpWorkspace(tester, editorVault);
     await tester.tap(find.byKey(const ValueKey('folder-menu:Projects')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete folder'));
+    await tester.tap(find.text('Delete folder…'));
     await tester.pumpAndSettle();
+    expect(find.text('“Projects” and everything in it go to the trash: 1 note.'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, 'Delete folder'));
     await tester.pumpAndSettle();
-    expect(find.text('Folder not empty'), findsOneWidget);
+    verify(() => api.deleteNote('v1', 'n2', version: 5)).called(1);
+    verify(() => api.deleteFolder('v1', 'Projects')).called(1);
+    expect(find.text('Moved “Projects” to the trash.'), findsOneWidget);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    verify(() => api.restoreNote('v1', 'n2')).called(1);
   });
 
   testWidgets('new note creates it in the vault root and opens it', (tester) async {

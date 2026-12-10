@@ -1,3 +1,5 @@
+import type { NoteMeta, Tree, TreeFile } from './api';
+
 /**
  * Vault path rules. Paths are vault-relative, '/'-separated, with no leading
  * or trailing slash. Case is preserved; uniqueness is decided by `pathKey`.
@@ -79,4 +81,28 @@ export function checkFolderMove(from: string, to: string): 'invalid_path' | unde
   if (from === to) return 'invalid_path';
   if (pathKey(from) === pathKey(to)) return undefined;
   return isUnderFolder(to, from) ? 'invalid_path' : undefined;
+}
+
+/**
+ * Everything deleting `folder` takes with it: the notes and files at any depth, and the
+ * folder with its subfolders (also those only implied by a path), deepest first so each is
+ * empty by the time it is deleted. Case-insensitive, like the server.
+ */
+export function folderContents(
+  tree: Tree,
+  folder: string,
+): { notes: NoteMeta[]; files: TreeFile[]; folders: string[] } {
+  const notes = tree.notes.filter((n) => isUnderFolder(n.path, folder));
+  const files = (tree.files ?? []).filter((f) => isUnderFolder(f.folder, folder));
+  const seen = new Map<string, string>();
+  const add = (p: string) => {
+    if (p && isUnderFolder(p, folder) && !seen.has(pathKey(p))) seen.set(pathKey(p), p);
+  };
+  add(folder);
+  for (const f of tree.folders) add(f);
+  for (const n of notes) for (const a of ancestorFolders(n.path)) add(a);
+  for (const f of files) for (const a of [...ancestorFolders(f.folder), f.folder]) add(a);
+  const depth = (p: string) => p.split('/').length;
+  const folders = [...seen.values()].sort((a, b) => depth(b) - depth(a) || a.localeCompare(b));
+  return { notes, files, folders };
 }

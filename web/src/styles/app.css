@@ -685,6 +685,21 @@ kbd {
   width: 1.6rem;
   height: 1.6rem;
 }
+/* The ⋯ menu beside every note, folder and attachment: always there, quiet until pointed at. */
+.row-more {
+  display: flex;
+  color: var(--ink-2);
+}
+.row-more .icon-btn,
+.row-more > * > button {
+  width: 1.6rem;
+  height: 1.6rem;
+}
+.tree-row:hover .row-more,
+.tree-row-li:hover > .row-more,
+.row-more:focus-within {
+  color: var(--ink);
+}
 /* M12: a note row's menu sits over the end of its link (a menu can't live inside <a>). */
 .tree-row-li {
   position: relative;
@@ -694,9 +709,6 @@ kbd {
   top: 50%;
   right: 0.15rem;
   transform: translateY(-50%);
-}
-.tree-row-li:hover > .note-actions {
-  opacity: 1;
 }
 .tree-row-li:has(> .note-actions) > .tree-row.note {
   padding-right: 1.9rem;

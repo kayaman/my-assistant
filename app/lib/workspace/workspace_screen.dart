@@ -44,6 +44,7 @@ import 'note_actions.dart';
 import 'note_pane.dart';
 import 'note_tree.dart';
 import 'command_sheet.dart';
+import 'folder_delete.dart';
 import 'commands.dart';
 import 'error_text.dart';
 import 'peek_sheet.dart' show peekExcerpt;
@@ -1271,37 +1272,102 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     }
   }
 
+  /// Deletes a folder with what it holds: notes and attachments go to the trash (Undo puts
+  /// them back), then the folders. A note changed meanwhile, or with edits not yet sent,
+  /// stays, and so does the folder holding it.
   Future<void> _deleteFolder(String path) async {
+    final tree = ref.read(treeProvider(_vault.id)).value;
+    final contents = folderContents(tree ?? const Tree(folders: [], notes: []), path);
     final ok = await showConfirmDialog(
       context,
       title: 'Delete folder?',
-      message: 'The empty folder “$path” will be removed.',
+      message: folderDeleteSummary(contents),
       confirmLabel: 'Delete folder',
       danger: true,
     );
     if (!ok) return;
     final sync = _sync;
+    final api = _api;
+    final vaultId = _vault.id;
+    await _pane?.flush();
+    final FolderTrashResult r;
     try {
-      // Through the sync engine: offline it is queued and hidden at once (M11a).
-      if (sync != null) {
-        await sync.deleteFolder(path);
-      } else {
-        await _api.deleteFolder(_vault.id, path);
-      }
+      r = await trashFolder(
+        contents,
+        trashNote: (n) async {
+          final isOpen = n.id == _openId;
+          final version = isOpen ? (_pane?.version ?? n.version) : n.version;
+          if (!isOpen && (sync?.hasUnsentText(n.id) ?? false)) return false;
+          _trashing = n.id;
+          try {
+            final w = sync != null ? await sync.trash(n.id, version) : await api.deleteNote(vaultId, n.id, version: version);
+            if (w is Conflict) return false;
+          } finally {
+            if (_trashing == n.id) _trashing = null;
+          }
+          if (isOpen) _pane?.discard();
+          if (_trail.ids.contains(n.id)) _closeNote(n.id);
+          ref.read(settingsProvider.notifier).forgetRecent(vaultId, n.id);
+          return true;
+        },
+        trashFile: (f) => api.deleteFile(vaultId, f.id),
+        deleteFolder: (p) async {
+          if (sync != null) {
+            await sync.deleteFolder(p);
+          } else {
+            await api.deleteFolder(vaultId, p);
+          }
+        },
+      );
+    } catch (e) {
       _refreshTree();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      if (e.status == 409) {
-        await showMessageDialog(
-          context,
-          title: 'Folder not empty',
-          message: '“$path” isn’t empty. Move or delete its notes first.',
-        );
-        _refreshTree();
-      } else {
-        _toast(couldnt('delete the folder', e));
-      }
+      if (mounted) _toast(couldnt('delete the folder', e));
+      return;
     }
+    _refreshTree();
+    ref.invalidate(filesProvider(vaultId));
+    if (!mounted) return;
+    final name = path.split('/').last;
+    if (r.kept.isNotEmpty) {
+      final what = r.kept.length == 1 ? '“${r.kept.first.title}”' : '${r.kept.length} notes';
+      _toast('Kept $what in “$name”: changed meanwhile or not yet synced. The rest went to the trash.');
+    }
+    if (r.notes.isEmpty && r.files.isEmpty) {
+      if (r.folderGone && r.kept.isEmpty) _toast('Deleted “$name”.');
+      return;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Moved “$name” to the trash.'),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () async {
+              try {
+                await restoreFolderContents(
+                  notes: r.notes,
+                  files: r.files,
+                  folders: contents.folders,
+                  restoreNote: (n) => api.restoreNote(vaultId, n.id),
+                  createFolder: (p) async {
+                    if (sync != null) {
+                      await sync.createFolder(p);
+                    } else {
+                      await api.createFolder(vaultId, p);
+                    }
+                  },
+                  restoreFile: (f) => api.restoreFile(vaultId, f.id),
+                );
+              } catch (e) {
+                if (mounted) _toast(couldnt('restore the folder', e));
+              }
+              _refreshTree();
+              ref.invalidate(filesProvider(vaultId));
+            },
+          ),
+        ),
+      );
   }
 
   /* ── navigation ── */
