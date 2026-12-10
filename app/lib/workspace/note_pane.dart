@@ -606,13 +606,17 @@ class NotePaneState extends ConsumerState<NotePane> {
           ),
         Expanded(
           child: reading
-              ? NotePreview(
-                  vault: widget.vault,
-                  noteFolder: parentFolder(_path),
-                  body: _saver?.text ?? note.body,
-                  isResolved: widget.isResolved,
-                  onWikilink: widget.onWikilink,
-                  onToggleTask: readOnly || _saver == null ? null : _onPreviewToggle,
+              ? Padding(
+                  // The preview pads itself by 16: line its text up with the title.
+                  padding: EdgeInsets.symmetric(horizontal: widget.compact ? 4 : 12),
+                  child: NotePreview(
+                    vault: widget.vault,
+                    noteFolder: parentFolder(_path),
+                    body: _saver?.text ?? note.body,
+                    isResolved: widget.isResolved,
+                    onWikilink: widget.onWikilink,
+                    onToggleTask: readOnly || _saver == null ? null : _onPreviewToggle,
+                  ),
                 )
               : Padding(
                   padding: EdgeInsets.symmetric(horizontal: widget.compact ? 20 : 28),

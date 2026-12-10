@@ -62,18 +62,18 @@ class _TapAnywhereState extends State<_TapAnywhere> {
 
   @override
   Widget build(BuildContext context) => Listener(
-        onPointerDown: (e) => _down = e.position,
-        onPointerMove: (e) {
-          final d = _down;
-          if (d != null && (e.position - d).distance > kTouchSlop) _down = null;
-        },
-        onPointerUp: (_) {
-          if (_down != null) widget.onTap();
-          _down = null;
-        },
-        onPointerCancel: (_) => _down = null,
-        child: widget.child,
-      );
+    onPointerDown: (e) => _down = e.position,
+    onPointerMove: (e) {
+      final d = _down;
+      if (d != null && (e.position - d).distance > kTouchSlop) _down = null;
+    },
+    onPointerUp: (_) {
+      if (_down != null) widget.onTap();
+      _down = null;
+    },
+    onPointerCancel: (_) => _down = null,
+    child: widget.child,
+  );
 }
 
 /// The column number, in Bricolage; accent-coloured on the active column.
@@ -244,12 +244,15 @@ class _ReadColumnState extends State<ReadColumn> {
         if (path.isNotEmpty) ColumnTitle(title: titleFromPath(path), compact: widget.compact),
         Expanded(
           child: note != null
-              ? NotePreview(
-                  vault: widget.vault,
-                  noteFolder: parentFolder(note.path),
-                  body: note.body,
-                  isResolved: widget.isResolved,
-                  onWikilink: widget.onWikilink,
+              ? Padding(
+                  padding: EdgeInsets.symmetric(horizontal: widget.compact ? 4 : 12),
+                  child: NotePreview(
+                    vault: widget.vault,
+                    noteFolder: parentFolder(note.path),
+                    body: note.body,
+                    isResolved: widget.isResolved,
+                    onWikilink: widget.onWikilink,
+                  ),
                 )
               : err == null
               ? const NoteSkeleton()

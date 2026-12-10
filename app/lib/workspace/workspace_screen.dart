@@ -1173,7 +1173,13 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
   ///
   /// [column]: the menu in an active column's header (History, Go to heading; on phones
   /// Focus and Close column too).
-  NoteActionsMenu _noteMenu(NoteMeta meta, List<String> pins, {bool column = false, bool tree = false}) {
+  NoteActionsMenu _noteMenu(
+    NoteMeta meta,
+    List<String> pins, {
+    bool column = false,
+    bool tree = false,
+    bool icon = false,
+  }) {
     final free = !(_sync?.isBlocked(meta.id) ?? false);
     final online = _online && !isTempId(meta.id);
     return NoteActionsMenu(
@@ -1188,7 +1194,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       column: column,
       history: online,
       focusAndClose: column && _layout == TrailLayout.phone,
-      icon: column ? const Icon(Icons.more_horiz) : null,
+      icon: column || icon ? const Icon(Icons.more_horiz) : null,
       onSelected: (a) => _onNoteAction(meta, a),
     );
   }
@@ -1225,7 +1231,9 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     return PopupMenuButton<_VaultAction>(
       tooltip: 'Vault menu',
       icon: Icon(rail ? Icons.more_horiz : Icons.more_vert),
-      style: rail ? IconButton.styleFrom(fixedSize: const Size(44, 44)) : null,
+      style: rail
+          ? IconButton.styleFrom(fixedSize: const Size(44, 44), foregroundColor: NotesTokens.of(context).muted)
+          : null,
       onSelected: _onVaultAction,
       itemBuilder: (_) => [
         // M11b: Files works offline too (the files kept on this device).
@@ -1413,7 +1421,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
 
   /// The folder panel: vault name, new note, pins and recent, the tree (M12 drag and drop,
   /// row menus) and tags. [newNoteButton]: phones show the floating button instead.
-  Widget _sidebar(bool online, {bool newNoteButton = true, List<Widget> top = const []}) {
+  Widget _sidebar(bool online, {bool newNoteButton = true, bool showName = true, List<Widget> top = const []}) {
     final treeAsync = ref.watch(treeProvider(_vault.id));
     final pins = ref.pins(_vault);
     final recentIds = ref.watch(settingsProvider.select((s) => s.recentIn(_vault.id)));
@@ -1499,11 +1507,14 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
           child: Row(
             children: [
               Expanded(
-                child: Text(
-                  _vault.name,
-                  style: display(theme.textTheme.titleLarge, size: 20, weight: 700).copyWith(color: t.ink),
-                  overflow: TextOverflow.ellipsis,
-                ),
+                child: showName
+                    ? Text(
+                        _vault.name,
+                        style: display(theme.textTheme.titleLarge, size: 20, weight: 700).copyWith(color: t.ink),
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    // Phones: the app bar names the vault already.
+                    : Text('Notes and folders', style: theme.textTheme.labelLarge?.copyWith(color: t.muted)),
               ),
               PopupMenuButton<String>(
                 key: const Key('tree-more'),
@@ -1704,7 +1715,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
             icon: const Icon(Icons.edit_outlined, size: 20),
             onPressed: () => _activate(i),
           ),
-          if (meta != null) _noteMenu(meta, pins),
+          if (meta != null) _noteMenu(meta, pins, icon: true),
           close,
         ],
       ),
@@ -1954,6 +1965,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         appBar: empty || _focus
             ? (empty
                   ? AppBar(
+                      titleSpacing: 16,
                       title: Text(_vault.name),
                       actions: [
                         IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: _openCommands),
@@ -1995,7 +2007,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
               ?banner,
               Expanded(
                 child: empty
-                    ? _sidebar(online, newNoteButton: false)
+                    ? _sidebar(online, newNoteButton: false, showName: false)
                     : _column(trail, trail.active, compact: true, online: online),
               ),
             ],

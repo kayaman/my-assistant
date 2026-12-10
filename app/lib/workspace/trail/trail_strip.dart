@@ -1,5 +1,6 @@
 // M13, phones: the trail as a strip of pills on top ("1 Reading list › 2 Architecture"),
 // the active one filled; a menu button (folders drawer) at the left, search at the right.
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
@@ -42,7 +43,8 @@ class _TrailStripState extends State<TrailStrip> {
   @override
   void didUpdateWidget(TrailStrip old) {
     super.didUpdateWidget(old);
-    if (old.active != widget.active || old.titles.length != widget.titles.length) _keepActiveInView();
+    // Titles change too (the tree loads after the strip): pill widths move the active one.
+    if (old.active != widget.active || !listEquals(old.titles, widget.titles)) _keepActiveInView();
   }
 
   @override
@@ -81,18 +83,23 @@ class _TrailStripState extends State<TrailStrip> {
           children: [
             IconButton(tooltip: 'Open navigation menu', icon: const Icon(Icons.menu), onPressed: widget.onMenu),
             Expanded(
-              child: ListView.separated(
+              // At most 12 pills: built all at once, so the active one can always be scrolled to.
+              child: SingleChildScrollView(
                 controller: _scroll,
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(vertical: 10),
-                itemCount: widget.titles.length,
-                separatorBuilder: (_, _) => Center(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
-                    child: ExcludeSemantics(child: Icon(Icons.chevron_right, size: 16, color: t.muted)),
-                  ),
+                child: Row(
+                  children: [
+                    for (var i = 0; i < widget.titles.length; i++) ...[
+                      if (i > 0)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: ExcludeSemantics(child: Icon(Icons.chevron_right, size: 16, color: t.muted)),
+                        ),
+                      _pill(context, i, t),
+                    ],
+                  ],
                 ),
-                itemBuilder: (context, i) => _pill(context, i, t),
               ),
             ),
             IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: widget.onSearch),
