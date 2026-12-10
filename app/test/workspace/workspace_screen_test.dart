@@ -12,6 +12,7 @@ import 'package:notes_app/features/links/backlinks_panel.dart';
 import 'package:notes_app/features/download/file_saver.dart';
 import 'package:notes_app/features/links/tags_panel.dart';
 import 'package:notes_app/providers.dart';
+import 'package:notes_app/workspace/trail/trail_state.dart';
 import 'package:notes_app/workspace/workspace_screen.dart';
 
 import '../features/fake_saver.dart';
@@ -71,7 +72,7 @@ Future<void> pumpWorkspace(WidgetTester tester, VaultSummary vault,
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(ProviderScope(
-    overrides: [apiProvider.overrideWithValue(api), ...overrides],
+    overrides: [apiProvider.overrideWithValue(api), rowMenuButtonsProvider.overrideWithValue(true), ...overrides],
     retry: (_, _) => null,
     child: MaterialApp(home: WorkspaceScreen(vault: vault)),
   ));
@@ -80,6 +81,14 @@ Future<void> pumpWorkspace(WidgetTester tester, VaultSummary vault,
 
 Future<void> openNote(WidgetTester tester, String title) async {
   await tester.tap(find.text(title).first);
+  await tester.pumpAndSettle();
+}
+
+/// Pick [label] in the active column's menu.
+Future<void> openColumnMenu(WidgetTester tester, String label) async {
+  await tester.tap(find.descendant(of: find.byKey(const Key('open-note-menu')), matching: find.byTooltip('Note actions')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(label));
   await tester.pumpAndSettle();
 }
 
@@ -193,7 +202,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(ProviderScope(
-      overrides: [apiProvider.overrideWithValue(api)],
+      overrides: [apiProvider.overrideWithValue(api), rowMenuButtonsProvider.overrideWithValue(true)],
       retry: (_, _) => null,
       child: MaterialApp(
         home: Builder(
@@ -242,6 +251,10 @@ void main() {
     await tester.tapAt(const Offset(5, 5)); // dismiss the conflict dialog: stays in conflict
     await tester.pumpAndSettle();
     expect(find.text('Conflict'), findsOneWidget);
+    // "Linked from 1 note" at the bottom of the column opens to list it.
+    expect(find.text('Linked from 1 note'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('linked-from-toggle')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('backlink-n3')));
     await tester.pumpAndSettle();
     expect(find.text('Discard unsaved changes to Ideas?'), findsOneWidget);
@@ -367,7 +380,7 @@ void main() {
     final show = ValueNotifier(true);
     addTearDown(show.dispose);
     await tester.pumpWidget(ProviderScope(
-      overrides: [apiProvider.overrideWithValue(api)],
+      overrides: [apiProvider.overrideWithValue(api), rowMenuButtonsProvider.overrideWithValue(true)],
       retry: (_, _) => null,
       child: MaterialApp(
         home: ValueListenableBuilder<bool>(
@@ -685,38 +698,45 @@ void main() {
     expect(find.text('Todo'), findsOneWidget);
   });
 
-  testWidgets('narrow layout puts the tree in a drawer', (tester) async {
+  testWidgets('phones show the tree, then one column with the trail strip; back returns to the tree',
+      (tester) async {
     await pumpWorkspace(tester, editorVault, size: const Size(600, 900));
-    expect(find.text('Todo'), findsNothing);
-    await tester.tap(find.byTooltip('Open navigation menu'));
-    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('trail-strip')), findsNothing);
+    expect(find.byKey(const Key('new-note-fab')), findsOneWidget);
     await openNote(tester, 'Todo');
     expect(find.text('todo body'), findsOneWidget);
+    expect(find.byKey(const Key('trail-strip')), findsOneWidget);
+    expect(find.byKey(const Key('new-note-fab')), findsNothing);
+    expect(find.byKey(const ValueKey('note:n3')), findsNothing); // the tree is in the drawer now
+    await tester.tap(find.byTooltip('Open navigation menu'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Drawer), findsOneWidget);
+    await openNote(tester, 'Ideas');
     expect(find.byType(Drawer), findsNothing);
+    expect(find.text('Hello world. See [[Plan|the plan]] and [[New Idea]].'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('trail-strip')), findsNothing);
+    expect(find.byKey(const ValueKey('note:n3')), findsOneWidget);
     await unmount(tester);
   });
 
-  testWidgets('narrow layout keeps the app bar short: backlinks and history move to the vault menu',
-      (tester) async {
-    when(() => api.backlinks('v1', any())).thenAnswer((_) async => const []);
+  testWidgets('phones: backlinks sit at the bottom of the column, history in its menu', (tester) async {
+    when(() => api.backlinks('v1', any())).thenAnswer((_) async => [todo]);
     await pumpWorkspace(tester, editorVault, size: const Size(400, 800));
     expect(find.byTooltip('History'), findsNothing);
-    expect(find.byTooltip('Backlinks'), findsNothing);
-    await tester.tap(find.byTooltip('Vault menu'));
-    await tester.pumpAndSettle();
-    expect(find.text('Backlinks'), findsNothing); // nothing open yet
-    await tester.tapAt(Offset.zero);
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byTooltip('Open navigation menu'));
-    await tester.pumpAndSettle();
     await openNote(tester, 'Ideas');
-    await tester.tap(find.byTooltip('Vault menu'));
+    expect(find.text('Linked from 1 note'), findsOneWidget);
+    await tester.tap(find.descendant(
+        of: find.byKey(const Key('open-note-menu')), matching: find.byTooltip('Note actions')));
     await tester.pumpAndSettle();
     expect(find.text('History'), findsOneWidget);
-    await tester.tap(find.text('Backlinks'));
+    expect(find.text('Focus'), findsOneWidget);
+    expect(find.text('Close column'), findsOneWidget);
+    await tester.tap(find.text('Close column'));
     await tester.pumpAndSettle();
-    expect(find.byType(BacklinksPanel), findsOneWidget);
+    expect(find.byKey(const Key('trail-strip')), findsNothing);
     await unmount(tester);
   });
 
@@ -744,10 +764,8 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('narrow layout still resolves wikilinks while the tree drawer is closed', (tester) async {
+  testWidgets('phones: a wikilink opens the next column; back goes to the one before', (tester) async {
     await pumpWorkspace(tester, editorVault, size: const Size(600, 900));
-    await tester.tap(find.byTooltip('Open navigation menu'));
-    await tester.pumpAndSettle();
     await openNote(tester, 'Ideas');
     await tester.pump(const Duration(seconds: 1));
     await tester.tap(find.byKey(const Key('toggle-preview')));
@@ -756,6 +774,12 @@ void main() {
     await tester.pumpAndSettle();
     verifyNever(() => api.createNote(any(), any(), body: any(named: 'body')));
     expect(find.text('The plan body'), findsOneWidget);
+    expect(find.byKey(const ValueKey('pill:1')), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    // Column 1 again, still in read mode (remembered for the note).
+    expect(find.text('the plan'), findsOneWidget);
+    expect(find.byKey(const ValueKey('pill:1')), findsOneWidget);
     await unmount(tester);
   });
 
@@ -770,7 +794,7 @@ void main() {
     await pumpWorkspace(tester, editorVault);
     await openNote(tester, 'Ideas');
     stubNote(meta('n1', 'Ideas.md', version: 4), 'Old text');
-    await tester.tap(find.byTooltip('History'));
+    await openColumnMenu(tester, 'History');
     await tester.pumpAndSettle();
     expect(find.text('Old text'), findsOneWidget);
     await tester.tap(find.text('Restore version 2'));
@@ -794,7 +818,7 @@ void main() {
         .thenAnswer((_) async => note(meta('n1', 'Ideas.md', version: 2), 'Old text'));
     await pumpWorkspace(tester, viewerVault);
     await openNote(tester, 'Ideas');
-    await tester.tap(find.byTooltip('History'));
+    await openColumnMenu(tester, 'History');
     await tester.pumpAndSettle();
     expect(find.text('Old text'), findsOneWidget);
     expect(find.textContaining('Restore'), findsNothing);

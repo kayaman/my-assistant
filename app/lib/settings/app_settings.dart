@@ -48,6 +48,7 @@ class AppSettings {
     this.textSize = TextSize.medium,
     this.recent = const {},
     this.lastShareVault,
+    this.foldersOpen = true,
   });
 
   static const defaults = AppSettings();
@@ -64,6 +65,9 @@ class AppSettings {
   /// The vault "Save to Notes" offers first.
   final String? lastShareVault;
 
+  /// M13: the folder panel beside the columns is shown (wide screens; a device preference).
+  final bool foldersOpen;
+
   AccentPreset get accentPreset =>
       accentPresets.firstWhere((p) => p.name == accent, orElse: () => accentPresets.first);
 
@@ -77,6 +81,7 @@ class AppSettings {
     TextSize? textSize,
     Map<String, List<String>>? recent,
     String? lastShareVault,
+    bool? foldersOpen,
   }) =>
       AppSettings(
         themeMode: themeMode ?? this.themeMode,
@@ -84,6 +89,7 @@ class AppSettings {
         textSize: textSize ?? this.textSize,
         recent: recent ?? this.recent,
         lastShareVault: lastShareVault ?? this.lastShareVault,
+        foldersOpen: foldersOpen ?? this.foldersOpen,
       );
 
   Map<String, dynamic> toJson() => {
@@ -92,6 +98,7 @@ class AppSettings {
         'textSize': textSize.name,
         'recent': recent,
         'lastShareVault': ?lastShareVault,
+        'foldersOpen': foldersOpen,
       };
 
   /// Lenient: unknown or malformed fields take their defaults.
@@ -112,6 +119,7 @@ class AppSettings {
       textSize: pick(TextSize.values, j['textSize'], TextSize.medium),
       recent: recent,
       lastShareVault: j['lastShareVault'] is String ? j['lastShareVault'] as String : null,
+      foldersOpen: j['foldersOpen'] is bool ? j['foldersOpen'] as bool : true,
     );
   }
 }
@@ -231,6 +239,9 @@ class SettingsController extends Notifier<AppSettings> {
   void setThemeMode(ThemeMode mode) => _set(state.copyWith(themeMode: mode));
   void setAccent(String name) => _set(state.copyWith(accent: name));
   void setTextSize(TextSize size) => _set(state.copyWith(textSize: size));
+  void setFoldersOpen(bool open) {
+    if (state.foldersOpen != open) _set(state.copyWith(foldersOpen: open));
+  }
   void setLastShareVault(String vaultId) {
     if (state.lastShareVault != vaultId) _set(state.copyWith(lastShareVault: vaultId));
   }
@@ -250,7 +261,12 @@ class SettingsController extends Notifier<AppSettings> {
       return;
     }
     if (state.recent.isEmpty && state.lastShareVault == null) return;
-    state = AppSettings(themeMode: state.themeMode, accent: state.accent, textSize: state.textSize);
+    state = AppSettings(
+      themeMode: state.themeMode,
+      accent: state.accent,
+      textSize: state.textSize,
+      foldersOpen: state.foldersOpen,
+    );
     try {
       await store.write(state);
     } catch (e) {

@@ -6,6 +6,7 @@ import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
 import 'package:notes_app/auth/auth.dart';
 import 'package:notes_app/providers.dart';
+import 'package:notes_app/workspace/trail/trail_state.dart';
 import 'package:notes_app/shell/home.dart';
 
 class MockAuth extends Mock implements AuthService {}
@@ -45,7 +46,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(ProviderScope(
-      overrides: [authProvider.overrideWithValue(auth), apiProvider.overrideWithValue(api)],
+      overrides: [authProvider.overrideWithValue(auth), apiProvider.overrideWithValue(api), rowMenuButtonsProvider.overrideWithValue(true)],
       retry: (_, _) => null,
       child: MaterialApp(home: home),
     ));

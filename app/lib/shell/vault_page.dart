@@ -12,11 +12,16 @@ class VaultPage extends StatelessWidget {
   final VoidCallback onAllVaults;
 
   @override
-  Widget build(BuildContext context) => WorkspaceScreen(vault: vault, trailingActions: [
-        Builder(
-          builder: (context) => AccountMenu(vault: vault, onAllVaults: () async {
-            if (await WorkspaceScreen.confirmLeave(context) && context.mounted) onAllVaults();
-          }),
-        ),
-      ]);
+  Widget build(BuildContext context) => WorkspaceScreen(
+        vault: vault,
+        // The workspace saves the open note (and asks if text would be lost) first.
+        onSwitchVault: onAllVaults,
+        trailingActions: [
+          Builder(
+            builder: (context) => AccountMenu(vault: vault, onAllVaults: () async {
+              if (await WorkspaceScreen.confirmLeave(context) && context.mounted) onAllVaults();
+            }),
+          ),
+        ],
+      );
 }

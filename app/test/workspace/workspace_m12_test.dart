@@ -15,6 +15,7 @@ import 'package:notes_app/features/transfer/transfer.dart' show jobPollIntervalP
 import 'package:notes_app/offline/offline_store.dart';
 import 'package:notes_app/offline/sync_engine.dart';
 import 'package:notes_app/providers.dart';
+import 'package:notes_app/workspace/trail/trail_state.dart';
 import 'package:notes_app/workspace/folder_move.dart';
 import 'package:notes_app/workspace/workspace_screen.dart';
 
@@ -81,7 +82,7 @@ Future<void> pump(WidgetTester tester) async {
   addTearDown(tester.view.reset);
   container = ProviderContainer(
     overrides: [
-      apiProvider.overrideWithValue(api),
+      apiProvider.overrideWithValue(api), rowMenuButtonsProvider.overrideWithValue(true),
       offlineStorageProvider.overrideWithValue(storage),
       jobPollIntervalProvider.overrideWithValue(const Duration(milliseconds: 10)),
       openDownloadProvider.overrideWithValue((_) async => const Stream.empty()),

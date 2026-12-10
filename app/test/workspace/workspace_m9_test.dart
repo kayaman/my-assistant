@@ -9,6 +9,7 @@ import 'package:notes_app/api/models.dart';
 import 'package:notes_app/core/notetext.dart';
 import 'package:notes_app/features/share/share_out.dart';
 import 'package:notes_app/providers.dart';
+import 'package:notes_app/workspace/trail/trail_state.dart';
 import 'package:notes_app/settings/app_settings.dart';
 import 'package:notes_app/workspace/workspace_screen.dart';
 
@@ -57,7 +58,7 @@ Future<ProviderContainer> pump(WidgetTester tester, VaultSummary vault) async {
   addTearDown(tester.view.reset);
   await tester.pumpWidget(ProviderScope(
     overrides: [
-      apiProvider.overrideWithValue(api),
+      apiProvider.overrideWithValue(api), rowMenuButtonsProvider.overrideWithValue(true),
       copyTextProvider.overrideWithValue((t) async => copied.add(t)),
       shareTextProvider.overrideWithValue((t, {subject}) async => shared.add((t, subject))),
     ],

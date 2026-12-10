@@ -16,6 +16,7 @@ import 'package:notes_app/features/search/search_screen.dart';
 import 'package:notes_app/offline/offline_store.dart';
 import 'package:notes_app/offline/outbox.dart';
 import 'package:notes_app/providers.dart';
+import 'package:notes_app/workspace/trail/trail_state.dart';
 import 'package:notes_app/workspace/workspace_screen.dart';
 
 class MockApi extends Mock implements NotesApi {}
@@ -93,7 +94,7 @@ Future<void> pump(WidgetTester tester, {VaultSummary vault = editorVault}) async
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   container = ProviderContainer(
-    overrides: [apiProvider.overrideWithValue(api), offlineStorageProvider.overrideWithValue(storage)],
+    overrides: [apiProvider.overrideWithValue(api), rowMenuButtonsProvider.overrideWithValue(true), offlineStorageProvider.overrideWithValue(storage)],
     retry: (_, _) => null,
   );
   await container.read(meProvider.future);
@@ -749,7 +750,7 @@ void main() {
     tester.view.physicalSize = const Size(360, 740);
     tester.view.devicePixelRatio = 1.0;
     container = ProviderContainer(
-      overrides: [apiProvider.overrideWithValue(api), offlineStorageProvider.overrideWithValue(storage)],
+      overrides: [apiProvider.overrideWithValue(api), rowMenuButtonsProvider.overrideWithValue(true), offlineStorageProvider.overrideWithValue(storage)],
       retry: (_, _) => null,
     );
     await container.read(meProvider.future);

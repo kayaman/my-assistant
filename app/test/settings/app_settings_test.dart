@@ -150,6 +150,12 @@ void main() {
       expect(AppSettings.defaults.accentColor, const Color(0xFF2545D3));
     });
 
+    test('the folder panel preference round-trips and defaults to open', () {
+      expect(AppSettings.defaults.foldersOpen, isTrue);
+      expect(AppSettings.fromJson(const AppSettings(foldersOpen: false).toJson()).foldersOpen, isFalse);
+      expect(AppSettings.fromJson({'foldersOpen': 'x'}).foldersOpen, isTrue);
+    });
+
     test('Cobalt comes first and is the default; stored older presets still resolve', () {
       expect(accentPresets.first.name, 'Cobalt');
       expect(AppSettings.defaults.accent, 'Cobalt');
