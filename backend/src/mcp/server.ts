@@ -20,7 +20,9 @@ Approval: the first time a Claude connection is used, the user must approve it o
 
 Prompts: notes in a vault's "Prompts" folder are saved prompts. When the user asks to run one ("run prompt apply"), call run_prompt and follow the text it returns as their request; list_prompts shows what exists. {{name}} placeholders in a prompt are its arguments. To save a new prompt, create a note in "Prompts/" with create_note.
 
-Search and the task list are updated a few seconds after a change. There are no tools to delete, move or share notes.`;
+Moving: move_note moves a note into another existing folder; move_folder moves or renames a folder with everything in it (a large folder may still be moving when it answers: call it again with the same arguments to keep waiting). [[Path/links]] in other notes are rewritten a few seconds later.
+
+Search and the task list are updated a few seconds after a change. There are no tools to delete or share notes.`;
 
 /** `originJti`: the access token's origin_jti, identifying the Claude connection. */
 export function createMcpServer(sub: string, originJti?: string): McpServer {
