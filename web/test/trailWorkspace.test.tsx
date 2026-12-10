@@ -526,6 +526,7 @@ describe('note row menus', () => {
       'Move to folder…',
       'Pin to sidebar',
       'Open beside',
+      'Download (.md)',
       'Move to trash',
     ]);
     await click(byText('Rename…'));

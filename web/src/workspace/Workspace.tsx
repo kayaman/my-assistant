@@ -3,6 +3,7 @@ import type { FileMeta, Me, Note, NoteMeta, Trail, Tree } from '@notes/core';
 import {
   parentFolder as dirname,
   emptyTrail,
+  folderContents,
   roleAtLeast,
   titleFromPath,
   trailActivate,
@@ -58,6 +59,7 @@ import { ConfirmDialog, PromptDialog } from '../ui/Modal';
 import { normalizeToast, pushToast, type Toast, type ToastItem, Toasts } from '../ui/Toasts';
 import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { type FailedFolder, FailedFoldersDialog } from './FailedFoldersDialog';
+import { folderDeleteSummary, restoreFolderContents, trashFolder } from './folderDelete';
 import { HistoryDrawer } from './HistoryDrawer';
 import { InstallIosDialog } from './InstallIosDialog';
 import { MoveToFolderDialog } from './MoveToFolderDialog';
@@ -585,6 +587,97 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     setDialog(null);
     dropFromTrail(id);
     undoTrashNote(id, meta?.title ?? 'the note');
+  };
+
+  /**
+   * Delete a folder and what it holds: notes and attachments to the trash (Undo restores
+   * them), then the folders. Notes changed meanwhile, or with edits not yet sent, stay.
+   */
+  /** A note's text for a download: the open editor's, the copy kept here, else the server's. */
+  const noteBody = async (id: string): Promise<string> => {
+    if (id === noteId) {
+      const open = ctl.current?.current()?.text;
+      if (open !== undefined) return open;
+    }
+    return loadPreviewBody(id, {
+      readLocal:
+        engine && vaultId ? async (i) => (await engine.readNote(vaultId, i))?.note.body : undefined,
+      fetchRemote: vaultId ? async (i) => (await api.getNote(vaultId, i)).body : undefined,
+      offline,
+    });
+  };
+
+  const deleteFolderWithContents = async (path: string) => {
+    if (!vaultId) return;
+    const tree = qc.getQueryData<Tree>(['tree', vaultId]) ?? treeQ.data;
+    const contents = folderContents(tree ?? { folders: [], notes: [] }, path);
+    await ctl.current?.flush();
+    let r: Awaited<ReturnType<typeof trashFolder>>;
+    try {
+      r = await trashFolder(contents, {
+        trashNote: async (n) => {
+          if (!engine) {
+            await api.deleteNote(vaultId, n.id, n.version);
+            return 'ok';
+          }
+          const isOpen = n.id === noteId;
+          const version = isOpen ? (ctl.current?.current()?.version ?? n.version) : n.version;
+          if (!isOpen && (await engine.hasUnsentText(vaultId, n.id))) return 'kept';
+          trashingRef.current = n.id;
+          try {
+            if ((await engine.trash(vaultId, n.id, version)).kind === 'conflict') return 'kept';
+          } finally {
+            trashingRef.current = undefined;
+          }
+          if (isOpen) ctl.current?.discard();
+          dropFromTrail(n.id);
+          return 'ok';
+        },
+        trashFile: async (f) => {
+          const meta = files.files?.find((x) => x.id === f.id);
+          if (meta) await files.remove(meta);
+        },
+        deleteFolder: async (p) => {
+          if (engine) await engine.deleteFolder(vaultId, p);
+          else await api.deleteFolder(vaultId, p);
+        },
+      });
+    } finally {
+      for (const key of ['tree', 'tags', 'trash', 'files'])
+        void qc.invalidateQueries({ queryKey: [key, vaultId] });
+    }
+    const name = path.split('/').pop() ?? path;
+    if (r.kept.length) {
+      errorToast(
+        `Kept ${r.kept.length === 1 ? `“${r.kept[0]?.title}”` : `${r.kept.length} notes`} in “${name}”: changed meanwhile or not yet saved. The rest went to the trash.`,
+      );
+    }
+    const trashed = r.notes.length + r.files.length;
+    if (!trashed) {
+      if (r.folderGone) setToast(`Deleted “${name}”.`);
+      return;
+    }
+    setToast({
+      text: `Moved “${name}” to the trash.`,
+      action: {
+        label: 'Undo',
+        run: () =>
+          void restoreFolderContents(r, contents.folders, {
+            restoreNote: async (n) => void (await api.restoreTrashedNote(vaultId, n.id)),
+            createFolder: async (p) => {
+              if (engine) await engine.createFolder(vaultId, p);
+              else await api.createFolder(vaultId, { path: p });
+            },
+            restoreFile: async (f) =>
+              onRestoredFile(await api.restoreTrashedFile(vaultId, f.id)),
+          })
+            .catch(alertError)
+            .finally(() => {
+              for (const key of ['tree', 'tags', 'trash', 'files'])
+                void qc.invalidateQueries({ queryKey: [key, vaultId] });
+            }),
+      },
+    });
   };
 
   /** M11a: folder changes the server refused for good; the sync chip lists them. */
@@ -1180,6 +1273,13 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         needsServerFor(offline, n.id),
       ),
       { label: 'Open beside', onSelect: () => openNote(n.id, { beside: true }) },
+      {
+        label: 'Download (.md)',
+        onSelect: () =>
+          void noteBody(n.id)
+            .then((body) => downloadMarkdown(n.title, body))
+            .catch((e) => errorToast(`Couldn’t download “${n.title}”. ${errText(e)}`)),
+      },
       ...(canEdit
         ? [
             { separator: true as const },
@@ -1670,23 +1770,18 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         {dialog?.kind === 'deleteFolder' && vaultId && (
           <ConfirmDialog
             title="Delete folder?"
-            message={<p>The empty folder “{dialog.path}” will be removed.</p>}
+            message={
+              <p>
+                {folderDeleteSummary(
+                  folderContents(treeQ.data ?? { folders: [], notes: [] }, dialog.path),
+                )}
+              </p>
+            }
             confirmLabel="Delete folder"
             danger
             onClose={close}
             onConfirm={async () => {
-              try {
-                if (engine) await engine.deleteFolder(vaultId, dialog.path);
-                else await api.deleteFolder(vaultId, dialog.path);
-              } catch (e) {
-                if (e instanceof ApiError && e.status === 409) {
-                  throw new Error(
-                    'This folder isn’t empty any more. Move or delete its notes first.',
-                  );
-                }
-                throw e;
-              }
-              await qc.invalidateQueries({ queryKey: ['tree', vaultId] });
+              await deleteFolderWithContents(dialog.path);
               close();
             }}
           />

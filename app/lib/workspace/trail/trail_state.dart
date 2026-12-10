@@ -1,7 +1,5 @@
 // M13: the trail of each vault and the notes shown in read mode, kept in memory for the
 // session (the web app keeps them in sessionStorage). Reset on sign-in.
-import 'package:flutter/foundation.dart';
-import 'package:flutter/rendering.dart' show RendererBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/trail.dart';
@@ -34,12 +32,9 @@ class ReadModes extends Notifier<Set<String>> {
 
 final readModeProvider = NotifierProvider<ReadModes, Set<String>>(ReadModes.new);
 
-/// Whether tree rows show their menu button: on desktop systems or with a mouse. Touch
-/// devices open the same menu with a long press.
-final rowMenuButtonsProvider = Provider<bool>((ref) {
-  const desktop = {TargetPlatform.linux, TargetPlatform.macOS, TargetPlatform.windows};
-  return desktop.contains(defaultTargetPlatform) || RendererBinding.instance.mouseTracker.mouseIsConnected;
-});
+/// Whether tree rows show their ⋯ menu button: everywhere, touch included (a long press
+/// opens the same menu, but nobody finds that on their own).
+final rowMenuButtonsProvider = Provider<bool>((ref) => true);
 
 /// What the workspace offers the command palette and shortcuts (M13). Get it with
 /// `WorkspaceScreen.commandsOf(context)`, or from `WorkspaceScreen.onOpenCommands`.
