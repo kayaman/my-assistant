@@ -31,6 +31,16 @@ describe('toast rules', () => {
       toastDelay(normalizeToast({ text: 'x', action: { label: 'Undo', run: () => {} } }, 1)),
     ).toBe(10_000);
   });
+
+  it('a sticky message stays until it is acted on or dismissed', () => {
+    const t = normalizeToast(
+      { text: 'New version', sticky: true, action: { label: 'Reload', run: () => {} } },
+      1,
+    );
+    expect(t.sticky).toBe(true);
+    expect(toastDelay(t)).toBeUndefined();
+    expect(t.severity).toBe('info');
+  });
 });
 
 describe('<Toasts>', () => {

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img">
   <title>Notes</title>
-  <rect width="512" height="512" rx="112" fill="#1f5d77"/>
-  <g fill="none" stroke="#f5f6f2" stroke-width="28" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="512" height="512" rx="112" fill="#2545D3"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="28" stroke-linecap="round" stroke-linejoin="round">
     <path d="M178 150h-44v212h44"/>
     <path d="M232 150h-44v212h44"/>
     <path d="M280 150h44v212h-44"/>

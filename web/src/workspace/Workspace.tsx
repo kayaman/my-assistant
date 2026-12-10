@@ -35,6 +35,7 @@ import { BLOCKED_MESSAGE } from '../offline/sync';
 import { needsServerFor, onlineOnly, shareAction, treeQueryFn } from '../offline/ui';
 import { useSyncEngine, useSyncStatus } from '../offline/useSync';
 import { outline } from '../outline';
+import { usePwa } from '../pwa';
 import { liveNotes, loadRecent, pushRecent, togglePin } from '../recent';
 import type { PaletteMode } from '../search/fullText';
 import { browserShareDeps, LAST_VAULT_KEY, parseShareParams, shareNote } from '../share';
@@ -48,6 +49,7 @@ import { normalizeToast, pushToast, type Toast, type ToastItem, Toasts } from '.
 import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { type FailedFolder, FailedFoldersDialog } from './FailedFoldersDialog';
 import { HistoryDrawer } from './HistoryDrawer';
+import { InstallIosDialog } from './InstallIosDialog';
 import { MoveToFolderDialog } from './MoveToFolderDialog';
 import { type NoteController, NotePane } from './NotePane';
 import { PublishDialog, publicUrl } from './PublishDialog';
@@ -106,6 +108,7 @@ type Dialog =
   | { kind: 'share' }
   | { kind: 'deleteAccount' }
   | { kind: 'settings' }
+  | { kind: 'installIos' }
   | { kind: 'fromTemplate'; template: NoteMeta }
   | { kind: 'publish' }
   /** M9 export of the vault, or (with `folder`) a folder download. */
@@ -402,6 +405,30 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     [],
   );
   const errorToast = (text: string) => setToast({ text, severity: 'error' });
+
+  // The installed app (src/pwa.ts): "Install app" where the browser allows it (iPhone: how to
+  // add it to the Home Screen), and a new version waits for the user to reload into it.
+  const pwa = usePwa();
+  const installApp =
+    pwa.install === 'available'
+      ? () => void pwa.promptInstall()
+      : pwa.install === 'ios'
+        ? () => setDialog({ kind: 'installIos' })
+        : undefined;
+  const { updateReady, applyUpdate } = pwa;
+  useEffect(() => {
+    if (!updateReady) return;
+    setToast({
+      text: 'A new version of Notes is ready.',
+      sticky: true,
+      action: {
+        label: 'Reload',
+        // Save what's typed first: the reload starts the new version from scratch.
+        run: () =>
+          void (ctl.current?.flush() ?? Promise.resolve()).finally(() => void applyUpdate()),
+      },
+    });
+  }, [updateReady, applyUpdate, setToast]);
   const alertError = (e: unknown) => errorToast(`Something went wrong. ${errText(e)}`);
 
   /**
@@ -1047,6 +1074,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         setTheme(next);
       },
       settings: () => setDialog({ kind: 'settings' }),
+      installApp,
       toggleFocus,
       toggleRead,
       // "Open link beside…": pick a note; it opens as a new column after the trail.
@@ -1222,6 +1250,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       onSearch={() => setDialog({ kind: 'switcher' })}
       onView={goView}
       onSettings={() => setDialog({ kind: 'settings' })}
+      onInstall={installApp}
       onSignOut={() => {
         // Refused writes are lost on sign-out too.
         const unsent = syncStatus.pending + (syncStatus.failed ?? 0);
@@ -1767,6 +1796,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             onClose={close}
           />
         )}
+        {dialog?.kind === 'installIos' && <InstallIosDialog onClose={close} />}
         {dialog?.kind === 'settings' && (
           <SettingsDialog
             prefs={theme}

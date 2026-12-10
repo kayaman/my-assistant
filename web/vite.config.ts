@@ -3,14 +3,17 @@ import { defineConfig } from 'vite';
 import { type ManifestOptions, VitePWA, type VitePWAOptions } from 'vite-plugin-pwa';
 
 export const manifest: Partial<ManifestOptions> = {
+  // A stable identity for the installed app, whatever start_url becomes.
+  id: '/',
   name: 'Notes',
   short_name: 'Notes',
   description: 'Markdown notes with links, tags and version history.',
   start_url: '/',
   scope: '/',
   display: 'standalone',
-  theme_color: '#1f5d77',
-  background_color: '#f5f6f2',
+  // M13: the colour behind the columns (light --bg); the page sets theme-color per scheme.
+  theme_color: '#E9ECEF',
+  background_color: '#E9ECEF',
   icons: [
     { src: 'icon.svg', sizes: 'any', type: 'image/svg+xml' },
     { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },
@@ -26,6 +29,8 @@ export const manifest: Partial<ManifestOptions> = {
   share_target: {
     action: '/share',
     method: 'GET',
+    // Chrome's default for a GET share target; stated so the manifest check has no warning.
+    enctype: 'application/x-www-form-urlencoded',
     params: { title: 'title', text: 'text', url: 'url' },
   },
 };
@@ -68,8 +73,10 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
-      injectRegister: 'script-defer',
+      // A new version waits until the user reloads into it (src/pwa.ts shows "Reload"), so an
+      // update never restarts the app mid-sentence. main.tsx registers the service worker.
+      registerType: 'prompt',
+      injectRegister: false,
       includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest,
       workbox: {

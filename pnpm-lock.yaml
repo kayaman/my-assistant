@@ -208,6 +208,9 @@ importers:
       vitest:
         specifier: ^3
         version: 3.2.7(@types/node@26.6.11)(jsdom@31.0.1)(supports-color@7.2.0)(terser@5.51.4)(tsx@4.23.15)
+      workbox-window:
+        specifier: 7.4.1
+        version: 7.4.1
 
 packages:
 

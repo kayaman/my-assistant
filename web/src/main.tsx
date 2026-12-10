@@ -9,9 +9,24 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { setApiFetcher } from './api';
+import { startPwa } from './pwa';
 import { applyStoredTheme } from './theme';
 
 applyStoredTheme();
+
+// Listen for the browser's install prompt before anything renders: it can fire early.
+const pwa = startPwa();
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  void import('virtual:pwa-register').then(({ registerSW }) => {
+    const updateSW = registerSW({
+      onNeedRefresh: () => pwa.updateFound(() => updateSW(true)),
+      // An installed app can stay open for days: look for a new version every hour.
+      onRegisteredSW: (_url, reg) => {
+        if (reg) setInterval(() => void reg.update(), 60 * 60 * 1000);
+      },
+    });
+  });
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
