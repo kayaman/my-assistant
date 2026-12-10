@@ -565,11 +565,17 @@ class Job {
     this.url,
     this.error,
     this.stats,
+    this.from,
+    this.to,
   });
   final String id;
 
-  /// 'export' | 'import'
+  /// 'export' | 'import' | 'move' (M12)
   final String kind;
+
+  /// Folder move (M12): the folder moved and where it went (normalized).
+  final String? from;
+  final String? to;
   final JobStatus status;
   final String createdAt;
 
@@ -586,6 +592,8 @@ class Job {
         url: j['url'] as String?,
         error: j['error'] as String?,
         stats: j['stats'] == null ? null : JobStats.fromJson(j['stats'] as Map<String, dynamic>),
+        from: j['from'] as String?,
+        to: j['to'] as String?,
       );
 }
 
