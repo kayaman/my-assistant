@@ -531,8 +531,9 @@ export class NotesStack extends Stack {
       api.addRoutes({ path, methods, integration: apiInt, authorizer });
     }
 
-    // Export/import workers: invoked asynchronously by the API (one event per job). No Lambda
-    // retries: the handler marks the job failed itself, and a retry would only find it running.
+    // Export/import (and M12 move) workers: invoked asynchronously by the API (one event per
+    // job). No Lambda retries: the handler marks the job failed itself, and a retry would only
+    // find it running.
     const jobFn = (id: string, entry: string, extra: Partial<lambda.FunctionOptions> = {}) =>
       new NodejsFunction(this, id, {
         entry: here(entry),
@@ -627,10 +628,38 @@ export class NotesStack extends Stack {
     indexQueue.grantSendMessages(importFn);
     importFn.addEnvironment('INDEX_QUEUE_URL', indexQueue.queueUrl);
 
+    // M12 folder move/rename: moves notes (new body versions under vaults/*/notes/*, like a
+    // rename save) and files (table only), so it never deletes a current object.
+    const moveFn = jobFn('MoveFn', '../../backend/src/jobs/move.ts', { memorySize: 512 });
+    table.grantReadWriteData(moveFn);
+    moveFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:GetObject', 's3:GetObjectVersion'],
+        resources: [dataBucket.arnForObjects('vaults/*')],
+      }),
+    );
+    // DeleteObjectVersion only drops the orphan version of a save that did not commit.
+    moveFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:PutObject', 's3:DeleteObjectVersion'],
+        resources: [dataBucket.arnForObjects('vaults/*/notes/*')],
+      }),
+    );
+    indexQueue.grantSendMessages(moveFn);
+    moveFn.addEnvironment('INDEX_QUEUE_URL', indexQueue.queueUrl);
+    api.addRoutes({
+      path: `${v}/folders/move`,
+      methods: [POST],
+      integration: apiInt,
+      authorizer,
+    });
+
     exportFn.grantInvoke(apiFn);
     importFn.grantInvoke(apiFn);
+    moveFn.grantInvoke(apiFn);
     apiFn.addEnvironment('EXPORT_FUNCTION_NAME', exportFn.functionName);
     apiFn.addEnvironment('IMPORT_FUNCTION_NAME', importFn.functionName);
+    apiFn.addEnvironment('MOVE_FUNCTION_NAME', moveFn.functionName);
     // Presigned import POST and its HeadObject check; presigned GET of a finished export.
     apiFn.addToRolePolicy(
       new iam.PolicyStatement({
@@ -681,7 +710,8 @@ export class NotesStack extends Stack {
       }),
     ];
 
-    // MCP server for Claude: reads and writes notes (no deletes, trash, sharing or jobs).
+    // MCP server for Claude: reads, writes and moves notes (no deletes, trash, sharing, and no
+    // jobs but the M12 folder move).
     // No JWT authorizer on its routes: McpFn validates the access token itself, so it can answer
     // 401 with the WWW-Authenticate header MCP clients need to discover the authorization server.
     const mcpFn = new NodejsFunction(this, 'McpFn', {
@@ -724,6 +754,9 @@ export class NotesStack extends Stack {
       }),
     );
     indexQueue.grantSendMessages(mcpFn);
+    // M12 move_folder starts the folder move job (and no other job).
+    moveFn.grantInvoke(mcpFn);
+    mcpFn.addEnvironment('MOVE_FUNCTION_NAME', moveFn.functionName);
     const mcpInt = new HttpLambdaIntegration('McpInt', mcpFn);
     const mcpRoutes = [
       ...api.addRoutes({ path: '/mcp', methods: [POST, GET, DELETE], integration: mcpInt }),
