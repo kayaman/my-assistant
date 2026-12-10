@@ -69,7 +69,7 @@ type Vault = {
 };
 
 /** Dev knobs: tests set jobMs to 0 so export/import jobs finish at once. */
-export const mockTiming = { jobMs: 1500 };
+export const mockTiming = { jobMs: 1500, failNextMove: false };
 /** M10: the notes-batch response budget (BATCH_RESPONSE_BYTES on the server); tests shrink it. */
 export const mockLimits = { batchBytes: 4 * 1024 * 1024 };
 const TRASH_MS = 30 * 86_400_000;
@@ -578,8 +578,11 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
 }
 
 /**
- * M12: POST folders/move. Checked up front like the server; the job then moves every note
- * (a new version with the same text), subfolder and attachment under `from` to `to`.
+ * M12: POST folders/move, checked in the server's order: invalid_body, invalid_path,
+ * job_running, folder_not_found, path_taken. A failed move with the same from/to is
+ * resumable: sending it again doesn't count its own target as taken. The job moves every
+ * note (a new version with the same text), subfolder and attachment under `from` to `to`;
+ * one whose name is taken at the target stays put and counts as skipped.
  */
 function moveFolder(v: Vault, body: Record<string, unknown>): Response {
   if (typeof body.from !== 'string' || typeof body.to !== 'string') {
@@ -594,30 +597,49 @@ function moveFolder(v: Vault, body: Record<string, unknown>): Response {
     return err(400, 'invalid_path');
   }
   if (checkFolderMove(from, to)) return err(400, 'invalid_path');
+  const moves = [...jobs.values()].filter((j) => j.vaultId === v.id && j.kind === 'move');
+  const running = moves.find((j) => {
+    const status = jobState(j.id, v.id)?.status;
+    return status === 'queued' || status === 'running';
+  });
+  if (running) return json(409, { error: 'job_running', jobId: running.id });
   const stored = folderLookup(v)(from);
   if (stored === undefined) return err(404, 'folder_not_found');
   from = stored;
-  if (pathKey(from) !== pathKey(to)) {
+  if (/\.md$/i.test(to)) {
+    const note = [...v.notes.values()].some((n) => pathKey(n.path) === pathKey(to));
+    return err(note ? 409 : 400, note ? 'path_taken' : 'invalid_path');
+  }
+  const resuming = moves.some(
+    (j) =>
+      jobState(j.id, v.id)?.status === 'failed' &&
+      pathKey(j.from ?? '') === pathKey(from) &&
+      pathKey(j.to ?? '') === pathKey(to),
+  );
+  if (pathKey(from) !== pathKey(to) && !resuming) {
     const k = pathKey(to);
     const busy =
       [...v.folders].some((f) => pathKey(f) === k) ||
       [...v.notes.values()].some((n) => pathKey(n.path) === k || isUnderFolder(n.path, to));
     if (busy) return err(409, 'path_taken');
   }
-  const running = [...jobs.values()].find((j) => {
-    if (j.vaultId !== v.id || j.kind !== 'move') return false;
-    const status = jobState(j.id, v.id)?.status;
-    return status === 'queued' || status === 'running';
-  });
-  if (running) return json(409, { error: 'job_running', jobId: running.id });
+  const fail = mockTiming.failNextMove;
+  mockTiming.failNextMove = false;
   const job = newJob(
     v,
     'move',
     (j) => {
+      if (fail) return { ...j, status: 'failed', error: 'timeout' };
       let notes = 0;
-      for (const n of v.notes.values()) {
+      let skipped = 0;
+      for (const n of [...v.notes.values()]) {
         if (!isUnderFolder(n.path, from)) continue;
-        n.path = remapPath(n.path, from, to);
+        const next = remapPath(n.path, from, to);
+        if (pathKey(next) !== pathKey(n.path) && pathTaken(v, next, n.id)) {
+          skipped++;
+          continue;
+        }
+        n.path = next;
         const cur = latest(n);
         n.versions.push({ ...cur, version: cur.version + 1, updatedAt: now(), updatedBy: me.id });
         notes++;
@@ -627,7 +649,15 @@ function moveFolder(v: Vault, body: Record<string, unknown>): Response {
       for (const f of moved) v.folders.add(remapPath(f, from, to));
       addParents(v, `${to}/x`);
       const files = moveFilesUnder(v.id, from, to);
-      return { ...j, status: 'done', stats: { notes, files, skipped: 0, renamed: 0 } };
+      skipped += files.skipped;
+      // What stayed behind keeps its folders.
+      for (const n of v.notes.values()) if (isUnderFolder(n.path, from)) addParents(v, n.path);
+      for (const f of files.left) addParents(v, `${f}/x`);
+      return {
+        ...j,
+        status: 'done',
+        stats: { notes, files: files.moved, skipped, renamed: 0 },
+      };
     },
     { from, to },
   );

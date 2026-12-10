@@ -117,16 +117,34 @@ export function hasFilesIn(vaultId: string, folder: string): boolean {
   });
 }
 
-/** M12: a folder move takes the files under `from` along to `to`; returns how many moved. */
-export function moveFilesUnder(vaultId: string, from: string, to: string): number {
-  let n = 0;
+/**
+ * M12: a folder move takes the files under `from` along to `to`. One whose name is taken
+ * there stays put (skipped); `left` lists the folders still holding files.
+ */
+export function moveFilesUnder(
+  vaultId: string,
+  from: string,
+  to: string,
+): { moved: number; skipped: number; left: string[] } {
+  let moved = 0;
+  let skipped = 0;
+  const left = new Set<string>();
   for (const f of filesOf(vaultId).values()) {
     const folder = folderOf(f.meta);
     if (!isUnderFolder(folder, from)) continue;
-    f.meta = { ...f.meta, folder: remapPath(folder, from, to) };
-    n++;
+    const next = remapPath(folder, from, to);
+    if (
+      lockKey(next, f.meta.name) !== lockKey(folder, f.meta.name) &&
+      taken(vaultId, next, f.meta.name, f.meta.id)
+    ) {
+      skipped++;
+      left.add(folder);
+      continue;
+    }
+    f.meta = { ...f.meta, folder: next };
+    moved++;
   }
-  return n;
+  return { moved, skipped, left: [...left] };
 }
 
 /** 'pic.png', 1 -> 'pic (restored).png'; 2 -> 'pic (restored) 2.png' (api.ts M9). */

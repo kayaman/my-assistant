@@ -101,6 +101,53 @@ describe('mock folders/move', () => {
     }
   });
 
+  it('a .md target is path_taken when that note exists, invalid_path otherwise', async () => {
+    const { v } = await vaultWith('Move 5');
+    await expect(api.moveFolder(v, 'Work/Q1', 'Other/Keep.md')).rejects.toBeInstanceOf(
+      PathTakenError,
+    );
+    await expect(api.moveFolder(v, 'Work/Q1', 'Other/New.md')).rejects.toMatchObject({
+      status: 400,
+      code: 'invalid_path',
+    });
+  });
+
+  it('checks job_running before folder_not_found', async () => {
+    const { v } = await vaultWith('Move 6');
+    mockTiming.jobMs = 60_000;
+    try {
+      await api.moveFolder(v, 'Work', 'A');
+      await expect(api.moveFolder(v, 'Nope', 'B')).rejects.toMatchObject({ code: 'job_running' });
+    } finally {
+      mockTiming.jobMs = 0;
+    }
+  });
+
+  it('takes the stored casing of from', async () => {
+    const { v } = await vaultWith('Move 7');
+    const { job } = await api.moveFolder(v, 'work', 'Jobs');
+    expect(job.from).toBe('Work');
+  });
+
+  it('a name taken at the target stays put and counts as skipped', async () => {
+    const { v, plan, deep } = await vaultWith('Move 8');
+    await api.createNote(v, { path: 'Dest/Work/Plan.md', body: 'there' });
+    // 'Dest/Work' exists, so a first try is path_taken; a resumed failed move merges.
+    await expect(api.moveFolder(v, 'Work', 'Dest/Work')).rejects.toBeInstanceOf(PathTakenError);
+    await api.createFolder(v, { path: 'Tmp' });
+    mockTiming.failNextMove = true;
+    const failed = await finish(v, (await api.moveFolder(v, 'Work', 'Tmp/Work')).job.id);
+    expect(failed).toMatchObject({ status: 'failed', error: 'timeout' });
+    await api.createNote(v, { path: 'Tmp/Work/Plan.md', body: 'clash' });
+    // Resuming with the same from/to: its own target isn't "taken".
+    const done = await finish(v, (await api.moveFolder(v, 'Work', 'Tmp/Work')).job.id);
+    expect(done.status).toBe('done');
+    expect(done.stats).toMatchObject({ notes: 1, files: 1, skipped: 1 });
+    expect((await api.getNote(v, plan.id)).path).toBe('Work/Plan.md');
+    expect((await api.getNote(v, deep.id)).path).toBe('Tmp/Work/Q1/Deep.md');
+    expect((await api.tree(v)).folders).toContain('Work');
+  });
+
   it('viewers may not move folders', async () => {
     await expect(api.moveFolder('shared', 'A', 'B')).rejects.toBeInstanceOf(ForbiddenError);
   });
