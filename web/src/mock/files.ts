@@ -5,10 +5,12 @@
  */
 import {
   type FileMeta,
+  isUnderFolder,
   MAX_FILE_BYTES,
   MAX_IMPORT_BYTES,
   normalizePath,
   type Role,
+  remapPath,
   resolveEmbed,
   type TrashedFile,
   type TreeFile,
@@ -113,6 +115,18 @@ export function hasFilesIn(vaultId: string, folder: string): boolean {
     const g = folderOf(f.meta).toLowerCase();
     return g === k || g.startsWith(`${k}/`);
   });
+}
+
+/** M12: a folder move takes the files under `from` along to `to`; returns how many moved. */
+export function moveFilesUnder(vaultId: string, from: string, to: string): number {
+  let n = 0;
+  for (const f of filesOf(vaultId).values()) {
+    const folder = folderOf(f.meta);
+    if (!isUnderFolder(folder, from)) continue;
+    f.meta = { ...f.meta, folder: remapPath(folder, from, to) };
+    n++;
+  }
+  return n;
 }
 
 /** 'pic.png', 1 -> 'pic (restored).png'; 2 -> 'pic (restored) 2.png' (api.ts M9). */

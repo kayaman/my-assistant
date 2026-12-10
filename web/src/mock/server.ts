@@ -5,10 +5,12 @@
  */
 import {
   type ConflictRes,
+  checkFolderMove,
   DEFAULT_VAULT_SETTINGS,
   type DeleteAccountRes,
   extractTasks,
   type HistoryEntry,
+  isUnderFolder,
   type Job,
   MAX_BATCH_NOTES,
   MAX_IMPORT_BYTES,
@@ -20,6 +22,7 @@ import {
   normalizePath,
   pathKey,
   type Role,
+  remapPath,
   type TrashedNote,
   type Tree,
   type VaultSettings,
@@ -40,6 +43,7 @@ import {
   hasFilesIn,
   mockFileUrlByName,
   mockUploadTransport,
+  moveFilesUnder,
   restoredName,
   seedFile,
   takeUpload,
@@ -204,14 +208,13 @@ function cleanFolder(raw: unknown): string | undefined {
     return undefined;
   }
 }
-function newJob(v: Vault, kind: Job['kind'], done: (job: Job) => Job, folder?: string): Job {
-  const job: Job = {
-    id: newId('j'),
-    kind,
-    status: 'queued',
-    createdAt: now(),
-    ...(folder === undefined ? {} : { folder }),
-  };
+function newJob(
+  v: Vault,
+  kind: Job['kind'],
+  done: (job: Job) => Job,
+  extra: Partial<Job> = {},
+): Job {
+  const job: Job = { id: newId('j'), kind, status: 'queued', createdAt: now(), ...extra };
   jobs.set(job.id, {
     ...job,
     vaultId: v.id,
@@ -394,6 +397,7 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   }
   if (res === 'folders') {
     if (!need('editor')) return err(403, 'role_too_low');
+    if (seg[3] === 'move' && method === 'POST') return moveFolder(v, body);
     if (method === 'POST') {
       const p = String(body.path ?? '').replace(/^\/+|\/+$/g, '');
       if (!p || p.endsWith('.md')) return err(400, 'bad_path');
@@ -457,7 +461,7 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
           url: URL.createObjectURL(new Blob([zip], { type: 'application/zip' })),
         };
       },
-      folder,
+      folder === undefined ? {} : { folder },
     );
     return json(202, { job });
   }
@@ -571,6 +575,63 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     return json(200, { notes });
   }
   return err(404, 'not_found');
+}
+
+/**
+ * M12: POST folders/move. Checked up front like the server; the job then moves every note
+ * (a new version with the same text), subfolder and attachment under `from` to `to`.
+ */
+function moveFolder(v: Vault, body: Record<string, unknown>): Response {
+  if (typeof body.from !== 'string' || typeof body.to !== 'string') {
+    return err(400, 'invalid_body');
+  }
+  let from: string;
+  let to: string;
+  try {
+    from = normalizePath(body.from);
+    to = normalizePath(body.to);
+  } catch {
+    return err(400, 'invalid_path');
+  }
+  if (checkFolderMove(from, to)) return err(400, 'invalid_path');
+  const stored = folderLookup(v)(from);
+  if (stored === undefined) return err(404, 'folder_not_found');
+  from = stored;
+  if (pathKey(from) !== pathKey(to)) {
+    const k = pathKey(to);
+    const busy =
+      [...v.folders].some((f) => pathKey(f) === k) ||
+      [...v.notes.values()].some((n) => pathKey(n.path) === k || isUnderFolder(n.path, to));
+    if (busy) return err(409, 'path_taken');
+  }
+  const running = [...jobs.values()].find((j) => {
+    if (j.vaultId !== v.id || j.kind !== 'move') return false;
+    const status = jobState(j.id, v.id)?.status;
+    return status === 'queued' || status === 'running';
+  });
+  if (running) return json(409, { error: 'job_running', jobId: running.id });
+  const job = newJob(
+    v,
+    'move',
+    (j) => {
+      let notes = 0;
+      for (const n of v.notes.values()) {
+        if (!isUnderFolder(n.path, from)) continue;
+        n.path = remapPath(n.path, from, to);
+        const cur = latest(n);
+        n.versions.push({ ...cur, version: cur.version + 1, updatedAt: now(), updatedBy: me.id });
+        notes++;
+      }
+      const moved = [...v.folders].filter((f) => isUnderFolder(f, from));
+      for (const f of moved) v.folders.delete(f);
+      for (const f of moved) v.folders.add(remapPath(f, from, to));
+      addParents(v, `${to}/x`);
+      const files = moveFilesUnder(v.id, from, to);
+      return { ...j, status: 'done', stats: { notes, files, skipped: 0, renamed: 0 } };
+    },
+    { from, to },
+  );
+  return json(202, { job });
 }
 
 /** 32-bit FNV-1a as hex: enough to tell tree bodies apart in the mock. */
