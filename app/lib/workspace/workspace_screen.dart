@@ -32,6 +32,9 @@ import '../offline/sync_engine.dart';
 import '../providers.dart';
 import '../settings/app_settings.dart';
 import '../theme/brand_mark.dart';
+import '../settings/settings_screen.dart' show openSettings;
+import 'command_sheet.dart';
+import 'commands.dart';
 import 'dialogs.dart';
 import 'folder_move.dart';
 import 'folder_picker.dart';
@@ -1163,6 +1166,86 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     ));
   }
 
+  /* ── M13: command sheet and desktop shortcuts (wiring) ── */
+
+  /// The registry's view of the workspace. The trail callbacks (focus, read, open beside,
+  /// close column, go to heading) and switchVault come with the M13 shell.
+  CommandCtx _commandCtx() {
+    final id = _openId;
+    final meta = id == null ? null : _metaOf(id);
+    final tree = ref.read(treeProvider(_vault.id)).value;
+    final folder = meta == null ? '' : parentFolder(meta.path);
+    final held = _sync != null && (tree?.filesListed ?? false)
+        ? ref.read(attachmentStateProvider(_vault.id)).value ?? const AttachmentState()
+        : null;
+    final kept = held?.keeps(folder);
+    final settings = ref.read(settingsProvider.notifier);
+    VoidCallback? onNote(void Function(NoteMeta m) f) => meta == null ? null : () => f(meta);
+    return CommandCtx(
+      role: _vault.role,
+      offline: !_online,
+      noteId: meta?.id,
+      noteTitle: meta?.title,
+      pinned: meta != null && _pins.contains(meta.id),
+      published: meta?.publicToken != null,
+      blocked: meta != null && (_sync?.isBlocked(meta.id) ?? false),
+      keptOffline: meta == null ? null : kept,
+      keptVia: kept == true && !held!.marked(folder) ? parentFolder(folder) : null,
+      themeMode: ref.read(settingsProvider).themeMode,
+      apple: isApplePlatform,
+      newNote: () => _newNote(''),
+      newFromTemplate: _newFromTemplate,
+      newFolder: () => _newFolder(''),
+      daily: _openDaily,
+      rename: onNote(_rename),
+      moveTo: onNote(_pickFolderForNote),
+      togglePin: onNote((m) => _setPinned(m, !_pins.contains(m.id))),
+      trash: onNote(_trash),
+      share: onNote(_share),
+      download: onNote(_download),
+      copyLink: onNote(_copyLink),
+      togglePublish: onNote((m) => m.publicToken != null ? _unpublish(m) : _publish(m)),
+      history: _openHistory,
+      toggleKeptOffline: kept == null ? null : () => _keepOffline(folder, !kept),
+      searchText: _openSearch,
+      files: _openFiles,
+      tasks: () => _onVaultAction(_VaultAction.tasks),
+      openTrash: () => _onVaultAction(_VaultAction.trash),
+      shareVault: () => _onVaultAction(_VaultAction.members),
+      exportVault: () => _onVaultAction(_VaultAction.export),
+      importVault: () => _onVaultAction(_VaultAction.import),
+      setTheme: settings.setThemeMode,
+      settings: () => openSettings(context, vault: _vault),
+      showShortcuts: () => showShortcutsDialog(context, commands: buildCommands(_commandCtx()), apple: isApplePlatform),
+    );
+  }
+
+  Future<void> _openCommandSheet() {
+    final ctx = _commandCtx();
+    return showCommandSheet(
+      context,
+      notes: _notes,
+      recent: ref.read(settingsProvider).recentIn(_vault.id),
+      commands: buildCommands(ctx),
+      ctx: ctx,
+      onOpen: _open,
+    );
+  }
+
+  Widget _withCommands(Widget child) => CommandShortcuts(
+        ctx: _commandCtx(),
+        onPalette: _openCommandSheet,
+        enabled: isDesktopPlatform,
+        child: child,
+      );
+
+  Widget get _commandButton => IconButton(
+        key: const Key('command-sheet-button'),
+        tooltip: 'Go to or do anything',
+        icon: const Icon(Icons.bolt_outlined),
+        onPressed: _openCommandSheet,
+      );
+
   /* ── layout ── */
 
   Widget _sidebar(bool online) {
@@ -1435,6 +1518,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       actions: [
         if (wide && sync != null) SyncStatusChip(status: sync, elsewhere: elsewhere, onTap: folderFix),
         IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: _openSearch),
+        _commandButton,
         if (_canEdit) IconButton(tooltip: 'Today’s note', icon: const Icon(Icons.today), onPressed: _openDaily),
         if (wide) ...[
           IconButton(
@@ -1460,7 +1544,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       ],
     );
     if (wide) {
-      return Scaffold(
+      return _withCommands(Scaffold(
         key: _scaffoldKey,
         appBar: appBar,
         body: Row(
@@ -1473,15 +1557,15 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             SizedBox(width: _sideWidth, child: _backlinks()),
           ],
         ),
-      );
+      ));
     }
-    return Scaffold(
+    return _withCommands(Scaffold(
       key: _scaffoldKey,
       appBar: appBar,
       drawer: Drawer(child: SafeArea(child: _sidebar(online))),
       endDrawer: Drawer(child: SafeArea(child: _backlinks())),
       body: _editor(),
-    );
+    ));
   }
 }
 
