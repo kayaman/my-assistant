@@ -53,7 +53,7 @@ function render(extra: Partial<Parameters<typeof Sidebar>[0]> = {}) {
 }
 
 describe('sidebar: pinned, recent and views', () => {
-  it('shows Pinned and Recent sections above the tree', () => {
+  it('shows Pinned and Recent sections above the tree; Recent starts closed', () => {
     const html = render();
     const pinned = html.indexOf('Pinned');
     const recent = html.indexOf('Recent');
@@ -61,8 +61,10 @@ describe('sidebar: pinned, recent and views', () => {
     expect(pinned).toBeGreaterThan(-1);
     expect(recent).toBeGreaterThan(pinned);
     expect(tree).toBeGreaterThan(recent);
-    const recentPart = html.slice(recent, tree);
-    expect(recentPart.indexOf('Gamma')).toBeLessThan(recentPart.indexOf('Alpha'));
+    // Closed: its toggle says so and none of its notes are listed above the tree.
+    const recentPart = html.slice(html.lastIndexOf('<button', recent), tree);
+    expect(recentPart).toContain('aria-expanded="false"');
+    expect(recentPart).not.toContain('Gamma');
   });
 
   it('hides empty Pinned and Recent sections', () => {
@@ -109,6 +111,18 @@ describe('sidebar: attachments in the tree (M11b)', () => {
     expect(html).toContain('aria-label="Attachment root.png"');
     expect(html).toContain('aria-label="Attachment deep.png"');
     expect(html).toMatch(/class="tree-row file"[^>]*>[\s\S]*?icon-paperclip/);
+  });
+
+  it('each file row has its own actions menu when one is given', () => {
+    const html = render({
+      tree: { folders: ['Projects'], notes, files },
+      onOpenFile: noop,
+      fileMenu: () => [{ label: 'Open', onSelect: noop }],
+    });
+    expect(html).toContain('aria-label="Actions for attachment root.png"');
+    expect(render({ tree: { folders: [], notes: [], files }, onOpenFile: noop })).not.toContain(
+      'Actions for attachment',
+    );
   });
 
   it('offline, a file not kept on the device is disabled with the hint', () => {

@@ -47,6 +47,8 @@ type Props = {
   onDownloadFolder?: (path: string) => void;
   /** M11b: an attachment row in the tree was clicked (open or download it). */
   onOpenFile?: (file: TreeFile) => void;
+  /** The actions menu of an attachment row (open, share, move, trash). */
+  fileMenu?: (file: TreeFile) => MenuItem[];
   /** M11b: attachments kept on this device (offline, the others can't be opened). */
   heldFiles?: ReadonlySet<string>;
   /** M11b: "Keep attachments offline" for a folder ('' = the vault, in the vault menu). */
@@ -288,6 +290,7 @@ export function Sidebar(props: Props) {
   });
   const files: FileRowProps = {
     onOpen: props.onOpenFile,
+    menu: props.fileMenu,
     held: props.heldFiles,
     offline,
     pinFor: props.pinFor,
@@ -308,7 +311,8 @@ export function Sidebar(props: Props) {
 
   const vaultItems = vaultMenuItems(props);
   const [pinsOpen, setPinsOpen] = useState(true);
-  const [recentOpen, setRecentOpen] = useState(true);
+  // Recent starts closed: the tree is what the sidebar is for.
+  const [recentOpen, setRecentOpen] = useState(false);
 
   return (
     <nav className="sidebar" aria-label="Vault">
@@ -771,6 +775,7 @@ function TreeItem({
 
 type FileRowProps = {
   onOpen?: (file: TreeFile) => void;
+  menu?: (file: TreeFile) => MenuItem[];
   held?: ReadonlySet<string>;
   offline: boolean;
   pinFor?: (folder: string) => FolderPin;
@@ -789,6 +794,7 @@ function FileRow({
   file,
   indent,
   onOpen,
+  menu,
   held,
   offline,
   dnd,
@@ -819,6 +825,16 @@ function FileRow({
         <Icon name="paperclip" size={13} />
         <span className="tree-label">{file.name}</span>
       </button>
+      {menu && (
+        <span className="row-actions note-actions">
+          <Menu
+            label={`Actions for attachment ${file.name}`}
+            button={<Icon name="more" size={14} />}
+            items={menu(file)}
+            align="end"
+          />
+        </span>
+      )}
     </li>
   );
 }

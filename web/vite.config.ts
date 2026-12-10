@@ -26,12 +26,20 @@ export const manifest: Partial<ManifestOptions> = {
     },
   ],
   // M9: "Share to Notes" from other apps (Android) opens /share, which saves an Inbox note.
+  // M9 + share files: Android shares text, links and files as a multipart POST. The site is
+  // static, so public/share-target-sw.js (imported into the service worker) takes it in.
   share_target: {
     action: '/share',
-    method: 'GET',
-    // Chrome's default for a GET share target; stated so the manifest check has no warning.
-    enctype: 'application/x-www-form-urlencoded',
-    params: { title: 'title', text: 'text', url: 'url' },
+    method: 'POST',
+    enctype: 'multipart/form-data',
+    params: {
+      title: 'title',
+      text: 'text',
+      url: 'url',
+      files: [
+        { name: 'files', accept: ['image/*', 'video/*', 'audio/*', 'text/*', 'application/*'] },
+      ],
+    },
   },
 };
 
@@ -54,6 +62,9 @@ type RuntimeCaching = NonNullable<NonNullable<VitePWAOptions['workbox']>['runtim
  * from a stale HTTP cache. Lazily loaded chunks (code-block languages) aren't precached, so
  * keep each one once fetched: a note opened offline can still highlight its code.
  */
+/** Run before Workbox's routes: takes in shared files (POST /share). */
+export const workboxImportScripts = ['share-target-sw.js'];
+
 export const runtimeCaching: RuntimeCaching = [
   {
     urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
@@ -80,6 +91,7 @@ export default defineConfig({
       includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest,
       workbox: {
+        importScripts: workboxImportScripts,
         // App shell only: the entry chunk and CSS in assets/ and the latin font files; the
         // manifest icons and includeAssets are added by the plugin.
         // Lazily loaded chunks (code-block languages) live in assets/c/ and aren't precached.

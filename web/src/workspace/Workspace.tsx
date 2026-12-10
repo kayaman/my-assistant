@@ -19,8 +19,9 @@ import type { AutosaveStatus } from '../autosave';
 import { bodyFromTemplate, planDaily } from '../daily';
 import { downloadItems, downloadMarkdown, downloadZip, printNote } from '../download';
 import type { LinkContext } from '../editor/livePreview';
-import { FilesSection } from '../files/FilesSection';
 import { folderLabel, moveErrorText, noteFolderOf } from '../files/fileList';
+import { fileMenuItems } from '../files/fileMenu';
+import { uploadFile } from '../files/upload';
 import { useAttachments } from '../files/useAttachments';
 import {
   type MoveItem,
@@ -38,7 +39,16 @@ import { outline } from '../outline';
 import { usePwa } from '../pwa';
 import { liveNotes, loadRecent, pushRecent, togglePin } from '../recent';
 import type { PaletteMode } from '../search/fullText';
-import { browserShareDeps, LAST_VAULT_KEY, parseShareParams, shareNote } from '../share';
+import {
+  browserFileShareDeps,
+  browserShareDeps,
+  canShareFiles,
+  LAST_VAULT_KEY,
+  parseShareParams,
+  shareFile,
+  shareNote,
+} from '../share';
+import { dropSharedFiles, readSharedFiles } from '../sharedFiles';
 import { membersKey, nextVaultAfterLeaving } from '../sharing/model';
 import { ShareDialog } from '../sharing/ShareDialog';
 import { loadTheme, setTheme, type ThemePrefs } from '../theme';
@@ -372,6 +382,18 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     }
   }, [vaultId]);
   const [shared] = useState(() => parseShareParams(location.search));
+  // Files that came with a share (POST /share, kept by the service worker).
+  const [sharedFiles, setSharedFiles] = useState<File[]>();
+  useEffect(() => {
+    if (view !== 'share' || !shared.files) return;
+    let live = true;
+    readSharedFiles(shared.files)
+      .then((f) => live && setSharedFiles(f))
+      .catch(() => live && setSharedFiles([]));
+    return () => {
+      live = false;
+    };
+  }, [view, shared.files]);
 
   /** Share out: the public link if published, else the Markdown; clipboard as a fallback. */
   const shareCurrent = async () => {
@@ -464,6 +486,34 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       },
     });
   const onRestoredFile = (meta: FileMeta) => files.restored(meta);
+  /** A tree row carries less than the file list; act on the listed file. */
+  const withFile = (t: { id: string }, fn: (f: FileMeta) => void) => {
+    const f = files.files?.find((x) => x.id === t.id);
+    if (f) fn(f);
+  };
+  /** Share an attachment through the system share sheet (Web Share API with files). */
+  const shareAttachment = async (meta: FileMeta) => {
+    let file: File;
+    try {
+      file = await files.asFile(meta);
+    } catch (e) {
+      errorToast(`Couldn’t share “${meta.name}”. ${errText(e)}`);
+      return;
+    }
+    const share = async () => {
+      const outcome = await shareFile(file, browserFileShareDeps());
+      // Fetching a large file can outlast the tap; the browser then wants a new one.
+      if (outcome === 'needs-tap')
+        setToast({
+          text: `“${meta.name}” is ready to share.`,
+          sticky: true,
+          action: { label: 'Share', run: () => void share() },
+        });
+      else if (outcome === 'unsupported') setToast('This browser can’t share files.');
+      else if (outcome === 'failed') errorToast(`Couldn’t share “${meta.name}”.`);
+    };
+    await share();
+  };
   const trashFile = async (file: FileMeta) => {
     if (!vaultId) return;
     try {
@@ -1063,6 +1113,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       trash: () => void trashNote().catch(alertError),
       toggleKeptOffline: keptPin?.onToggle,
       publish: () => setDialog({ kind: 'publish' }),
+      shareNote: () => void shareCurrent().catch(alertError),
       history: () => setDialog({ kind: 'history' }),
       searchText: () => setDialog({ kind: 'switcher', mode: 'fulltext' }),
       shareVault: () => setDialog({ kind: 'share' }),
@@ -1183,6 +1234,28 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         const f = files.files?.find((x) => x.id === t.id);
         if (f) void files.open(f, false);
       }}
+      fileMenu={(t) =>
+        fileMenuItems(
+          t,
+          {
+            canEdit,
+            offline,
+            held: files.held.has(t.id),
+            canShare: canShareFiles(browserFileShareDeps()),
+          },
+          {
+            open: (x) => withFile(x, (f) => void files.open(f, false)),
+            download: (x) => withFile(x, (f) => void files.open(f, true)),
+            share: (x) => withFile(x, (f) => void shareAttachment(f)),
+            move: (x) =>
+              setDialog({
+                kind: 'moveTo',
+                item: { kind: 'file', id: x.id, name: x.name, folder: x.folder },
+              }),
+            trash: (x) => withFile(x, (f) => void trashFile(f)),
+          },
+        )
+      }
       heldFiles={files.held}
       pinFor={files.pinFor}
       onMoveItem={(item) => setDialog({ kind: 'moveTo', item })}
@@ -1196,23 +1269,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       onImport={canEdit ? () => setDialog({ kind: 'import' }) : undefined}
       onView={(v) => goView(v)}
       noteMenu={noteMenu}
-    >
-      <FilesSection
-        files={files.files}
-        error={files.filesError}
-        canEdit={canEdit}
-        offline={offline}
-        held={files.held}
-        onOpen={(f) => void files.open(f, false)}
-        onDelete={trashFile}
-        onMove={(file) =>
-          setDialog({
-            kind: 'moveTo',
-            item: { kind: 'file', id: file.id, name: file.name, folder: file.folder ?? '' },
-          })
-        }
-      />
-    </Sidebar>
+    ></Sidebar>
   );
 
   function goView(v: 'tasks' | 'trash') {
@@ -1413,10 +1470,28 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
                 }
               })()}
               shared={shared}
-              onCancel={() => navigate({}, { replace: true })}
-              onSave={async (target, noteTitle, body) => {
+              files={sharedFiles}
+              onCancel={() => {
+                if (shared.files) void dropSharedFiles(shared.files).catch(() => {});
+                navigate({}, { replace: true });
+              }}
+              onSave={async (target, noteTitle, text, toAttach) => {
                 try {
-                  const note = await createUnique(target, `${INBOX}/${noteTitle}.md`, body);
+                  // Attachments first, into Inbox/ beside the note; the server may rename one
+                  // ("photo (1).png"), so embed the names it gave.
+                  const embeds: string[] = [];
+                  for (const f of toAttach) {
+                    const stored = await uploadFile(api, target, f, { folder: INBOX });
+                    embeds.push(`![[${stored.name}]]`);
+                  }
+                  const body = [text.trim(), ...embeds].filter(Boolean).join('\n\n');
+                  const note = await createUnique(
+                    target,
+                    `${INBOX}/${noteTitle}.md`,
+                    body ? `${body}\n` : '',
+                  );
+                  if (shared.files) void dropSharedFiles(shared.files).catch(() => {});
+                  void qc.invalidateQueries({ queryKey: ['files', target] });
                   void qc.invalidateQueries({ queryKey: ['tree', target] });
                   navigate({ vaultId: target, noteId: note.id }, { replace: true });
                   return undefined;

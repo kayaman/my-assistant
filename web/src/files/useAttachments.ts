@@ -140,6 +140,17 @@ export function useAttachments({
     }
   }
 
+  /** The file's bytes, as a File to hand to the share sheet: the copy kept here, else S3. */
+  async function asFile(file: FileMeta): Promise<File> {
+    if (!vaultId) throw new Error('No vault is open.');
+    const kept =
+      engine && held.has(file.id)
+        ? await engine.localFile(vaultId, file.id).catch(() => undefined)
+        : undefined;
+    const blob = kept ?? (await (await fetch(await cache.get(file.id))).blob());
+    return new File([blob], file.name, { type: file.contentType });
+  }
+
   const views = useRef(new Set<EditorView>()).current;
   const offlineRef = useRef(offline);
   offlineRef.current = offline;
@@ -287,6 +298,7 @@ export function useAttachments({
     extensions,
     attach,
     open,
+    asFile,
     remove,
     move,
     restored,

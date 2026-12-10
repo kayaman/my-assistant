@@ -408,3 +408,31 @@ a.btn {
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* Files that came with a share; each is attached to the note. */
+.share-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.share-preview pre + .share-files {
+  margin-top: 0.6rem;
+}
+.share-files li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.2rem 0;
+}
+.share-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.share-files small {
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.share-files li.too-big .share-file-name {
+  color: var(--ink-2);
+  text-decoration: line-through;
+}
