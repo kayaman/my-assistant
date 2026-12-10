@@ -13,6 +13,7 @@ import { getTree } from '../repo/folders';
 import { getNoteItem, readNote } from '../repo/notes';
 import { listVaults } from '../repo/users';
 import { gateConnection } from './connections';
+import { pickPromptFiles, promptFileBlocks, readyFiles } from './promptFiles';
 import { ToolError } from './resolve';
 import { mcpHooks, utcFields } from './tools';
 
@@ -146,6 +147,13 @@ export function renderPrompt(p: PromptEntry, values: Record<string, string>, now
   return `Saved prompt ${quoted(p.name)} from vault ${quoted(p.vaultName)} (${p.path}). Follow it now. [[links]] in it are notes in that vault; read them with read_note when needed.\n\n${text}`;
 }
 
+/** The filled-in prompt text, then the files it embeds (promptFiles.ts). */
+export async function promptContent(p: PromptEntry, values: Record<string, string>) {
+  const text = { type: 'text' as const, text: renderPrompt(p, values, mcpHooks.now()) };
+  const picked = pickPromptFiles(p.text, p.path, await readyFiles(p.vaultId));
+  return [text, ...(await promptFileBlocks(p.vaultId, picked))];
+}
+
 /**
  * The prompt `ref` names: its name, its name before a vault prefix, its path or its title
  * (any case). Several matches: a ToolError listing them.
@@ -209,17 +217,10 @@ export function registerPromptHandlers(
       if (err instanceof ToolError) throw new ProtocolError(INVALID_PARAMS, err.message);
       throw err;
     }
+    const blocks = await promptContent(p, req.params.arguments ?? {});
     return {
       description: p.description,
-      messages: [
-        {
-          role: 'user' as const,
-          content: {
-            type: 'text' as const,
-            text: renderPrompt(p, req.params.arguments ?? {}, mcpHooks.now()),
-          },
-        },
-      ],
+      messages: blocks.map((content) => ({ role: 'user' as const, content })),
     };
   });
 }

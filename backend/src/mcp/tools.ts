@@ -37,7 +37,8 @@ import { listVaults } from '../repo/users';
 import { settingsOf } from '../repo/vaults';
 import { MAX_LIMIT, searchVault } from '../search/query';
 import { listTasks } from '../search/tasks';
-import { collectPrompts, pickPrompt, renderPrompt } from './prompts';
+import type { PromptBlock } from './promptFiles';
+import { collectPrompts, pickPrompt, promptContent } from './prompts';
 import {
   ACCOUNT_DELETED,
   noteIdAtPath,
@@ -64,7 +65,7 @@ export const MAX_LIST_NOTES = 2_000;
 /** Attempts of append_to_note / set_task when the note keeps changing underneath. */
 export const WRITE_ATTEMPTS = 3;
 
-type Result = { content: { type: 'text'; text: string }[]; isError?: boolean };
+type Result = { content: ({ type: 'text'; text: string } | PromptBlock)[]; isError?: boolean };
 
 const ok = (data: unknown): Result => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
 const fail = (text: string): Result => ({ content: [{ type: 'text', text }], isError: true });
@@ -295,7 +296,7 @@ export function registerTools(server: McpServer, sub: string): void {
       run('run_prompt', async () => {
         const vr = vault ? await resolveVault(sub, vault, 'viewer') : undefined;
         const p = pickPrompt(await collectPrompts(sub, vr?.id), name);
-        return { content: [{ type: 'text', text: renderPrompt(p, values ?? {}, mcpHooks.now()) }] };
+        return { content: await promptContent(p, values ?? {}) };
       }),
   );
 
