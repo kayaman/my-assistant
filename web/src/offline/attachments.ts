@@ -3,7 +3,7 @@
  * keeps every ready file in it and in its subfolders; '' (the vault root) keeps them all.
  * Folders compare case-insensitively, like the server's paths.
  */
-import type { TreeFile } from '@notes/core';
+import { isUnderFolder, remapPath, type TreeFile } from '@notes/core';
 import { formatBytes } from '../files/upload';
 
 const key = (folder: string) => folder.toLowerCase();
@@ -64,3 +64,27 @@ export function checkPinSpace(
     message: `Not enough space on this device: these attachments need ${formatBytes(needed)}, and ${formatBytes(free)} is free.`,
   };
 }
+
+/** M12: pins at or under `from` follow the folder to `to` (on the device that moved it). */
+export const remapPins = (pins: readonly string[], from: string, to: string): string[] =>
+  pins.map((p) => (p === '' ? p : remapPath(p, from, to)));
+
+type TreeLike = {
+  folders: readonly string[];
+  notes: readonly { path: string }[];
+  files?: readonly { folder: string }[];
+};
+
+/** The folder is in the tree: listed, or holding a note or attachment somewhere below it. */
+export function folderExists(tree: TreeLike, folder: string): boolean {
+  if (folder === '') return true;
+  return (
+    tree.folders.some((f) => isUnderFolder(f, folder)) ||
+    tree.notes.some((n) => isUnderFolder(n.path, folder)) ||
+    (tree.files ?? []).some((f) => f.folder !== '' && isUnderFolder(f.folder, folder))
+  );
+}
+
+/** Pins whose folder disappeared (moved or deleted elsewhere) are dropped. */
+export const prunePins = (pins: readonly string[], tree: TreeLike): string[] =>
+  pins.filter((p) => folderExists(tree, p));

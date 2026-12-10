@@ -8,10 +8,13 @@ export const OFFLINE_HINT = 'Not available offline';
 export type SyncTone = 'offline' | 'busy' | 'ok' | 'error';
 
 /**
- * "Offline · 3 changes waiting" / "Syncing…" / "Downloading 3 attachments…" (M11b) /
- * "2 couldn't sync" / "Synced".
+ * "Offline · 3 changes waiting" / "Moving folder…" (M12) / "Syncing…" / "Downloading 3
+ * attachments…" (M11b) / "2 couldn't sync" / "Synced".
  */
-export function syncLabel(s: SyncStatus): { text: string; tone: SyncTone } {
+export function syncLabel(
+  s: SyncStatus,
+  extra: { movingFolder?: boolean } = {},
+): { text: string; tone: SyncTone } {
   const failed = s.failed ?? 0;
   const refused = `${failed} couldn’t sync`;
   if (!s.online) {
@@ -23,6 +26,8 @@ export function syncLabel(s: SyncStatus): { text: string; tone: SyncTone } {
           : '';
     return { text: `Offline${waiting}`, tone: 'offline' };
   }
+  // M12: a folder move job runs on the server; the chip says so until it is done.
+  if (extra.movingFolder) return { text: 'Moving folder…', tone: 'busy' };
   if (s.pending > 0) return { text: 'Syncing…', tone: 'busy' };
   const n = s.downloading ?? 0;
   if (n > 0) {

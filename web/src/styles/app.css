@@ -785,6 +785,38 @@ kbd {
   width: 1.6rem;
   height: 1.6rem;
 }
+/* M12: a note row's menu sits over the end of its link (a menu can't live inside <a>). */
+.tree-row-li {
+  position: relative;
+}
+.note-actions {
+  position: absolute;
+  top: 50%;
+  right: 0.15rem;
+  transform: translateY(-50%);
+}
+.tree-row-li:hover > .note-actions {
+  opacity: 1;
+}
+.tree-row-li:has(> .note-actions) > .tree-row.note {
+  padding-right: 1.9rem;
+}
+/* M12 drag-and-drop: the folder (or root zone) an item would land in. */
+.tree-row.folder.drop-target,
+.tree-root-drop.over {
+  background: var(--accent-soft);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.tree-root-drop {
+  margin: 0.35rem 0 0;
+  padding: 0.45rem 0.6rem;
+  border: 1.5px dashed var(--rule);
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-align: center;
+}
 .tree-empty {
   --depth: 0;
   margin: 0;

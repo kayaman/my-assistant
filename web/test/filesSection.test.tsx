@@ -3,8 +3,8 @@ import type { FileMeta } from '@notes/core';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { FilesSection } from '../src/files/FilesSection';
-import { MoveFileForm } from '../src/files/MoveFileDialog';
 import { OFFLINE_HINT } from '../src/offline/ui';
+import { MoveToFolderForm } from '../src/workspace/MoveToFolderDialog';
 
 const f = (id: string, name: string, folder: string): FileMeta => ({
   id,
@@ -69,8 +69,8 @@ describe('Attachments list', () => {
 describe('Move to folder', () => {
   it('lists the vault root and every folder, the current one selected', () => {
     const html = renderToStaticMarkup(
-      <MoveFileForm
-        file={f('2', 'b.png', 'Trip')}
+      <MoveToFolderForm
+        item={{ kind: 'file', id: '2', name: 'b.png', folder: 'Trip' }}
         folders={['Trip', 'Work', 'Trip/Day 1']}
         onMove={async () => undefined}
         onClose={noop}
