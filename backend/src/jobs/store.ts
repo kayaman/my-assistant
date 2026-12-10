@@ -2,8 +2,9 @@
  * Export/import job items (M9, packages/core/src/api.ts "Export / import").
  *
  *   Item     PK        SK              -
- *   Job      VAULT#v   JOB#id          { id, kind, status, createdAt, createdBy, folder?, url?,
- *                                      error?, stats?, startedAt?, finishedAt?,
+ *   Job      VAULT#v   JOB#id          { id, kind, status, createdAt, createdBy, folder?, from?,
+ *                                      to? (M12 move), url?, error?, stats?, startedAt?,
+ *                                      finishedAt?,
  *                                      expiresAt (TTL, epoch s) }
  *   JobLock  VAULT#v   JOBLOCK#kind    { jobId, expiresAt (TTL, epoch s) }
  *
@@ -59,6 +60,8 @@ export function toJob(i: Record<string, unknown>): Job {
     createdAt: i.createdAt as string,
   };
   if (typeof i.folder === 'string') job.folder = i.folder;
+  if (typeof i.from === 'string') job.from = i.from;
+  if (typeof i.to === 'string') job.to = i.to;
   if (typeof i.error === 'string') job.error = i.error;
   if (i.stats && typeof i.stats === 'object') job.stats = i.stats as JobStats;
   return job;
@@ -123,7 +126,7 @@ export async function expireStale(v: string, job: JobItem): Promise<JobItem> {
  * After the lock put failed: the job id holding it, or undefined when the lock does not count
  * any more (expired, its job finished or stale) and was removed, so creating can try again.
  */
-async function lockHolder(v: string, kind: JobKind): Promise<string | undefined> {
+export async function lockHolder(v: string, kind: JobKind): Promise<string | undefined> {
   const { Item: lock } = await ddb.send(
     new GetCommand({ TableName: TABLE, Key: jobLockKey(v, kind), ConsistentRead: true }),
   );
@@ -149,7 +152,7 @@ export async function createJob(
   v: string,
   kind: JobKind,
   sub: string,
-  opts: { folder?: string } = {},
+  opts: { folder?: string; from?: string; to?: string } = {},
 ): Promise<JobItem> {
   const now = new Date();
   const item: JobItem = {
@@ -159,6 +162,8 @@ export async function createJob(
     createdAt: now.toISOString(),
     createdBy: sub,
     ...(opts.folder === undefined ? {} : { folder: opts.folder }),
+    ...(opts.from === undefined ? {} : { from: opts.from }),
+    ...(opts.to === undefined ? {} : { to: opts.to }),
     expiresAt: Math.floor(now.getTime() / 1000) + JOB_TTL_S,
   };
   for (let round = 0; ; round++) {

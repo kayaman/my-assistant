@@ -9,17 +9,30 @@ import {
   applyTemplate,
   DEFAULT_VAULT_SETTINGS,
   dailyNotePath,
+  type Job,
   type Note,
   type NoteMeta,
+  pathKey,
   roleAtLeast,
   toggleTaskLine,
 } from '@notes/core';
 import { z } from 'zod';
 import { isDeleted } from '../db/guards';
 import { HttpError } from '../http';
+import { jobStatus, startMove } from '../jobs/api';
+import { getJob } from '../jobs/store';
 import { titleFromPath } from '../lib/parse';
+import { fileFolder } from '../repo/files';
 import { getTree } from '../repo/folders';
-import { backlinks, createNote, getNoteItem, readNote, saveNote, tagCounts } from '../repo/notes';
+import {
+  backlinks,
+  createNote,
+  getNoteItem,
+  moveNote,
+  readNote,
+  saveNote,
+  tagCounts,
+} from '../repo/notes';
 import { listVaults } from '../repo/users';
 import { settingsOf } from '../repo/vaults';
 import { MAX_LIMIT, searchVault } from '../search/query';
@@ -34,11 +47,15 @@ import {
   type VaultRef,
 } from './resolve';
 
-/** Test seams: a hook between read and write of the read-modify-write tools, and the clock. */
+/** Test seams: a hook between read and write of the read-modify-write tools, the clock, sleep. */
 export const mcpHooks = {
   beforeWrite: async (): Promise<void> => {},
   now: (): Date => new Date(),
+  sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
 };
+
+/** move_folder polls its job `movePolls` times, `pollMs` apart (~20 s; McpFn has 29 s). */
+export const mcpLimits = { movePolls: 20, pollMs: 1000 };
 
 /** read_note returns at most this many characters of the body. */
 export const MAX_BODY_CHARS = 100_000;
@@ -158,6 +175,74 @@ const REPLACE = {
   idempotentHint: false,
   openWorldHint: false,
 } as const;
+
+/** A folder argument: '' (or only slashes) is the root; else an existing folder, stored casing. */
+async function existingFolder(vr: VaultRef, input: string): Promise<string> {
+  const trimmed = input.trim().replace(/^\/+|\/+$/g, '');
+  try {
+    return (await fileFolder(vr.id, trimmed)).folder;
+  } catch (err) {
+    if (err instanceof HttpError && err.error === 'folder_not_found') {
+      throw new ToolError(
+        `There is no folder ${quoted(trimmed)} in ${quoted(vr.name)}. list_notes shows the folders; creating a note in a new folder (create_note) creates it.`,
+      );
+    }
+    if (err instanceof HttpError && err.error === 'invalid_path') {
+      throw new ToolError(
+        `Invalid folder path ${quoted(input)}. Use a vault-relative path like 'Projects/Archive' ('' for the vault root); no segment may start with '.' or contain : * ? " < > |.`,
+      );
+    }
+    throw err;
+  }
+}
+
+/** Polls a job until it is done or failed, or the wait (mcpLimits) is over. */
+async function waitForJob(v: string, id: string): Promise<Job> {
+  let job = (await jobStatus(v, id)).job;
+  for (
+    let i = 1;
+    i < mcpLimits.movePolls && (job.status === 'queued' || job.status === 'running');
+    i++
+  ) {
+    await mcpHooks.sleep(mcpLimits.pollMs);
+    job = (await jobStatus(v, id)).job;
+  }
+  return job;
+}
+
+/** The move job to wait on: a new one, or the running one when it moves the same folders. */
+async function moveJob(vr: VaultRef, sub: string, from: string, to: string): Promise<Job> {
+  try {
+    return (await startMove(vr.id, sub, { from, to })).job;
+  } catch (err) {
+    if (!(err instanceof HttpError)) throw err;
+    switch (err.error) {
+      case 'job_running': {
+        const running = await getJob(vr.id, String(err.extra.jobId ?? ''));
+        const same = (a: string | undefined, b: string) =>
+          a !== undefined && pathKey(a) === pathKey(b.trim().replace(/^\/+|\/+$/g, ''));
+        if (running && same(running.from, from) && same(running.to, to)) return running;
+        throw new ToolError(
+          'Another folder move is still running in this vault. Try again in a minute; nothing was changed.',
+        );
+      }
+      case 'folder_not_found':
+        throw new ToolError(
+          `There is no folder ${quoted(from)} in ${quoted(vr.name)}. list_notes shows the folders.`,
+        );
+      case 'path_taken':
+        throw new ToolError(
+          `A folder or note already exists at ${quoted(to)}; folders are never merged. Choose another name, or move the folder inside it (e.g. ${quoted(`${to}/${from.split('/').pop()}`)}). Nothing was changed.`,
+        );
+      case 'invalid_path':
+        throw new ToolError(
+          `Invalid move: "from" and "to" must be vault-relative folder paths (like 'Projects/Archive'), "to" must differ from "from", and a folder cannot be moved into itself or one of its subfolders. Nothing was changed.`,
+        );
+      default:
+        throw err;
+    }
+  }
+}
 
 export function registerTools(server: McpServer, sub: string): void {
   // ───────────────────────────── reads ─────────────────────────────
@@ -543,6 +628,89 @@ export function registerTools(server: McpServer, sub: string): void {
         throw new ToolError(
           `${quoted(first.path)} kept changing (${WRITE_ATTEMPTS} attempts); the task was not changed. Try again.`,
         );
+      }),
+  );
+
+  server.registerTool(
+    'move_note',
+    {
+      title: 'Move a note to a folder',
+      description:
+        'Moves a note into another existing folder, keeping its file name ("" = the vault root). [[Path/links]] to it in other notes are rewritten a few seconds later; [[Title]] links keep working. To move or rename a whole folder use move_folder.',
+      inputSchema: z.object({
+        vault: vaultArg,
+        note: noteArg,
+        folder: z
+          .string()
+          .describe('The target folder, e.g. "Projects/Archive"; "" for the vault root.'),
+      }),
+      annotations: WRITE,
+    },
+    ({ vault, note, folder }) =>
+      run('move_note', async () => {
+        const vr = await resolveVault(sub, vault, 'editor');
+        const item = await resolveNote(vr, note);
+        const target = await existingFolder(vr, folder);
+        const name = item.path.slice(item.path.lastIndexOf('/') + 1);
+        const path = target ? `${target}/${name}` : name;
+        if (path === item.path) return ok({ ...meta(item), moved: false });
+        try {
+          const saved = await moveNote(vr.id, sub, item.id, path);
+          return ok({ ...meta(saved), from: item.path, moved: true });
+        } catch (err) {
+          if (err instanceof HttpError && err.error === 'path_taken') {
+            throw new ToolError(
+              `There is already a note at ${quoted(path)}; nothing was moved. Rename one of them first (or move this note elsewhere).`,
+            );
+          }
+          throw err;
+        }
+      }),
+  );
+
+  server.registerTool(
+    'move_folder',
+    {
+      title: 'Move or rename a folder',
+      description:
+        'Moves a folder with everything in it (notes, subfolders, attachments) to a new path; a rename is a move to the same parent with a new name. The target must not exist yet (folders are never merged). Waits up to about 20 seconds: a large folder may still be moving then (call again with the same arguments to keep waiting). [[Path/links]] in other notes are rewritten shortly after.',
+      inputSchema: z.object({
+        vault: vaultArg,
+        from: z.string().min(1).describe('The folder to move, e.g. "Projects/Old".'),
+        to: z.string().min(1).describe('Its new path, e.g. "Archive/Old" or "Projects/Renamed".'),
+      }),
+      annotations: WRITE,
+    },
+    ({ vault, from, to }) =>
+      run('move_folder', async () => {
+        const vr = await resolveVault(sub, vault, 'editor');
+        const started = await moveJob(vr, sub, from, to);
+        const job = await waitForJob(vr.id, started.id);
+        const out = { jobId: job.id, from: started.from ?? from, to: started.to ?? to };
+        if (job.status === 'done') {
+          return ok({
+            status: 'done',
+            ...out,
+            moved: { notes: job.stats?.notes ?? 0, files: job.stats?.files ?? 0 },
+            ...(job.stats?.skipped
+              ? {
+                  skipped: job.stats.skipped,
+                  note: `${job.stats.skipped} item(s) could not move (a note or file with the same name already existed at the target) and stayed in ${quoted(out.from)}.`,
+                }
+              : {}),
+          });
+        }
+        if (job.status === 'failed') {
+          throw new ToolError(
+            `The folder move failed (${job.error ?? 'internal'}); part of it may be done. Call move_folder again with the same arguments to finish it.`,
+          );
+        }
+        return ok({
+          status: job.status,
+          ...out,
+          message:
+            'Still moving: this folder is large. Check back in a minute: call move_folder again with the same arguments to keep waiting, or use list_notes to see the progress.',
+        });
       }),
   );
 

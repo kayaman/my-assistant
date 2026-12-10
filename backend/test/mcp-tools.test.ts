@@ -1,9 +1,18 @@
+import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import type { SQSEvent } from 'aws-lambda';
+import { mockClient } from 'aws-sdk-client-mock';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { call, mkNote, rpc, tool, type World, world } from './mcp-harness';
 
+process.env.MOVE_FUNCTION_NAME = 'notes-move';
 const { handler: indexer } = await import('../src/handlers/indexer');
-const { mcpHooks } = await import('../src/mcp/tools');
+const { mcpHooks, mcpLimits } = await import('../src/mcp/tools');
+const { handler: moveFn } = await import('../src/jobs/move');
+const { INSTRUCTIONS } = await import('../src/mcp/server');
+
+/** MoveFn invocations: run the worker at once (default) or leave the job queued. */
+const lambda = mockClient(LambdaClient);
+let runMoves = true;
 
 let w: World;
 let consumed = 0;
@@ -12,6 +21,14 @@ beforeEach(() => {
   consumed = 0;
   mcpHooks.beforeWrite = async () => {};
   mcpHooks.now = () => new Date('2026-12-08T10:00:00Z');
+  mcpHooks.sleep = async () => {};
+  runMoves = true;
+  lambda.reset();
+  lambda.on(InvokeCommand).callsFake(async (input: { Payload: Uint8Array }) => {
+    const event = JSON.parse(new TextDecoder().decode(input.Payload));
+    if (runMoves) await moveFn(event, { getRemainingTimeInMillis: () => 900_000 } as never);
+    return { StatusCode: 202 };
+  });
 });
 
 /** Runs the indexer over the queued messages (search and tasks indexes). */
@@ -71,7 +88,15 @@ describe('tools/list', () => {
       'list_prompts',
       'run_prompt',
     ];
-    const writes = ['create_note', 'update_note', 'append_to_note', 'set_task', 'open_daily_note'];
+    const writes = [
+      'create_note',
+      'update_note',
+      'append_to_note',
+      'set_task',
+      'open_daily_note',
+      'move_note',
+      'move_folder',
+    ];
     expect([...byName.keys()].sort()).toEqual([...reads, ...writes].sort());
     for (const r of reads) expect(byName.get(r)?.annotations?.readOnlyHint).toBe(true);
     for (const w of writes.filter((w) => w !== 'update_note')) {
@@ -560,5 +585,132 @@ describe('open_daily_note', () => {
     const res = await tool('open_daily_note', { vault: 'v1' }, 'u3');
     expect(res.isError).toBe(true);
     expect(res.text).toMatch(/editor/i);
+  });
+});
+
+describe('move_note', () => {
+  it('moves a note into an existing folder (by title), keeping its name and body', async () => {
+    const n = await mkNote('Inbox/Idea.md', 'the idea');
+    await mkNote('Projects/x.md');
+    const res = await tool('move_note', { vault: 'V', note: 'Idea', folder: 'projects' }, 'u2');
+    expect(res.isError).toBe(false);
+    expect(res.json).toEqual(
+      expect.objectContaining({ id: n.id, path: 'Projects/Idea.md', version: 2, moved: true }),
+    );
+    const cur = await body(n.id);
+    expect(cur).toMatchObject({ body: 'the idea', version: 2, updatedBy: 'u2' });
+  });
+
+  it("'' moves the note to the vault root; same folder is a no-op", async () => {
+    const n = await mkNote('Inbox/Idea.md');
+    const res = await tool('move_note', { vault: 'v1', note: n.id, folder: '' });
+    expect(res.json).toEqual(expect.objectContaining({ path: 'Idea.md', moved: true }));
+    const same = await tool('move_note', { vault: 'v1', note: n.id, folder: '/' });
+    expect(same.json).toEqual(
+      expect.objectContaining({ path: 'Idea.md', version: 2, moved: false }),
+    );
+  });
+
+  it('a missing folder is folder_not_found, nothing moves', async () => {
+    const n = await mkNote('Inbox/Idea.md');
+    const res = await tool('move_note', { vault: 'v1', note: n.id, folder: 'Nope' });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/no folder "Nope"/i);
+    expect((await body(n.id)).version).toBe(1);
+  });
+
+  it('a note with that name in the target folder: path_taken, friendly', async () => {
+    const n = await mkNote('Inbox/Idea.md');
+    await mkNote('Projects/idea.md');
+    const res = await tool('move_note', { vault: 'v1', note: n.id, folder: 'Projects' });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/already a note .*Projects\/Idea\.md/i);
+    expect((await body(n.id)).version).toBe(1);
+  });
+
+  it('viewers cannot move', async () => {
+    const n = await mkNote('Inbox/Idea.md');
+    await mkNote('Projects/x.md');
+    const res = await tool('move_note', { vault: 'v1', note: n.id, folder: 'Projects' }, 'u3');
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/editor/i);
+  });
+});
+
+describe('move_folder', () => {
+  it('moves a folder and waits for the job: done with stats', async () => {
+    const n = await mkNote('Projects/Old/Plan.md', 'plan');
+    const res = await tool('move_folder', { vault: 'v1', from: 'projects/old', to: 'Archive/Old' });
+    expect(res.isError).toBe(false);
+    expect(res.json).toEqual(
+      expect.objectContaining({
+        status: 'done',
+        from: 'Projects/Old',
+        to: 'Archive/Old',
+        moved: { notes: 1, files: 0 },
+      }),
+    );
+    expect((await body(n.id)).version).toBe(2);
+    const listed = await tool('list_notes', { vault: 'v1' });
+    expect(listed.json.notes.map((x: { path: string }) => x.path)).toEqual(['Archive/Old/Plan.md']);
+  });
+
+  it('renames a folder in place', async () => {
+    await mkNote('Projects/Old/Plan.md');
+    const res = await tool('move_folder', {
+      vault: 'v1',
+      from: 'Projects/Old',
+      to: 'Projects/New',
+    });
+    expect(res.json).toEqual(expect.objectContaining({ status: 'done', to: 'Projects/New' }));
+  });
+
+  it('still running after the wait: the job id and a check-back message', async () => {
+    runMoves = false;
+    mcpLimits.movePolls = 3;
+    await mkNote('Old/a.md');
+    const res = await tool('move_folder', { vault: 'v1', from: 'Old', to: 'New' });
+    expect(res.isError).toBe(false);
+    expect(res.json).toEqual(
+      expect.objectContaining({ status: 'queued', jobId: expect.any(String) }),
+    );
+    expect(res.json.message).toMatch(/still moving/i);
+    // Asking again with the same folders waits on that job instead of refusing.
+    const again = await tool('move_folder', { vault: 'v1', from: 'Old', to: 'New' });
+    expect(again.json).toEqual(expect.objectContaining({ jobId: res.json.jobId }));
+    // Another move meanwhile is refused.
+    await mkNote('B/b.md');
+    const other = await tool('move_folder', { vault: 'v1', from: 'B', to: 'C' });
+    expect(other.isError).toBe(true);
+    expect(other.text).toMatch(/another folder move is still running/i);
+    mcpLimits.movePolls = 20;
+  });
+
+  it('refusals: missing folder, taken target, into itself', async () => {
+    await mkNote('A/B/x.md');
+    await mkNote('C/y.md');
+    const missing = await tool('move_folder', { vault: 'v1', from: 'Nope', to: 'X' });
+    expect(missing.isError).toBe(true);
+    expect(missing.text).toMatch(/no folder "Nope"/i);
+    const taken = await tool('move_folder', { vault: 'v1', from: 'A', to: 'c' });
+    expect(taken.isError).toBe(true);
+    expect(taken.text).toMatch(/already exists at "c"/i);
+    const inside = await tool('move_folder', { vault: 'v1', from: 'A', to: 'A/B/Z' });
+    expect(inside.isError).toBe(true);
+    expect(inside.text).toMatch(/into itself/i);
+  });
+
+  it('viewers cannot move folders', async () => {
+    await mkNote('A/x.md');
+    const res = await tool('move_folder', { vault: 'v1', from: 'A', to: 'B' }, 'u3');
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/editor/i);
+  });
+
+  it('the instructions mention the move tools; delete and share are still impossible', () => {
+    expect(INSTRUCTIONS).toMatch(/move_note/);
+    expect(INSTRUCTIONS).toMatch(/move_folder/);
+    expect(INSTRUCTIONS).toMatch(/no tools to delete or share/i);
+    expect(INSTRUCTIONS).not.toMatch(/no tools to delete, move/i);
   });
 });
