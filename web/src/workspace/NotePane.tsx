@@ -449,7 +449,7 @@ export function NotePane(props: Props) {
 export function failureText(f: Failure | undefined): string {
   const why =
     f?.status === 403
-      ? 'you can no longer edit this vault'
+      ? 'you can no longer edit this library'
       : f?.status === 413
         ? 'the note got too large'
         : `the server refused them (${f?.code ?? 'error'})`;

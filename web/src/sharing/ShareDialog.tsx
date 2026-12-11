@@ -132,7 +132,7 @@ export function ShareDialog({ vault, me, onClose, onLeft }: Props) {
               className="btn btn-danger"
               onClick={() => setConfirm({ kind: 'leave' })}
             >
-              Leave vault
+              Leave library
             </button>
           </div>
         )}
@@ -165,13 +165,13 @@ export function ShareDialog({ vault, me, onClose, onLeft }: Props) {
       )}
       {confirm?.kind === 'leave' && (
         <ConfirmDialog
-          title="Leave vault?"
+          title="Leave library?"
           message={
             <p>
               You’ll lose access to “{vault.name}”. To come back, the owner has to invite you again.
             </p>
           }
-          confirmLabel="Leave vault"
+          confirmLabel="Leave library"
           danger
           onClose={() => setConfirm(null)}
           onConfirm={async () => {
@@ -268,7 +268,7 @@ function InviteForm({ vaultId, onInvited }: { vaultId: string; onInvited: () => 
         <p className="field-hint invite-done" role="status">
           {done.status === 'invited'
             ? `They’ll get access the first time they sign in with Google using ${done.email}.`
-            : `${done.name ?? done.email} can now open this vault as ${done.role === 'editor' ? 'an editor' : 'a viewer'}.`}
+            : `${done.name ?? done.email} can now open this library as ${done.role === 'editor' ? 'an editor' : 'a viewer'}.`}
         </p>
       )}
     </form>

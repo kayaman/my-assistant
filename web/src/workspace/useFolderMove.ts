@@ -55,7 +55,7 @@ export function useFolderMove(opts: {
    */
   async function start(from: string, to: string): Promise<string | undefined> {
     const { vaultId, engine, offline } = latest.current;
-    if (!vaultId || !engine) return 'The vault isn’t ready yet. Try again in a moment.';
+    if (!vaultId || !engine) return 'The library isn’t ready yet. Try again in a moment.';
     if (offline) return OFFLINE_FOLDER_MOVE;
     if (running.current) return folderMoveErrorText(new ApiError(409, 'job_running'), to);
     const move: FolderMove = { vaultId, from, to };

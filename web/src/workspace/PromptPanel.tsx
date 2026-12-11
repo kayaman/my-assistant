@@ -176,7 +176,7 @@ export function PromptPanel({ title, body, noteFolder, files, asFile, notify, de
           {attached.map((a) => (
             <li key={a.name} className={a.file ? undefined : 'missing'}>
               {a.name}
-              {!a.file && <span className="sr-only"> (not in this vault)</span>}
+              {!a.file && <span className="sr-only"> (not in this library)</span>}
             </li>
           ))}
         </ul>

@@ -274,8 +274,8 @@ export function QuickSwitcher({
             {commands
               ? 'No actions match.'
               : canCreate && onTemplate
-                ? `No templates match. Templates are the notes in “${templatesFolder || 'the vault root'}”.`
-                : 'Templates need edit access to this vault.'}
+                ? `No templates match. Templates are the notes in “${templatesFolder || 'the library root'}”.`
+                : 'Templates need edit access to this library.'}
           </p>
         )}
         {fulltext && !q && <p className="palette-empty">Type to search the text of every note.</p>}

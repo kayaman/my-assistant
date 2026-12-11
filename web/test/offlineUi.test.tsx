@@ -81,7 +81,7 @@ describe('sync status chip', () => {
 
   it('explains a refused note in its bar', () => {
     expect(failureText({ status: 403, code: 'forbidden', message: '' })).toMatch(
-      /no longer edit this vault/,
+      /no longer edit this library/,
     );
     expect(failureText({ status: 413, code: 'too_large', message: '' })).toMatch(/too large/);
     expect(failureText({ status: 400, code: 'invalid_path', message: '' })).toMatch(/invalid_path/);

@@ -142,7 +142,7 @@ export function useAttachments({
 
   /** The file's bytes, as a File to hand to the share sheet: the copy kept here, else S3. */
   async function asFile(file: FileMeta): Promise<File> {
-    if (!vaultId) throw new Error('No vault is open.');
+    if (!vaultId) throw new Error('No library is open.');
     const kept =
       engine && held.has(file.id)
         ? await engine.localFile(vaultId, file.id).catch(() => undefined)
@@ -167,7 +167,7 @@ export function useAttachments({
 
   /** Upload one file into the open note's folder, then refresh so the new embed resolves. */
   async function upload(file: File, name: string, onProgress: (f: number) => void) {
-    if (!vaultId) throw new Error('No vault is open.');
+    if (!vaultId) throw new Error('No library is open.');
     if (offlineRef.current) throw new Error('Uploads aren’t available offline.');
     const stored = await uploadFile(api, vaultId, file, {
       name,
@@ -238,7 +238,7 @@ export function useAttachments({
 
   /** M11b: move to another folder ('' = root). Throws PathTakenError / NotFoundError. */
   async function move(file: FileMeta, folder: string): Promise<FileMeta> {
-    if (!vaultId) throw new Error('No vault is open.');
+    if (!vaultId) throw new Error('No library is open.');
     const meta = await api.moveFile(vaultId, file.id, folder);
     changed(
       (fs) => fs.map((f) => (f.id === meta.id ? treeFileOf(meta) : f)),
@@ -252,7 +252,7 @@ export function useAttachments({
     if (!engine || !vaultId) return;
     const next = togglePin(pinned, folder);
     const adding = next.length > pinned.length;
-    const where = folder ? `“${folder}”` : 'this vault';
+    const where = folder ? `“${folder}”` : 'this library';
     if (adding) {
       const storage = typeof navigator === 'undefined' ? undefined : navigator.storage;
       const estimate = await storage?.estimate?.().catch(() => undefined);

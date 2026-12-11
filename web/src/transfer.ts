@@ -65,8 +65,8 @@ export function jobErrorText(job: Job): string {
 export function transferErrorText(e: unknown, kind: 'export' | 'import'): string {
   if (e instanceof ApiError && e.code === 'job_running') {
     return kind === 'export'
-      ? 'An export of this vault is already in progress. Try again in a few minutes.'
-      : 'An import into this vault is already in progress. Try again in a few minutes.';
+      ? 'An export of this library is already in progress. Try again in a few minutes.'
+      : 'An import into this library is already in progress. Try again in a few minutes.';
   }
   return `Couldn’t ${kind}. ${e instanceof Error ? e.message : String(e)}`;
 }

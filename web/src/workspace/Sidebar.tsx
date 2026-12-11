@@ -88,7 +88,7 @@ export function pinItem(pin: FolderPin, what: 'folder' | 'vault' = 'folder'): Me
       label,
       checked: true,
       disabled: true,
-      hint: state.via ? `Kept with “${state.via}”` : 'Kept with the whole vault',
+      hint: state.via ? `Kept with “${state.via}”` : 'Kept with the whole library',
       onSelect: pin.onToggle,
     };
   }
@@ -273,7 +273,7 @@ export function vaultMenuItems(
   const { vault } = props;
   const offline = !!props.offline;
   return [
-    { heading: 'Switch vault' },
+    { heading: 'Switch library' },
     ...props.vaults.map((v) => ({
       label: v.name,
       hint: v.role === 'owner' ? undefined : v.role,
@@ -284,7 +284,7 @@ export function vaultMenuItems(
     ...(vault && props.onShare
       ? [onlineOnly({ label: 'Share…', onSelect: props.onShare }, offline)]
       : []),
-    onlineOnly({ label: 'New vault…', onSelect: props.onNewVault }, offline),
+    onlineOnly({ label: 'New library…', onSelect: props.onNewVault }, offline),
     ...(vault?.role === 'owner'
       ? [onlineOnly({ label: `Rename “${vault.name}”…`, onSelect: props.onRenameVault }, offline)]
       : []),
@@ -343,14 +343,14 @@ export function Sidebar(props: Props) {
   const [recentOpen, setRecentOpen] = useState(false);
 
   return (
-    <nav className="sidebar" aria-label="Vault">
+    <nav className="sidebar" aria-label="Library">
       <div className="sidebar-head">
         <Menu
-          label="Vaults"
+          label="Libraries"
           buttonClassName="vault-switch"
           button={
             <>
-              <span className="vault-name">{vault?.name ?? 'No vault'}</span>
+              <span className="vault-name">{vault?.name ?? 'No library'}</span>
               {vault && <SharedBadge vault={vault} />}
               <Icon name="chevron" size={14} />
             </>
@@ -535,7 +535,7 @@ export function Sidebar(props: Props) {
             aria-hidden="true"
             {...dnd.target('')}
           >
-            Move to the vault root
+            Move to the library root
           </div>
         )}
 

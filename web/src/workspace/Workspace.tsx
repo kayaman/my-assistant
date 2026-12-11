@@ -785,7 +785,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         return;
       }
       if (!canEdit) {
-        setToast('There’s no daily note for today, and this vault is read-only for you.');
+        setToast('There’s no daily note for today, and this library is read-only for you.');
         return;
       }
       const tpl = plan.templatePath
@@ -964,7 +964,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     const how: Placement = from >= 0 ? { from, ...opts } : opts;
     if (hit) openNote(hit.id, how);
     else if (canEdit) void createNoteAt(newNotePathFor(raw), '', false, how).catch(alertError);
-    else setToast('That note doesn’t exist, and this vault is read-only for you.');
+    else setToast('That note doesn’t exist, and this library is read-only for you.');
   };
   const showTag = (t: string) => {
     setTagFilter(t);
@@ -1659,9 +1659,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             />
           ) : me.vaults.length === 0 ? (
             <EmptyState
-              title="Create your first vault"
-              text="A vault holds your notes and folders. You can share it with others later."
-              action="New vault"
+              title="Create your first library"
+              text="A library holds your notes and folders. You can share it with others later."
+              action="New library"
               onAction={() => setDialog({ kind: 'newVault' })}
             />
           ) : !vaultId ? null : view === 'trash' ? (
@@ -1761,9 +1761,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'newVault' && (
           <PromptDialog
-            title="New vault"
-            label="Vault name"
-            submitLabel="Create vault"
+            title="New library"
+            label="Library name"
+            submitLabel="Create library"
             onClose={close}
             onSubmit={async (name) => {
               const v = await api.createVault({ name });
@@ -1776,8 +1776,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'renameVault' && vault && (
           <PromptDialog
-            title="Rename vault"
-            label="Vault name"
+            title="Rename library"
+            label="Library name"
             initial={vault.name}
             submitLabel="Rename"
             onClose={close}
@@ -1866,7 +1866,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         {dialog?.kind === 'move' && path && (
           <PromptDialog
             title="Move or rename note"
-            label="Path in the vault"
+            label="Path in the library"
             initial={path.replace(/\.md$/, '')}
             hint="Change the folder part to move it, like Archive/2026/Plan."
             submitLabel="Move"
@@ -2023,7 +2023,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             notes={notes}
             offline={offline}
             onSaveVault={async (settings) => {
-              if (!vault) return 'No vault is open.';
+              if (!vault) return 'No library is open.';
               try {
                 const v = await api.renameVault(vault.id, { settings });
                 qc.setQueryData<Me>(['me'], (m) =>

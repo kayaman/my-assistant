@@ -129,7 +129,7 @@ describe('folderMoveErrorText', () => {
       'A folder can’t be moved into itself, and folder names can’t use : * ? " < > | or start with a dot.',
     );
     expect(folderMoveErrorText(new ApiError(409, 'job_running'), 'X')).toBe(
-      'Another folder is being moved in this vault. Try again when it’s done.',
+      'Another folder is being moved in this library. Try again when it’s done.',
     );
     const failed: Job = { id: 'j', kind: 'move', status: 'failed', createdAt: '', error: 'boom' };
     expect(folderMoveErrorText(failed, 'X')).toBe(
