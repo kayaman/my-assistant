@@ -12,7 +12,11 @@ export type Hosts = {
 };
 
 export const HOSTS: Record<Stage, Hosts> = {
-  dev: { domain: 'dev.notes.magj.dev', zoneName: 'magj.dev' },
+  dev: {
+    domain: 'dev.ai-assisted.dev',
+    zoneName: 'ai-assisted.dev',
+    legacy: { domain: 'dev.notes.magj.dev', zoneName: 'magj.dev' },
+  },
   prod: { domain: 'notes.magj.dev', zoneName: 'magj.dev' },
 };
 

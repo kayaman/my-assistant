@@ -6,7 +6,7 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc -p .",
-    "synth": "cdk synth -c stage=dev -q",
+    "synth": "cdk synth -c stage=dev -q && cdk synth -c stage=prod -q",
     "cdk": "cdk"
   },
   "dependencies": {
