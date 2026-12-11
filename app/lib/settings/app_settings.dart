@@ -1,4 +1,4 @@
-// Device-local app settings: theme mode, accent, text size, recently opened notes per vault
+// Device-local app settings: theme mode, highlighter pen, text size, recently opened notes per vault
 // and the vault last used for "Save to Notes". Kept in a JSON file next to the session file
 // (lib/auth/token_store.dart pattern: atomic replace, mode 0600 on Linux/macOS).
 import 'dart:async';
@@ -8,25 +8,37 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-/// One of the shared accent presets (same list as the web app; the first is the default).
-class AccentPreset {
-  const AccentPreset(this.name, this.color, {this.dark});
+/// A highlighter pen: the fill behind the blanks you fill in and the row you are on, with
+/// `hlInk` (#0B1446) on it. The ink itself is fixed.
+class Pen {
+  const Pen(this.name, this.color);
   final String name;
   final Color color;
-
-  /// The tone used in dark mode, when the preset defines one (otherwise seeded from [color]).
-  final Color? dark;
 }
 
-const accentPresets = [
-  AccentPreset('Cobalt', Color(0xFF2545D3), dark: Color(0xFF8FA5FF)),
-  AccentPreset('Teal', Color(0xFF1F5D77)),
-  AccentPreset('Blue', Color(0xFF2563EB)),
-  AccentPreset('Green', Color(0xFF2F7D4F)),
-  AccentPreset('Purple', Color(0xFF7C3AED)),
-  AccentPreset('Rose', Color(0xFFBE185D)),
-  AccentPreset('Amber', Color(0xFFB45309)),
+/// Same names, order and colours as the web app (`PENS` in web/src/theme.ts); the first is the
+/// default.
+const pens = [
+  Pen('Orange', Color(0xFFFF9A2E)),
+  Pen('Yellow', Color(0xFFFFEE33)),
+  Pen('Pink', Color(0xFFFF9EC4)),
+  Pen('Green', Color(0xFF86E29B)),
 ];
+
+/// The old "Accent" presets' names (before the highlighter); a stored `accent` is one of them.
+const legacyAccents = ['Cobalt', 'Teal', 'Blue', 'Green', 'Purple', 'Rose', 'Amber'];
+
+/// The first pen for someone whose settings file predates the highlighter: it has an `accent`
+/// (one of [legacyAccents], or junk) and no `pen`. [AppSettings.fromJson] calls this only when
+/// `pen` is missing or unknown, so a pen chosen later always wins. Must return the name of one
+/// of [pens] for any input, junk included. The Dart port of `penFromLegacyAccent` in
+/// web/src/theme.ts (which takes the web's lower-case ids): the two must map alike.
+String penFromLegacyAccent(String name) {
+  // TODO(Marco): decide how the old accents map to pens (Amber to Orange, Rose to Pink, Green to
+  // Green? everyone on Orange?) and write it here, the same as on the web.
+  // This throw is a placeholder so the rest compiles; reading the file falls back to defaults.
+  throw UnimplementedError('TODO(Marco): penFromLegacyAccent("$name") is not written yet');
+}
 
 enum TextSize {
   small('S', 0.9),
@@ -44,7 +56,7 @@ const maxRecent = 15;
 class AppSettings {
   const AppSettings({
     this.themeMode = ThemeMode.system,
-    this.accent = 'Cobalt',
+    this.pen = 'Orange',
     this.textSize = TextSize.medium,
     this.recent = const {},
     this.lastShareVault,
@@ -55,8 +67,8 @@ class AppSettings {
 
   final ThemeMode themeMode;
 
-  /// An [accentPresets] name; unknown names fall back to the first preset.
-  final String accent;
+  /// A [pens] name; unknown names fall back to the first pen.
+  final String pen;
   final TextSize textSize;
 
   /// vaultId -> note ids, most recent first, at most [maxRecent].
@@ -68,16 +80,15 @@ class AppSettings {
   /// M13: the folder panel beside the columns is shown (wide screens; a device preference).
   final bool foldersOpen;
 
-  AccentPreset get accentPreset =>
-      accentPresets.firstWhere((p) => p.name == accent, orElse: () => accentPresets.first);
+  Pen get penPreset => pens.firstWhere((p) => p.name == pen, orElse: () => pens.first);
 
-  Color get accentColor => accentPreset.color;
+  Color get penColor => penPreset.color;
 
   List<String> recentIn(String vaultId) => recent[vaultId] ?? const [];
 
   AppSettings copyWith({
     ThemeMode? themeMode,
-    String? accent,
+    String? pen,
     TextSize? textSize,
     Map<String, List<String>>? recent,
     String? lastShareVault,
@@ -85,7 +96,7 @@ class AppSettings {
   }) =>
       AppSettings(
         themeMode: themeMode ?? this.themeMode,
-        accent: accent ?? this.accent,
+        pen: pen ?? this.pen,
         textSize: textSize ?? this.textSize,
         recent: recent ?? this.recent,
         lastShareVault: lastShareVault ?? this.lastShareVault,
@@ -94,7 +105,7 @@ class AppSettings {
 
   Map<String, dynamic> toJson() => {
         'themeMode': themeMode.name,
-        'accent': accent,
+        'pen': pen,
         'textSize': textSize.name,
         'recent': recent,
         'lastShareVault': ?lastShareVault,
@@ -112,10 +123,15 @@ class AppSettings {
         if (k is String && v is List) recent[k] = [for (final id in v.whereType<String>().take(maxRecent)) id];
       });
     }
+    final pen = j['pen'];
     final accent = j['accent'];
     return AppSettings(
       themeMode: pick(ThemeMode.values, j['themeMode'], ThemeMode.system),
-      accent: accent is String && accentPresets.any((p) => p.name == accent) ? accent : accentPresets.first.name,
+      pen: pen is String && pens.any((p) => p.name == pen)
+          ? pen
+          : accent is String
+              ? penFromLegacyAccent(accent)
+              : pens.first.name,
       textSize: pick(TextSize.values, j['textSize'], TextSize.medium),
       recent: recent,
       lastShareVault: j['lastShareVault'] is String ? j['lastShareVault'] as String : null,
@@ -237,7 +253,7 @@ class SettingsController extends Notifier<AppSettings> {
   }
 
   void setThemeMode(ThemeMode mode) => _set(state.copyWith(themeMode: mode));
-  void setAccent(String name) => _set(state.copyWith(accent: name));
+  void setPen(String name) => _set(state.copyWith(pen: name));
   void setTextSize(TextSize size) => _set(state.copyWith(textSize: size));
   void setFoldersOpen(bool open) {
     if (state.foldersOpen != open) _set(state.copyWith(foldersOpen: open));
@@ -246,7 +262,7 @@ class SettingsController extends Notifier<AppSettings> {
     if (state.lastShareVault != vaultId) _set(state.copyWith(lastShareVault: vaultId));
   }
 
-  /// The user signed out. The look (theme, accent, text size) belongs to the device and
+  /// The user signed out. The look (theme, pen, text size) belongs to the device and
   /// stays; recents and the share vault belong to the account and go. A deleted account
   /// leaves nothing behind: the settings file is removed and everything is back to defaults.
   Future<void> signedOut({required bool accountDeleted}) async {
@@ -263,7 +279,7 @@ class SettingsController extends Notifier<AppSettings> {
     if (state.recent.isEmpty && state.lastShareVault == null) return;
     state = AppSettings(
       themeMode: state.themeMode,
-      accent: state.accent,
+      pen: state.pen,
       textSize: state.textSize,
       foldersOpen: state.foldersOpen,
     );

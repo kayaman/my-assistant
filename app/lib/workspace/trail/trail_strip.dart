@@ -131,8 +131,11 @@ class _TrailStripState extends State<TrailStrip> {
       label: 'Column ${i + 1}: ${widget.titles[i]}',
       excludeSemantics: true,
       child: Material(
-        color: on ? t.accent : t.pane2,
-        shape: StadiumBorder(side: BorderSide(color: on ? t.accent : t.rule)),
+        color: on ? t.ink : t.pane,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(NotesTokens.radiusControl),
+          side: BorderSide(color: on ? t.ink : t.rule),
+        ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           key: ValueKey('pill:$i'),
@@ -144,7 +147,7 @@ class _TrailStripState extends State<TrailStrip> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text('${i + 1}', style: display(null, size: 13, weight: 700).copyWith(color: fg)),
+                  Text('${i + 1}', style: head(null, size: 13).copyWith(color: fg)),
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(

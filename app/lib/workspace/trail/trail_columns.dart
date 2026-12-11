@@ -14,7 +14,8 @@ import '../../theme/app_theme.dart';
 import '../note_preview.dart';
 import '../skeleton.dart';
 
-/// The rounded pane around a column. The active one has a 1.5 px accent border.
+/// The pane of a column: square, flat on the sheet (the workspace draws the 2px ink rules
+/// between columns). The active one is told by its number (see [ColumnNumber]).
 class ColumnFrame extends StatelessWidget {
   const ColumnFrame({super.key, required this.active, required this.child, this.onActivate, this.flat = false});
   final bool active;
@@ -34,12 +35,7 @@ class ColumnFrame extends StatelessWidget {
     final on = onActivate;
     return Material(
       color: t.pane,
-      shape: flat
-          ? const RoundedRectangleBorder()
-          : RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(NotesTokens.radiusColumn),
-              side: BorderSide(color: active ? t.accent : t.rule, width: active ? 1.5 : 1),
-            ),
+      shape: const RoundedRectangleBorder(),
       clipBehavior: Clip.antiAlias,
       child: on == null ? child : _TapAnywhere(onTap: on, child: child),
     );
@@ -76,7 +72,8 @@ class _TapAnywhereState extends State<_TapAnywhere> {
   );
 }
 
-/// The column number, in Bricolage; accent-coloured on the active column.
+/// The column number (Archivo, a little wide). The active column's sits in an ink square, as
+/// the rail's current place does; the others are muted.
 class ColumnNumber extends StatelessWidget {
   const ColumnNumber({super.key, required this.number, required this.active});
   final int number;
@@ -95,12 +92,12 @@ class ColumnNumber extends StatelessWidget {
         alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(horizontal: 6),
         decoration: BoxDecoration(
-          color: active ? t.accentSoft : t.pane2,
-          borderRadius: BorderRadius.circular(NotesTokens.radiusControl),
+          color: active ? t.ink : null,
+          borderRadius: BorderRadius.circular(NotesTokens.radiusChip),
         ),
         child: Text(
           '$number',
-          style: display(null, size: 14, weight: 700).copyWith(color: active ? t.accent : t.muted),
+          style: head(null, size: 14).copyWith(color: active ? t.pane : t.muted),
         ),
       ),
     );
@@ -154,7 +151,7 @@ class ColumnHeader extends StatelessWidget {
   }
 }
 
-/// A note's title under the header (Bricolage, 40 on wide screens, 32 on phones).
+/// A note's title under the header (Archivo wide and heavy, 40 on wide screens, 32 on phones).
 class ColumnTitle extends StatelessWidget {
   const ColumnTitle({super.key, required this.title, required this.compact});
   final String title;

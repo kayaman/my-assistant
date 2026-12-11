@@ -151,7 +151,7 @@ class _PromptLibraryState extends ConsumerState<PromptLibrary> {
           padding: const EdgeInsets.fromLTRB(NotesTokens.space4, NotesTokens.space4, NotesTokens.space4, NotesTokens.space2),
           child: Row(
             children: [
-              Expanded(child: Text('Prompts', style: display(theme.textTheme.headlineMedium))),
+              Expanded(child: Text('Prompts', style: display(theme.textTheme.headlineMedium, size: NotesTokens.typeTitlePhone))),
               if (canEdit && widget.newButton && (rows?.isNotEmpty ?? false))
                 FilledButton.icon(
                   key: const Key('library-new-prompt'),
@@ -189,7 +189,7 @@ class _Row extends StatelessWidget {
           children: [
             Padding(
               padding: const EdgeInsets.only(top: 2),
-              child: Icon(Icons.data_object, size: 20, color: t.accent),
+              child: Icon(Icons.data_object, size: 20, color: t.ink),
             ),
             const SizedBox(width: NotesTokens.space3),
             Expanded(
@@ -200,7 +200,7 @@ class _Row extends StatelessWidget {
                     crossAxisAlignment: WrapCrossAlignment.end,
                     spacing: NotesTokens.space2,
                     children: [
-                      Text(row.title, style: display(theme.textTheme.titleMedium)),
+                      Text(row.title, style: head(theme.textTheme.titleMedium)),
                       if (row.folder.isNotEmpty)
                         Text(row.folder, style: theme.textTheme.bodySmall?.copyWith(color: t.muted)),
                     ],
@@ -247,9 +247,10 @@ class _Row extends StatelessWidget {
   }
 }
 
-/// A `{{placeholder}}`: an argument is a blank to fill in (a dashed slot), a built-in
-/// (`{{date}}`, `{{title}}`…) fills itself (quiet, solid). Used by the library's rows and the
-/// note preview (note_preview.dart); the web editor draws the same (editor.css).
+/// A `{{placeholder}}`: an argument is a blank to fill in (the full highlighter), a built-in
+/// (`{{date}}`, `{{title}}`…) fills itself (ink with an ink underline, no highlighter). Used by
+/// the library's rows and the note preview (note_preview.dart); the web editor draws the same
+/// (editor.css).
 class PlaceholderChip extends StatelessWidget {
   const PlaceholderChip(this.name, {super.key, this.builtin = false, this.style});
   final String name;
@@ -262,49 +263,19 @@ class PlaceholderChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = NotesTokens.of(context);
     final base = style ?? Theme.of(context).textTheme.bodySmall;
-    final text = Text(name, style: base?.copyWith(color: builtin ? t.ink2 : t.accent));
     if (builtin) {
       return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-        decoration: BoxDecoration(
-          color: t.pane2,
-          border: Border.all(color: t.rule),
-          borderRadius: BorderRadius.circular(4),
-        ),
-        child: text,
+        padding: const EdgeInsets.symmetric(horizontal: 1),
+        decoration: BoxDecoration(border: Border(bottom: BorderSide(color: t.ink, width: 2))),
+        child: Text(name, style: base?.copyWith(color: t.ink)),
       );
     }
-    return CustomPaint(
-      painter: _DashedBox(color: t.accent.withValues(alpha: 0.55)),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-        decoration: BoxDecoration(color: t.accentSoft.withValues(alpha: 0.5), borderRadius: BorderRadius.circular(4)),
-        child: text,
-      ),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(color: t.hl, borderRadius: BorderRadius.circular(NotesTokens.radiusChip)),
+      child: Text(name, style: sans(base, weight: 600).copyWith(color: t.hlInk)),
     );
   }
-}
-
-class _DashedBox extends CustomPainter {
-  _DashedBox({required this.color});
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
-    final path = Path()..addRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(4)));
-    for (final metric in path.computeMetrics()) {
-      for (var d = 0.0; d < metric.length; d += 6) {
-        canvas.drawPath(metric.extractPath(d, d + 3), paint);
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(_DashedBox old) => old.color != color;
 }
 
 class _Empty extends StatelessWidget {

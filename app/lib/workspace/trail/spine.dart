@@ -22,10 +22,6 @@ class TrailSpine extends StatelessWidget {
         message: title,
         child: Material(
           color: t.pane2,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(NotesTokens.radiusColumn),
-            side: BorderSide(color: t.rule),
-          ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             key: ValueKey('spine:$number'),
@@ -35,7 +31,7 @@ class TrailSpine extends StatelessWidget {
               child: Column(
                 children: [
                   const SizedBox(height: NotesTokens.space4),
-                  Text('$number', style: display(null, size: 17, weight: 700).copyWith(color: t.muted)),
+                  Text('$number', style: head(null, size: 17).copyWith(color: t.muted)),
                   const SizedBox(height: NotesTokens.space3),
                   Expanded(
                     child: RotatedBox(
@@ -44,7 +40,7 @@ class TrailSpine extends StatelessWidget {
                         title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: display(null, size: 15, weight: 600).copyWith(color: t.ink2),
+                        style: head(null, size: 15, weight: 600).copyWith(color: t.ink2),
                       ),
                     ),
                   ),

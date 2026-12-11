@@ -10,6 +10,7 @@ import '../api/models.dart';
 import '../core/notetext.dart';
 import '../core/paths.dart';
 import '../providers.dart';
+import '../theme/app_theme.dart';
 import 'app_settings.dart';
 
 Future<void> openSettings(BuildContext context, {VaultSummary? vault}) => Navigator.of(context)
@@ -49,31 +50,13 @@ class SettingsScreen extends ConsumerWidget {
                 onSelectionChanged: (m) => ctl.setThemeMode(m.single),
               ),
               const SizedBox(height: 16),
-              const Text('Accent'),
+              const Text('Highlighter'),
               const SizedBox(height: 8),
               Wrap(
                 spacing: 12,
                 runSpacing: 8,
                 children: [
-                  for (final p in accentPresets)
-                    Tooltip(
-                      message: p.name,
-                      child: InkResponse(
-                        key: Key('accent-${p.name}'),
-                        onTap: () => ctl.setAccent(p.name),
-                        radius: 24,
-                        child: Semantics(
-                          label: '${p.name} accent',
-                          selected: s.accent == p.name,
-                          button: true,
-                          child: CircleAvatar(
-                            radius: 18,
-                            backgroundColor: p.color,
-                            child: s.accent == p.name ? const Icon(Icons.check, color: Colors.white, size: 20) : null,
-                          ),
-                        ),
-                      ),
-                    ),
+                  for (final p in pens) _PenSwatch(pen: p, selected: s.pen == p.name, onTap: () => ctl.setPen(p.name)),
                 ],
               ),
               const SizedBox(height: 16),
@@ -96,6 +79,50 @@ class SettingsScreen extends ConsumerWidget {
                 VaultSettingsForm(vault: v),
               ],
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One highlighter pen: its fill, square; the chosen one ringed in the ink, with a tick in the
+/// ink that sits on the highlighter.
+class _PenSwatch extends StatelessWidget {
+  const _PenSwatch({required this.pen, required this.selected, required this.onTap});
+  final Pen pen;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = NotesTokens.of(context);
+    return Tooltip(
+      message: pen.name,
+      child: InkResponse(
+        key: Key('pen-${pen.name}'),
+        onTap: onTap,
+        radius: 24,
+        child: Semantics(
+          label: '${pen.name} highlighter',
+          selected: selected,
+          button: true,
+          child: Container(
+            width: 40,
+            height: 40,
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(NotesTokens.radiusControl + 2),
+              border: Border.all(color: selected ? t.ink : Colors.transparent, width: 2),
+            ),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: pen.color,
+                borderRadius: BorderRadius.circular(NotesTokens.radiusControl),
+                border: Border.all(color: t.rule),
+              ),
+              child: selected ? Icon(Icons.check, color: t.hlInk, size: 20) : null,
+            ),
           ),
         ),
       ),

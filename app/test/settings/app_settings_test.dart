@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notes_app/app.dart';
 import 'package:notes_app/settings/app_settings.dart';
+import 'package:notes_app/theme/app_theme.dart';
 
 void main() {
   group('FileSettingsStore', () {
@@ -19,7 +20,7 @@ void main() {
       expect((await store.read()).themeMode, ThemeMode.system);
       await store.write(const AppSettings(
         themeMode: ThemeMode.dark,
-        accent: 'Rose',
+        pen: 'Pink',
         textSize: TextSize.large,
         recent: {
           'v1': ['a', 'b'],
@@ -28,7 +29,7 @@ void main() {
       ));
       final s = await store.read();
       expect(s.themeMode, ThemeMode.dark);
-      expect(s.accent, 'Rose');
+      expect(s.pen, 'Pink');
       expect(s.textSize, TextSize.large);
       expect(s.recentIn('v1'), ['a', 'b']);
       expect(s.lastShareVault, 'v1');
@@ -59,11 +60,11 @@ void main() {
     test('a corrupt or odd file reads as defaults / per-field defaults', () async {
       final f = File('${dir.path}/settings.json');
       await f.writeAsString('{nope');
-      expect((await FileSettingsStore(() async => dir).read()).accent, 'Cobalt');
-      await f.writeAsString(jsonEncode({'themeMode': 'neon', 'accent': 'Mauve', 'textSize': 'large', 'recent': 3}));
+      expect((await FileSettingsStore(() async => dir).read()).pen, 'Orange');
+      await f.writeAsString(jsonEncode({'themeMode': 'neon', 'pen': 'Mauve', 'textSize': 'large', 'recent': 3}));
       final s = await FileSettingsStore(() async => dir).read();
       expect(s.themeMode, ThemeMode.system);
-      expect(s.accent, 'Cobalt');
+      expect(s.pen, 'Orange');
       expect(s.textSize, TextSize.large);
       expect(s.recent, isEmpty);
     });
@@ -76,16 +77,16 @@ void main() {
         ]);
 
     test('starts from the initial settings and persists every change', () async {
-      final store = MemorySettingsStore(const AppSettings(accent: 'Green'));
+      final store = MemorySettingsStore(const AppSettings(pen: 'Green'));
       final c = container(store);
       addTearDown(c.dispose);
-      expect(c.read(settingsProvider).accent, 'Green');
+      expect(c.read(settingsProvider).pen, 'Green');
       c.read(settingsProvider.notifier).setThemeMode(ThemeMode.dark);
       c.read(settingsProvider.notifier).setTextSize(TextSize.small);
       await Future<void>.delayed(Duration.zero);
       expect(store.value.themeMode, ThemeMode.dark);
       expect(store.value.textSize, TextSize.small);
-      expect(store.value.accent, 'Green');
+      expect(store.value.pen, 'Green');
     });
 
     test('recent: most recent first, no duplicates, capped at 15, per vault', () async {
@@ -109,7 +110,7 @@ void main() {
 
     const used = AppSettings(
       themeMode: ThemeMode.dark,
-      accent: 'Rose',
+      pen: 'Pink',
       textSize: TextSize.large,
       recent: {
         'v1': ['a'],
@@ -126,7 +127,7 @@ void main() {
         expect(s.recent, isEmpty);
         expect(s.lastShareVault, isNull);
         expect(s.themeMode, ThemeMode.dark);
-        expect(s.accent, 'Rose');
+        expect(s.pen, 'Pink');
         expect(s.textSize, TextSize.large);
       }
       expect(store.cleared, 0);
@@ -142,12 +143,12 @@ void main() {
       expect(s.recent, isEmpty);
       expect(s.lastShareVault, isNull);
       expect(s.themeMode, ThemeMode.system);
-      expect(s.accent, AppSettings.defaults.accent);
+      expect(s.pen, AppSettings.defaults.pen);
     });
 
-    test('unknown accent falls back to the default color', () {
-      expect(const AppSettings(accent: 'Nope').accentColor, const Color(0xFF2545D3));
-      expect(AppSettings.defaults.accentColor, const Color(0xFF2545D3));
+    test('an unknown pen falls back to the default (Orange)', () {
+      expect(const AppSettings(pen: 'Nope').penColor, const Color(0xFFFF9A2E));
+      expect(AppSettings.defaults.penColor, const Color(0xFFFF9A2E));
     });
 
     test('the folder panel preference round-trips and defaults to open', () {
@@ -156,17 +157,47 @@ void main() {
       expect(AppSettings.fromJson({'foldersOpen': 'x'}).foldersOpen, isTrue);
     });
 
-    test('Cobalt comes first and is the default; stored older presets still resolve', () {
-      expect(accentPresets.first.name, 'Cobalt');
-      expect(AppSettings.defaults.accent, 'Cobalt');
-      expect(AppSettings.fromJson({'accent': 'Teal'}).accent, 'Teal');
-      expect(AppSettings.fromJson({'accent': 'Teal'}).accentColor, const Color(0xFF1F5D77));
-      expect(AppSettings.defaults.accentPreset.dark, const Color(0xFF8FA5FF));
+    test('the pens: same names, order and colours as the web; Orange is the default', () {
+      expect([for (final p in pens) (p.name, p.color)], [
+        ('Orange', const Color(0xFFFF9A2E)),
+        ('Yellow', const Color(0xFFFFEE33)),
+        ('Pink', const Color(0xFFFF9EC4)),
+        ('Green', const Color(0xFF86E29B)),
+      ]);
+      expect(AppSettings.defaults.pen, 'Orange');
+      final json = const AppSettings(pen: 'Yellow').toJson();
+      expect(json['pen'], 'Yellow');
+      expect(json.containsKey('accent'), isFalse);
+      expect(AppSettings.fromJson(json).pen, 'Yellow');
+    });
+
+    test('a stored pen wins over an old accent, which is not consulted', () {
+      expect(AppSettings.fromJson({'pen': 'Green', 'accent': 'Rose'}).pen, 'Green');
     });
   });
 
+  // TODO(Marco): these depend on penFromLegacyAccent, which is yours to write
+  // (lib/settings/app_settings.dart, the same mapping as web/src/theme.ts). They fail until it is.
+  group('settings from before the highlighter (penFromLegacyAccent)', () {
+    test('gives a pen for every old accent and for junk', () {
+      for (final name in [...legacyAccents, 'Mauve', '']) {
+        expect(pens.map((p) => p.name), contains(penFromLegacyAccent(name)));
+      }
+    });
+
+    test('is what fromJson uses when only an accent is stored, keeping mode and size', () {
+      final s = AppSettings.fromJson({'themeMode': 'dark', 'accent': 'Amber', 'textSize': 'large'});
+      expect(s.pen, penFromLegacyAccent('Amber'));
+      expect(s.themeMode, ThemeMode.dark);
+      expect(s.textSize, TextSize.large);
+    });
+
+    // TODO(Marco): one row per old accent, with the pen you chose for it.
+    test('maps each old accent to the pen you chose', () {}, skip: 'TODO(Marco): fill in the expected mapping');
+  });
+
   group('NotesApp', () {
-    testWidgets('follows the theme mode, accent and text size settings', (tester) async {
+    testWidgets('follows the theme mode, pen and text size settings', (tester) async {
       final store = MemorySettingsStore();
       await tester.pumpWidget(ProviderScope(
         overrides: [settingsStoreProvider.overrideWithValue(store)],
@@ -177,13 +208,16 @@ void main() {
       final container = ProviderScope.containerOf(tester.element(find.text('home')));
       container.read(settingsProvider.notifier)
         ..setThemeMode(ThemeMode.dark)
-        ..setAccent('Rose')
+        ..setPen('Pink')
         ..setTextSize(TextSize.large);
       await tester.pump();
       expect(app().themeMode, ThemeMode.dark);
       expect(app().darkTheme!.colorScheme.primary, isNot(app().theme!.colorScheme.primary));
-      // Light mode uses the exact accent preset as its primary colour.
-      expect(app().theme!.colorScheme.primary, const Color(0xFFBE185D));
+      // The ink is fixed; the pen is the highlighter in both schemes.
+      expect(app().theme!.colorScheme.primary, const Color(0xFF1A2DB8));
+      for (final theme in [app().theme!, app().darkTheme!]) {
+        expect(theme.extension<NotesTokens>()!.hl, const Color(0xFFFF9EC4));
+      }
       final scaler = MediaQuery.of(tester.element(find.text('home'))).textScaler;
       expect(scaler.scale(10), closeTo(11.5, 0.01));
     });
