@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Renders the launcher icons from the SVG sources in assets/icon/ (same {{ }} mark as the
+# Renders the launcher icons from the SVG sources in assets/icon/ (the same mark as the
 # web PWA, web/tool/make_icons.sh). Needs ImageMagick 7 (`magick`). Run from app/: tool/make_icons.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -9,7 +9,7 @@ ios=ios/Runner/Assets.xcassets/AppIcon.appiconset
 
 render() { # svg size out [flatten]
   if [[ ${4:-} == flat ]]; then
-    magick -background '#2545D3' -density 1200 "$1" -resize "$2x$2" -flatten -alpha off -depth 8 "$3"
+    magick -background '#1A2DB8' -density 1200 "$1" -resize "$2x$2" -flatten -alpha off -depth 8 "$3"
   else
     magick -background none -density 1200 "$1" -resize "$2x$2" -depth 8 "$3"
   fi
