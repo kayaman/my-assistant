@@ -619,7 +619,7 @@ describe('the installed app (PWA)', () => {
     await act(async () => pwa.updateFound(apply));
     await settle();
     const toast = [...document.querySelectorAll('.toast')].find((t) =>
-      t.textContent?.includes('A new version of Notes is ready.'),
+      t.textContent?.includes('A new version of Assistant is ready.'),
     );
     expect(toast).toBeDefined();
     await click(byText('Reload'));

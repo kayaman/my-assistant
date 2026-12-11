@@ -1,4 +1,4 @@
-import { roleAtLeast, type VaultSummary } from '@notes/core';
+import { BRAND, roleAtLeast, type VaultSummary } from '@notes/core';
 import { useEffect, useId, useState } from 'react';
 import { checkFileSize, formatBytes } from '../files/upload';
 import { defaultShareVault, type SharedContent, safeTitle, sharedNote } from '../share';
@@ -54,7 +54,7 @@ export function ShareTargetForm({
   return (
     <section className="view-page share-target" aria-labelledby="share-h">
       <header className="view-head">
-        <h1 id="share-h">Save to Notes</h1>
+        <h1 id="share-h">Save to {BRAND}</h1>
       </header>
       {shared.error ? (
         <>

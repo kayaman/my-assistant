@@ -1,6 +1,7 @@
 import printFont from '@fontsource-variable/figtree/files/figtree-latin-wght-normal.woff2?url';
 import type { FileMeta, Me, Note, NoteMeta, Trail, Tree } from '@notes/core';
 import {
+  BRAND,
   parentFolder as dirname,
   emptyTrail,
   folderContents,
@@ -459,7 +460,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   useEffect(() => {
     if (!updateReady) return;
     setToast({
-      text: 'A new version of Notes is ready.',
+      text: `A new version of ${BRAND} is ready.`,
       sticky: true,
       action: {
         label: 'Reload',

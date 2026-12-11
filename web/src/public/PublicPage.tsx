@@ -3,7 +3,7 @@
  * anything touches auth. The note is shown through the same CodeMirror live preview, read-only,
  * with wikilinks as plain text and embedded images served by the public file route.
  */
-import type { PublicNote } from '@notes/core';
+import { BRAND, type PublicNote } from '@notes/core';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, NotFoundError } from '../api';
 import { Editor } from '../editor/Editor';
@@ -34,7 +34,7 @@ export function PublicNoteView({ token, state }: { token: string; state: PublicS
       ? state.note.title
       : state.kind === 'missing'
         ? 'Page not available'
-        : 'Notes';
+        : BRAND;
 
   return (
     <div className="public-page">
@@ -79,7 +79,7 @@ export function PublicNoteView({ token, state }: { token: string; state: PublicS
           />
         </article>
       )}
-      <footer className="public-footer">Published with Notes</footer>
+      <footer className="public-footer">Published with {BRAND}</footer>
     </div>
   );
 }
