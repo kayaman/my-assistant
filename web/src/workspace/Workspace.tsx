@@ -59,7 +59,7 @@ import { useSyncEngine, useSyncStatus } from '../offline/useSync';
 import { outline } from '../outline';
 import { usePwa } from '../pwa';
 import { liveNotes, loadRecent, pushRecent, togglePin } from '../recent';
-import type { VaultView } from '../route';
+import type { VaultView, View } from '../route';
 import type { PaletteMode } from '../search/fullText';
 import {
   browserFileShareDeps,
@@ -78,10 +78,12 @@ import { Icon } from '../ui/Icon';
 import { Menu, type MenuItem } from '../ui/Menu';
 import { ConfirmDialog, PromptDialog } from '../ui/Modal';
 import { normalizeToast, pushToast, type Toast, type ToastItem, Toasts } from '../ui/Toasts';
+import { mcpConfig } from './ConnectClaude';
 import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { type FailedFolder, FailedFoldersDialog } from './FailedFoldersDialog';
 import { folderDeleteSummary, restoreFolderContents, trashFolder } from './folderDelete';
 import { HistoryDrawer } from './HistoryDrawer';
+import { HomeView } from './HomeView';
 import { InstallIosDialog } from './InstallIosDialog';
 import { MoveToFolderDialog } from './MoveToFolderDialog';
 import { type NoteController, NotePane } from './NotePane';
@@ -89,7 +91,7 @@ import { PromptLibraryView } from './PromptLibrary';
 import { PromptPanel } from './PromptPanel';
 import { PublishDialog, publicUrl } from './PublishDialog';
 import { QuickSwitcher } from './QuickSwitcher';
-import { SettingsDialog } from './SettingsDialog';
+import { SettingsDialog, type SettingsTab } from './SettingsDialog';
 import { INBOX, ShareTargetForm } from './ShareTarget';
 import { Sidebar, vaultMenuItems } from './Sidebar';
 import { SkillLibraryView } from './SkillLibrary';
@@ -144,7 +146,7 @@ type Dialog =
   | { kind: 'switcher'; mode?: PaletteMode; beside?: boolean }
   | { kind: 'share' }
   | { kind: 'deleteAccount' }
-  | { kind: 'settings' }
+  | { kind: 'settings'; tab?: SettingsTab }
   | { kind: 'installIos' }
   | { kind: 'fromTemplate'; template: NoteMeta }
   | { kind: 'publish' }
@@ -182,6 +184,17 @@ function local(): Storage | undefined {
 }
 
 /** The last segment of a folder path. */
+const VIEW_LABELS: Record<View, string> = {
+  prompts: 'Prompts',
+  skills: 'Skills',
+  tasks: 'Tasks',
+  trash: 'Trash',
+  share: 'Share',
+};
+
+/** What the first library is called unless the user types another name. */
+export const DEFAULT_LIBRARY_NAME = 'Assistant';
+
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 const errText = (e: unknown) =>
@@ -248,8 +261,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         : { ...emptyTrail };
   const trailRef = useRef(trail);
   trailRef.current = trail;
-  /** The prompt library is on screen: as the vault's home (no note open) or as its view. */
-  const libraryShown = view === 'prompts' || (!view && trail.ids.length === 0);
+  /** The library's home (its dashboard) is on screen: no view and no note open. */
+  const homeShown = !!vaultId && !view && trail.ids.length === 0;
   useEffect(() => {
     if (!vaultId || view) return;
     setTrailState((s) => {
@@ -350,7 +363,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     if (next.ids.length === 0) setFocus(false);
     applyTrail(next, { replace: true });
   };
-  /** Phones: Back goes to the previous column, then from the first to the prompt library. */
+  /** Phones: Back goes to the previous column, then from the first to the library's home. */
   const back = () => {
     const t = trailRef.current;
     if (t.active > 0) return activateColumn(t.active - 1);
@@ -1391,7 +1404,11 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       onClose={() => setFolders(false)}
       pinned={pinnedNotes}
       recent={recentNotes}
-      view={libraryShown ? 'prompts' : view}
+      view={view}
+      atHome={homeShown}
+      onHome={goHome}
+      onNewSkill={newSkill}
+      hideFeatureFolders
       onDaily={() => void openDaily()}
       onExport={() => setDialog({ kind: 'export' })}
       onDownloadFolder={(folder) => setDialog({ kind: 'export', folder })}
@@ -1439,6 +1456,15 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     ></Sidebar>
   );
 
+  /** The library's dashboard: the open columns close (the logo, the Home row). */
+  function goHome() {
+    if (!vaultId) return;
+    setFocus(false);
+    if (view) navigate({ vaultId });
+    else applyTrail({ ...emptyTrail });
+    if (layout !== 'desktop') setOverlay(false);
+  }
+
   function goView(v: VaultView) {
     if (!vaultId) return;
     setFocus(false);
@@ -1463,7 +1489,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         onImport: canEdit ? () => setDialog({ kind: 'import' }) : undefined,
         pinFor: files.pinFor,
       })}
-      view={libraryShown ? 'prompts' : view}
+      view={view}
+      atHome={homeShown}
+      onHome={goHome}
       foldersOpen={foldersOpen}
       sync={syncStatus}
       movingFolder={!!folderMove.moving}
@@ -1597,12 +1625,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     );
   };
 
-  const showFab =
-    phone &&
-    canEdit &&
-    (!view || view === 'prompts') &&
-    !!vaultId &&
-    (foldersOpen || trail.ids.length === 0 || view === 'prompts');
+  const showFab = phone && canEdit && view === 'prompts' && !!vaultId;
 
   const library = vaultId ? (
     <PromptLibraryView
@@ -1633,6 +1656,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         {phone ? (
           <TrailStrip
             trail={view ? { ...emptyTrail } : trail}
+            emptyLabel={view ? VIEW_LABELS[view] : 'Home'}
             title={(id) => info(id).title}
             menuOpen={foldersOpen}
             onMenu={() => setFolders(!foldersOpen)}
@@ -1772,9 +1796,29 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               )}
             />
           ) : treeQ.data ? (
-            // The vault's home (no note open) is its prompt library, in the same scrolling
-            // pane as the Prompts view.
-            <div className="solo">{library}</div>
+            // The vault's home (no note open): its dashboard.
+            <div className="solo">
+              <HomeView
+                vaultName={vault?.name ?? ''}
+                notes={notes}
+                pinned={pinnedNotes}
+                recent={recentNotes}
+                canEdit={canEdit}
+                offline={offline}
+                onConnect={
+                  mcpConfig(import.meta.env)
+                    ? () => setDialog({ kind: 'settings', tab: 'connect' })
+                    : undefined
+                }
+                onOpen={(id) => openNote(id)}
+                onNewNote={() => newNote('')}
+                onNewPrompt={newPrompt}
+                onNewSkill={newSkill}
+                onDaily={canEdit ? () => void openDaily() : undefined}
+                onSearch={() => setDialog({ kind: 'switcher' })}
+                onView={goView}
+              />
+            </div>
           ) : null}
         </main>
 
@@ -1825,6 +1869,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           <PromptDialog
             title="New library"
             label="Library name"
+            initial={me.vaults.length === 0 ? DEFAULT_LIBRARY_NAME : undefined}
             submitLabel="Create library"
             onClose={close}
             onSubmit={async (name) => {
@@ -2099,6 +2144,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         {dialog?.kind === 'installIos' && <InstallIosDialog onClose={close} />}
         {dialog?.kind === 'settings' && (
           <SettingsDialog
+            initialTab={dialog.tab}
             prefs={theme}
             onTheme={(next) => {
               setThemeState(next);
@@ -2114,6 +2160,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
                 qc.setQueryData<Me>(['me'], (m) =>
                   m ? { ...m, vaults: m.vaults.map((x) => (x.id === v.id ? v : x)) } : m,
                 );
+                // Saved: the dialog closes and a toast says so.
+                close();
+                setToast({ text: `“${v.name}” settings saved.`, severity: 'success' });
                 return undefined;
               } catch (e) {
                 return `Couldn’t save. ${errText(e)}`;

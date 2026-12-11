@@ -10,6 +10,7 @@ export function TrailStrip({
   trail,
   title,
   menuOpen,
+  emptyLabel = 'Home',
   onMenu,
   onSearch,
   onActivate,
@@ -18,6 +19,8 @@ export function TrailStrip({
   trail: Trail;
   title: (id: string) => string;
   menuOpen: boolean;
+  /** What the strip says with no note open: the view's name, or Home. */
+  emptyLabel?: string;
   onMenu: () => void;
   onSearch: () => void;
   onActivate: (index: number) => void;
@@ -47,7 +50,7 @@ export function TrailStrip({
       </button>
       <nav className="strip-pills" aria-label="Trail">
         {trail.ids.length === 0 ? (
-          <span className="strip-empty">Prompts</span>
+          <span className="strip-empty">{emptyLabel}</span>
         ) : (
           <ol>
             {trail.ids.map((id, i) => {

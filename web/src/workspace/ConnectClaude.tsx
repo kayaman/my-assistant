@@ -79,23 +79,69 @@ export function ConnectClaudeView({
     <section className="settings-section" aria-labelledby="set-claude">
       <h3 id="set-claude">Connect Claude</h3>
       <p className="field-hint">
-        Let Claude run your prompts and read and write your notes. It can’t delete anything.
+        Connect an AI assistant to this app once, and it can use every library you belong to: run
+        your saved prompts, follow your skills, and search, read, create and update notes, tasks and
+        attachments. It can’t delete anything or change who a library is shared with.
       </p>
       {field('url', 'Server URL', config.url, 'server URL')}
       {field('clientId', 'Client ID', config.clientId, 'client ID')}
-      <p className="field-hint">
-        On claude.ai: open Settings → Connectors → Add custom connector and paste the server URL.
-        Open Advanced settings, paste the client ID and leave the client secret empty. Then connect
-        and sign in.
-      </p>
+
+      <h4>Claude on the web, desktop and mobile</h4>
+      <ol className="connect-steps">
+        <li>
+          On claude.ai, open Settings → Connectors → Add custom connector. Name it Assistant and
+          paste the server URL.
+        </li>
+        <li>
+          Open Advanced settings, paste the client ID and leave the client secret empty. Add it.
+        </li>
+        <li>Choose Connect and sign in with the same account you use here.</li>
+        <li>
+          The connector then works in the Claude desktop and mobile apps too. In a chat, turn it on
+          from the tools menu if it isn’t already.
+        </li>
+      </ol>
+
+      <h4>Claude Code</h4>
       {field('command', 'Claude Code', command, 'Claude Code command')}
       <p className="field-hint">
-        Run this in a terminal, then run <code>/mcp</code> in Claude Code and sign in.
+        Run this in a terminal, then run <code>/mcp</code> in Claude Code, pick assistant and sign
+        in.
       </p>
+
+      <h4>ChatGPT</h4>
+      <ol className="connect-steps">
+        <li>
+          ChatGPT needs a plan with developer mode (Plus, Pro, Business or Enterprise). Turn it on
+          under Settings → Apps &amp; Connectors → Advanced settings → Developer mode.
+        </li>
+        <li>
+          Choose Create (or Add app), name it Assistant, paste the server URL as the MCP server URL
+          and pick OAuth as the authentication.
+        </li>
+        <li>
+          In the OAuth settings, paste the client ID and leave the client secret empty. ChatGPT
+          shows the redirect URI it will use: the server must accept it, so send it to whoever runs
+          this app if signing in fails with a redirect error.
+        </li>
+        <li>Create it, sign in, and in a chat turn the app on from the + menu (Developer mode).</li>
+      </ol>
+
+      <h4>Approve the connection</h4>
       <p className="field-hint">
         The first time Claude uses your prompts, approve the connection under Claude connections
         below. Claude asks you to sign in again about once a month; approve that new connection too.
+        ChatGPT connections show up in the same list.
       </p>
+
+      <h4>What to ask</h4>
+      <ul className="connect-examples">
+        <li>“What prompts do I have?”</li>
+        <li>“Run my apply prompt” or just “prompt apply”</li>
+        <li>“Use my cover-letters skill for this job”</li>
+        <li>“Save this as a prompt called weekly review”</li>
+        <li>“Add this to today’s note” · “What tasks are open in Jobs?”</li>
+      </ul>
       {status && !status.ok && (
         <p className="field-error" role="alert">
           Couldn’t copy. Select the text and copy it.
