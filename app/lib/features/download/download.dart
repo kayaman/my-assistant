@@ -33,6 +33,30 @@ Uint8List buildNoteZip({
   return ZipEncoder().encodeBytes(archive);
 }
 
+/// One file of a skill zip: its path in the skill folder and its bytes; notes are compressed,
+/// attachments (most already are) stored.
+typedef SkillZipFile = ({String path, List<int> bytes, bool isNote});
+
+/// A skill as Claude takes it ("Download for Claude"): its folder `<dir>/` holding
+/// `SKILL.md` ([skillMd]) and the skill's other notes and files at their paths in the skill
+/// folder. A path used twice (case-insensitive, SKILL.md included) is kept once, the first one
+/// winning. Port of skillZip in web/src/download.ts.
+Uint8List buildSkillZip({required String dir, required String skillMd, required List<SkillZipFile> files}) {
+  final root = sanitizeFileName(dir, fallback: 'skill');
+  final archive = Archive()..add(ArchiveFile.string('$root/SKILL.md', skillMd));
+  final used = <String>{'skill.md'};
+  for (final f in files) {
+    if (!used.add(f.path.toLowerCase())) continue;
+    final entry = ArchiveFile.bytes('$root/${f.path}', f.bytes);
+    if (!f.isNote) entry.compression = CompressionType.none;
+    archive.add(entry);
+  }
+  return ZipEncoder().encodeBytes(archive);
+}
+
+/// `<dir>.zip` for a skill downloaded for Claude.
+String skillZipName(String dir) => '${sanitizeFileName(dir, fallback: 'skill')}.zip';
+
 final _unsafe = RegExp(r'[/\\:*?"<>|\x00-\x1f\x7f]');
 final _spaces = RegExp(r' {2,}');
 final _edges = RegExp(r'^[\s.]+|[\s.]+$');

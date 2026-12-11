@@ -26,7 +26,9 @@ import '../offline/attachment_sync.dart' show AttachmentState, folderSize;
 import '../features/links/backlinks_panel.dart';
 import '../features/links/tags_panel.dart';
 import '../features/prompts/prompt_library.dart';
+import '../core/skills.dart';
 import '../features/search/search_screen.dart';
+import '../features/skills/skill_library.dart';
 import '../features/share/share_out.dart';
 import '../features/sharing/members_screen.dart';
 import '../features/tasks/tasks_screen.dart';
@@ -63,7 +65,7 @@ const _minColumnWidth = 380.0;
 /// Recent notes shown above the tree.
 const _recentShown = 5;
 
-enum _VaultAction { prompts, files, members, tasks, trash, export, import }
+enum _VaultAction { prompts, skills, files, members, tasks, trash, export, import }
 
 /// The page a published note is read at: `https://<domain>/p/<token>` (the API's domain).
 String publicNoteUrl(AppConfig config, String token) {
@@ -1253,6 +1255,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       onSelected: _onVaultAction,
       itemBuilder: (_) => [
         item(_VaultAction.prompts, Icons.data_object, 'Prompts', offline: true),
+        item(_VaultAction.skills, Icons.auto_awesome_outlined, 'Skills', offline: true),
         // M11b: Files works offline too (the files kept on this device).
         item(_VaultAction.files, Icons.attach_file, 'Files', offline: true),
         item(_VaultAction.members, Icons.group_outlined, 'Members'),
@@ -1270,6 +1273,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     switch (a) {
       case _VaultAction.prompts:
         _openPrompts();
+      case _VaultAction.skills:
+        _openSkills();
       case _VaultAction.files:
         _openFiles();
       case _VaultAction.members:
@@ -1447,6 +1452,48 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
 
   void _newPrompt() => unawaited(_newNote(promptsFolder));
 
+  /// The vault's skills, as a screen over whatever is open.
+  void _openSkills() {
+    _closeDrawers();
+    _present((_) => SkillLibraryScreen(vault: _vault, onOpen: _open, onNewSkill: _newSkill));
+  }
+
+  void _newSkill() => unawaited(_createSkill());
+
+  /// Asks for a skill's name (made a valid one) and creates `Skills/<name>/SKILL.md` from the
+  /// starter text, then opens it.
+  Future<void> _createSkill() async {
+    String? createdId;
+    await showPromptDialog(
+      context,
+      title: 'New skill',
+      label: 'Skill name',
+      hint: 'Lowercase letters, digits and hyphens, like cover-letters: Claude knows the skill by it.',
+      submitLabel: 'Create skill',
+      onSubmit: (raw) async {
+        final name = skillName(raw);
+        if (name.isEmpty) return 'Use letters or digits in the name.';
+        final folders = ref.read(treeProvider(_vault.id)).value?.folders ?? const [];
+        if (folders.any((f) => pathKey(f) == pathKey('$skillsFolder/$name'))) {
+          return 'There is already a skill folder “$name”.';
+        }
+        try {
+          final note = await _createNote(
+            '$skillsFolder/$name/$skillFile',
+            body: skillNote(name, newSkillDescription, newSkillBody),
+          );
+          _refreshTree();
+          createdId = note.id;
+          return null;
+        } on PathTakenException {
+          return 'There is already a skill “$name”.';
+        }
+      },
+    );
+    final id = createdId;
+    if (id != null && mounted) await _open(id);
+  }
+
   // SearchScreen pops itself, then calls onOpen.
   void _openSearch() => _present((_) => SearchScreen(vault: _vault, onOpen: _open));
 
@@ -1546,6 +1593,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       apple: isApplePlatform,
       newNote: () => _newNote(''),
       newPrompt: _newPrompt,
+      newSkill: _newSkill,
       newFromTemplate: _newFromTemplate,
       newFolder: () => _newFolder(''),
       daily: _openDaily,
@@ -1562,6 +1610,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       searchText: _openSearch,
       files: _openFiles,
       prompts: _openPrompts,
+      skills: _openSkills,
       tasks: () => _onVaultAction(_VaultAction.tasks),
       openTrash: () => _onVaultAction(_VaultAction.trash),
       shareVault: () => _onVaultAction(_VaultAction.members),
