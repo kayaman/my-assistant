@@ -77,8 +77,10 @@ type Props = {
   onMoveItem?: (item: MoveItem) => void;
   /** M12: "Rename folder…" (editors). */
   onRenameFolder?: (path: string) => void;
-  /** Folder menu: "Upload here…" (editors; online only). */
+  /** Folder menu: "Upload here…", and the folder row's upload button (editors; online only). */
   onUploadTo?: (folder: string) => void;
+  /** Files dragged from the computer and dropped on a folder row (editors; online only). */
+  onDropFiles?: (files: File[], folder: string) => void;
   /** M12: an item dragged onto a folder row, or onto the root drop zone (''). */
   onDropItem?: (item: MoveItem, folder: string) => void;
   /** M12: a folder move is running; other folder moves wait for it. */
@@ -198,6 +200,9 @@ export function folderMenuItems(
  * M12 drag-and-drop in the tree. Notes move offline too; attachments and folders need the
  * server. A target takes the item unless it is where it already is, or (for a folder) the
  * folder itself or a folder inside it. Keyboard users have the menus.
+ *
+ * Files dragged in from the computer drop onto a folder row and upload into that folder
+ * (editors, online). Never the root zone: files live in folders.
  */
 type Dnd = {
   canDrag: (item: MoveItem) => boolean;
@@ -212,15 +217,23 @@ type Dnd = {
   over: string | undefined;
 };
 
+/** A drag that carries files from outside the page (the OS file manager, the desktop). */
+export const isFileDrag = (e: React.DragEvent) =>
+  !!e.dataTransfer && Array.from(e.dataTransfer.types ?? []).includes('Files');
+
 function useDnd(props: {
   canEdit: boolean;
   offline: boolean;
   busy: boolean;
   onDrop?: (item: MoveItem, folder: string) => void;
+  onDropFiles?: (files: File[], folder: string) => void;
 }): Dnd & { dragging: MoveItem | undefined } {
   const [dragging, setDragging] = useState<MoveItem>();
   const [over, setOver] = useState<string>();
-  const { onDrop } = props;
+  const { onDrop, onDropFiles } = props;
+  /** Whether `folder` takes files dragged in from the computer. */
+  const takesFiles = (e: React.DragEvent, folder: string) =>
+    !dragging && !!onDropFiles && props.canEdit && !props.offline && folder !== '' && isFileDrag(e);
   const canDrag = (item: MoveItem) =>
     !!onDrop &&
     props.canEdit &&
@@ -244,10 +257,11 @@ function useDnd(props: {
     end,
     target: (folder) => ({
       onDragOver: (e) => {
-        if (!dragging || dropRule(dragging, folder) !== 'ok') return;
+        const files = takesFiles(e, folder);
+        if (!files && (!dragging || dropRule(dragging, folder) !== 'ok')) return;
         e.preventDefault();
         e.stopPropagation();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        if (e.dataTransfer) e.dataTransfer.dropEffect = files ? 'copy' : 'move';
         if (over !== folder) setOver(folder);
       },
       onDragLeave: (e) => {
@@ -256,6 +270,14 @@ function useDnd(props: {
         if (over === folder) setOver(undefined);
       },
       onDrop: (e) => {
+        if (takesFiles(e, folder)) {
+          e.preventDefault();
+          e.stopPropagation();
+          end();
+          const picked = Array.from(e.dataTransfer.files ?? []);
+          if (picked.length) onDropFiles?.(picked, folder);
+          return;
+        }
         const item = dragging;
         end();
         if (!item || dropRule(item, folder) !== 'ok') return;
@@ -389,6 +411,7 @@ export function Sidebar(props: Props) {
     offline,
     busy: !!props.folderMoveBusy,
     onDrop: props.onDropItem,
+    onDropFiles: props.onDropFiles,
   });
   const files: FileRowProps = {
     onOpen: props.onOpenFile,
@@ -418,7 +441,19 @@ export function Sidebar(props: Props) {
   const [recentOpen, setRecentOpen] = useState(false);
 
   return (
-    <nav className="sidebar" aria-label="Library">
+    <nav
+      className="sidebar"
+      aria-label="Library"
+      // A file dragged in but dropped off every folder row is ignored, not opened in this tab.
+      onDragOver={(e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'none';
+      }}
+      onDrop={(e) => {
+        if (isFileDrag(e)) e.preventDefault();
+      }}
+    >
       <div className="sidebar-head">
         <Menu
           label="Libraries"
@@ -854,6 +889,18 @@ function TreeItem({
         </button>
         {canEdit && (
           <span className="row-actions">
+            {edit?.onUpload && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={`Upload files to ${node.name}`}
+                title={offline ? OFFLINE_HINT : 'Upload files here'}
+                disabled={offline}
+                onClick={() => edit.onUpload?.(node.path)}
+              >
+                <Icon name="upload" size={14} />
+              </button>
+            )}
             <button
               type="button"
               className="icon-btn"
@@ -906,6 +953,17 @@ function TreeItem({
           {canEdit && (
             <button type="button" className="link-btn" onClick={() => onNewNote(node.path)}>
               New note here
+            </button>
+          )}
+          {edit?.onUpload && (
+            <button
+              type="button"
+              className="link-btn"
+              disabled={offline}
+              title={offline ? OFFLINE_HINT : undefined}
+              onClick={() => edit.onUpload?.(node.path)}
+            >
+              Upload files
             </button>
           )}
         </p>

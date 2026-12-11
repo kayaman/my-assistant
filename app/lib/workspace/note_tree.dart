@@ -17,7 +17,7 @@ import '../providers.dart' show onlineOnlyHint;
 import 'note_actions.dart';
 import 'skeleton.dart';
 
-enum _FolderAction { newNote, newFolder, upload, move, rename, delete, download, keepOffline }
+enum _FolderAction { newNote, newFolder, upload, photo, move, rename, delete, download, keepOffline }
 
 /// The actions on an attachment row (web fileMenuItems, plus Copy embed).
 enum FileAction { open, download, share, copyEmbed, move, trash }
@@ -84,6 +84,7 @@ class NoteTreeView extends StatefulWidget {
     this.onMoveFolder,
     this.onRenameFolder,
     this.onUploadTo,
+    this.onTakePhoto,
     this.onDrop,
     this.menuButtons = true,
     this.onNoteMenuAt,
@@ -117,6 +118,10 @@ class NoteTreeView extends StatefulWidget {
 
   /// "Upload here…" in the folder menu (editor+, online): pick a file, upload it there.
   final void Function(String folder)? onUploadTo;
+
+  /// "Take a photo…" in the folder menu (editor+, online, a device with a camera): the
+  /// camera's picture is uploaded into that folder. Null = not offered.
+  final void Function(String folder)? onTakePhoto;
 
   /// M12: a note, attachment or folder was dropped onto [folder] ('' = root); only drops
   /// [canDropInto] allows. Null = no dragging. Folders and attachments drag only online.
@@ -299,6 +304,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
     _FolderAction.newNote => widget.onNewNote(folder),
     _FolderAction.newFolder => widget.onNewFolder(folder),
     _FolderAction.upload => widget.onUploadTo?.call(folder),
+    _FolderAction.photo => widget.onTakePhoto?.call(folder),
     _FolderAction.move => widget.onMoveFolder?.call(folder),
     _FolderAction.rename => widget.onRenameFolder?.call(folder),
     _FolderAction.delete => widget.onDeleteFolder(folder),
@@ -312,6 +318,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
       // Folders are made and removed offline too (M11a).
       const PopupMenuItem(value: _FolderAction.newFolder, child: Text('New folder here')),
       if (widget.onUploadTo != null) _onlineItem(_FolderAction.upload, 'Upload here…'),
+      if (widget.onTakePhoto != null) _onlineItem(_FolderAction.photo, 'Take a photo…'),
       // A move or rename is one server job (M12): online only.
       if (widget.onMoveFolder != null) _onlineItem(_FolderAction.move, 'Move to folder…'),
       if (widget.onRenameFolder != null) _onlineItem(_FolderAction.rename, 'Rename folder…'),

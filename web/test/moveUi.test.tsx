@@ -303,3 +303,103 @@ describe('sidebar menus (M12)', () => {
     expect(document.querySelector('button[aria-label="Actions for note Top"]')).toBeNull();
   });
 });
+
+// ------------------------------------------------- uploads straight into a folder
+
+/** A drag from the computer: the browser sets types ['Files'] (the list itself only on drop). */
+async function fireFiles(
+  el: Element | undefined | null,
+  type: string,
+  files: File[] = [],
+): Promise<{ prevented: boolean; dropEffect: string }> {
+  if (!el) throw new Error(`no element for ${type}`);
+  const dataTransfer = { types: ['Files'], files, dropEffect: 'none' };
+  const e = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(e, 'dataTransfer', { value: dataTransfer });
+  await act(async () => {
+    el.dispatchEvent(e);
+  });
+  return { prevented: e.defaultPrevented, dropEffect: dataTransfer.dropEffect };
+}
+
+describe('uploading into a folder from the tree', () => {
+  const pdf = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' });
+
+  it('files dragged from the computer onto a folder row upload there', async () => {
+    const p = await mount({ onDropFiles: vi.fn() });
+    const target = folderRow('Archive');
+    const over = await fireFiles(target, 'dragover');
+    expect(over).toEqual({ prevented: true, dropEffect: 'copy' });
+    expect(target?.className).toContain('drop-target');
+    await fireFiles(target, 'drop', [pdf]);
+    expect(p.onDropFiles).toHaveBeenCalledWith([pdf], 'Archive');
+    expect(folderRow('Archive')?.className).not.toContain('drop-target');
+  });
+
+  it('a drop on a subfolder row uploads into the subfolder, not its parent', async () => {
+    const p = await mount({ onDropFiles: vi.fn() });
+    await fireFiles(folderRow('Q1'), 'dragover');
+    await fireFiles(folderRow('Q1'), 'drop', [pdf]);
+    expect(p.onDropFiles).toHaveBeenCalledTimes(1);
+    expect(p.onDropFiles).toHaveBeenCalledWith([pdf], 'Work/Q1');
+  });
+
+  it('offline, or for viewers, a file drag is not taken', async () => {
+    for (const extra of [{ offline: true }, { canEdit: false }]) {
+      const p = await mount({ onDropFiles: vi.fn(), ...extra });
+      // The sidebar still swallows the drag (so the browser doesn't open the file), as "no drop".
+      expect((await fireFiles(folderRow('Archive'), 'dragover')).dropEffect).toBe('none');
+      expect(folderRow('Archive')?.className).not.toContain('drop-target');
+      await fireFiles(folderRow('Archive'), 'drop', [pdf]);
+      expect(p.onDropFiles).not.toHaveBeenCalled();
+      await act(async () => root?.unmount());
+      root = undefined;
+    }
+  });
+
+  it('a file dropped on the sidebar off every folder row is ignored, not opened by the browser', async () => {
+    const p = await mount({ onDropFiles: vi.fn() });
+    const nav = document.querySelector('nav.sidebar');
+    expect(await fireFiles(nav, 'dragover')).toEqual({ prevented: true, dropEffect: 'none' });
+    expect((await fireFiles(nav, 'drop', [pdf])).prevented).toBe(true);
+    expect(p.onDropFiles).not.toHaveBeenCalled();
+  });
+
+  it('a folder row has an upload button beside New note (editors)', async () => {
+    const p = await mount({ onUploadTo: vi.fn() });
+    const button = folderRow('Archive')?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Upload files to Archive"]',
+    );
+    expect(button?.disabled).toBe(false);
+    await act(async () => button?.click());
+    expect(p.onUploadTo).toHaveBeenCalledWith('Archive');
+  });
+
+  it('offline the upload button is disabled with the offline hint', async () => {
+    await mount({ onUploadTo: vi.fn(), offline: true });
+    const button = folderRow('Archive')?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Upload files to Archive"]',
+    );
+    expect(button?.disabled).toBe(true);
+    expect(button?.title).toBe(OFFLINE_HINT);
+  });
+
+  it('viewers get no upload button', async () => {
+    await mount({ onUploadTo: vi.fn(), canEdit: false });
+    expect(document.querySelector('button[aria-label^="Upload files to"]')).toBeNull();
+  });
+
+  it('an open empty folder offers Upload files beside New note here', async () => {
+    const p = await mount({ onUploadTo: vi.fn() });
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('button[aria-label="Folder Archive"]')?.click(),
+    );
+    const empty = document.querySelector('.tree-empty');
+    const link = [...(empty?.querySelectorAll('button') ?? [])].find(
+      (b) => b.textContent === 'Upload files',
+    );
+    expect(link).toBeDefined();
+    await act(async () => link?.click());
+    expect(p.onUploadTo).toHaveBeenCalledWith('Archive');
+  });
+});

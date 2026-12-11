@@ -5,6 +5,7 @@
 import 'package:file_picker/file_picker.dart' as fp;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../api/api.dart';
 import '../../api/models.dart';
@@ -32,6 +33,32 @@ final pickFileProvider = Provider<Future<PickedFile?> Function()>((ref) => () as
       final size = f.lengthSync() ?? await f.length();
       if (size == null) throw Exception('couldn’t read the size of “${f.name}”');
       return PickedFile(name: f.name, size: size, read: f.readAsByteStream);
+    });
+
+/// The name a new camera photo is uploaded under, from the moment it was taken. It must be
+/// a clean file name (see [cleanFileName]: no `/`, `[`, `]`, `|`, `#`), end in `.jpg`, and
+/// differ for photos taken a second apart: a folder can't hold two files with one name.
+/// "Photo 2026-12-11 15.04.05.jpg": reads as a date, sorts by it, and uses dots in the time
+/// because a colon is not allowed in a file name on Windows (an export would break).
+String photoName(DateTime at) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  final date = '${at.year}-${two(at.month)}-${two(at.day)}';
+  return 'Photo $date ${two(at.hour)}.${two(at.minute)}.${two(at.second)}.jpg';
+}
+
+/// "Take a photo…": opens the camera; null when it was closed without a picture. The photo
+/// is a JPEG of at most 2560 px on its long side, so a phone camera's 12+ MP shots stay a
+/// few MB. Overridden in tests.
+final takePhotoProvider = Provider<Future<PickedFile?> Function()>((ref) => () async {
+      final shot = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        maxWidth: 2560,
+        maxHeight: 2560,
+        imageQuality: 85,
+      );
+      if (shot == null) return null;
+      final size = await shot.length();
+      return PickedFile(name: photoName(DateTime.now()), size: size, read: shot.openRead);
     });
 
 String formatBytes(int n) {
@@ -121,17 +148,18 @@ Future<T> inFolder<T>(NotesApi api, String vaultId, String folder, Future<T> Fun
   return write();
 }
 
-/// "Upload here…": picks a file and uploads it into [folder] ('' = Files/), then refreshes
-/// everything that lists attachments (the tree, embeds). Returns what to tell the user, or
-/// null when the picker was cancelled. Reads through [container], so it may outlive the
-/// widget that started it.
-Future<String?> pickAndUpload(ProviderContainer container, String vaultId, String folder) async {
+/// "Upload here…" (or "Take a photo…" with [camera]): picks a file, or takes a photo, and
+/// uploads it into [folder] ('' = Files/), then refreshes everything that lists attachments
+/// (the tree, embeds). Returns what to tell the user, or null when the picker or camera was
+/// cancelled. Reads through [container], so it may outlive the widget that started it.
+Future<String?> pickAndUpload(ProviderContainer container, String vaultId, String folder,
+    {bool camera = false}) async {
   final target = uploadFolder(folder);
   final PickedFile? picked;
   try {
-    picked = await container.read(pickFileProvider)();
+    picked = await container.read(camera ? takePhotoProvider : pickFileProvider)();
   } catch (e) {
-    return couldnt('open the file picker', e);
+    return couldnt(camera ? 'open the camera' : 'open the file picker', e);
   }
   if (picked == null) return null;
   final file = picked;
