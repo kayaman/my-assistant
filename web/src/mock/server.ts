@@ -120,6 +120,17 @@ const folderLookup =
   (path: string): string | undefined =>
     [...v.folders].find((f) => f.toLowerCase() === path.toLowerCase());
 
+/** Creates the folder unless it exists in any casing; returns it as stored. */
+const mkdirOf =
+  (v: Vault) =>
+  (path: string): string => {
+    const got = folderLookup(v)(path);
+    if (got) return got;
+    v.folders.add(path);
+    addParents(v, `${path}/x`);
+    return path;
+  };
+
 function addParents(v: Vault, path: string) {
   const parts = path.split('/').slice(0, -1);
   for (let i = 1; i <= parts.length; i++) v.folders.add(parts.slice(0, i).join('/'));
@@ -276,7 +287,7 @@ for (const s of seed) {
   }
   for (const [folder, name, type, b64] of s.files ?? []) {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    seedFile(v.id, folder, name, type, bytes);
+    seedFile(v.id, folder && mkdirOf(v)(folder), name, type, bytes);
   }
   v.pins = (s.pins ?? []).flatMap((p) => [...v.notes.values()].find((n) => n.path === p)?.id ?? []);
   vaults.set(v.id, v);
@@ -740,7 +751,7 @@ function handleTrash(
   }
   if (kind === 'files') {
     if (action === 'restore' && method === 'POST') {
-      const meta = fileTrash.restore(v.id, id ?? '', folderLookup(v));
+      const meta = fileTrash.restore(v.id, id ?? '', folderLookup(v), mkdirOf(v));
       return meta ? json(200, meta) : err(404, 'trash_not_found');
     }
     if (!action && method === 'DELETE') {

@@ -39,7 +39,12 @@ export const seed: SeedVault[] = [
     published: [['Projects/Notes app.md', 'demo-notes-app']],
     files: [
       ['Projects/Notes app', 'diagram.png', 'image/png', STRIPES_PNG],
-      ['', 'readme.txt', 'text/plain', btoa('An attachment at the vault root.\n')],
+      [
+        'Files',
+        'readme.txt',
+        'text/plain',
+        btoa('An attachment in Files/, where uploads from a note at the top level go.\n'),
+      ],
       ['Prompts', 'house-style.md', 'text/markdown', btoa('Short sentences. No jargon.\n')],
     ],
     trashed: [

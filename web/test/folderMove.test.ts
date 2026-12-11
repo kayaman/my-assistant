@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError, NotFoundError, PathTakenError } from '../src/api';
 import {
   dropRule,
+  fileTargets,
   folderExists,
   folderMoveErrorText,
   movedNotePath,
@@ -64,6 +65,11 @@ describe('dropRule', () => {
     expect(dropRule(file, 'Work')).toBe('same');
     expect(dropRule(folder, 'Work')).toBe('same');
     expect(dropRule({ kind: 'note', id: 'n2', path: 'Top.md', title: 'Top' }, '')).toBe('same');
+  });
+
+  it('refuses an attachment dropped on the vault root (files live in folders)', () => {
+    expect(dropRule(file, '')).toBe('invalid');
+    expect(dropRule({ ...file, folder: '' }, '')).toBe('invalid');
   });
 
   it('refuses a folder dropped on itself or inside its subtree', () => {
@@ -190,5 +196,14 @@ describe('runFolderMove', () => {
       runFolderMove(api, 'v', 'A', 'A/B', { flush: async () => true }),
     ).rejects.toMatchObject({ code: 'invalid_path' });
     expect(api.moveFolder).not.toHaveBeenCalled();
+  });
+});
+
+describe('fileTargets', () => {
+  it('the picker offers an attachment every folder but the vault root', () => {
+    expect(fileTargets(['', 'Archive', 'Work'])).toEqual(['Archive', 'Work']);
+  });
+  it('with no folder at all, it offers Files/ (created on the move)', () => {
+    expect(fileTargets([''])).toEqual(['Files']);
   });
 });
