@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   ancestorFolders,
+  FILES_FOLDER,
   isNotePath,
   normalizePath,
   parentFolder,
   pathKey,
   titleFromPath,
+  uploadFolder,
 } from '../src/paths';
 
 describe('normalizePath', () => {
@@ -94,5 +96,14 @@ describe('parentFolder / ancestorFolders', () => {
 describe('pathKey', () => {
   it('lowercases', () => {
     expect(pathKey('Café/Notes.MD')).toBe('café/notes.md');
+  });
+});
+
+describe('uploadFolder', () => {
+  it("is the note's folder; the top level and nothing open mean Files/", () => {
+    expect(FILES_FOLDER).toBe('Files');
+    expect(uploadFolder('Trip/Day 1')).toBe('Trip/Day 1');
+    expect(uploadFolder('')).toBe('Files');
+    expect(uploadFolder(undefined)).toBe('Files');
   });
 });

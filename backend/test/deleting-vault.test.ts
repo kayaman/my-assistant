@@ -122,7 +122,9 @@ describe('writes into a deleting vault are refused', () => {
   });
 
   it('create file: 403, no file items', async () => {
+    table.put({ PK: 'VAULT#v1', SK: 'FOLDER#files', path: 'Files' });
     const res = await call('POST /api/vaults/{vaultId}/files', {
+      folder: 'Files',
       name: 'a.png',
       size: 10,
       contentType: 'image/png',

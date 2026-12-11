@@ -13,7 +13,8 @@
  *      MAX_FILE_BYTES or empty, and anything the repo refuses (invalid path or name).
  *   4. Attachments first (M11b: attachments live in folders), each into its zip folder,
  *      created if needed; entries under a top-level 'attachments/' (ATTACHMENTS_DIR, where
- *      exports put root files) lose that segment, so 'attachments/x.png' lands at the root.
+ *      exports put root files) lose that segment. No file sits at the top level: what would
+ *      land there ('x.png', 'attachments/x.png') goes into FILES_FOLDER instead.
  *      A name taken in that folder becomes '<name> (imported)[ n].<ext>'.
  *   5. Notes at their normalized paths through createNote; a taken path becomes
  *      '<name> (imported)[ n].md'. Before that, each ![[embed]] is resolved (resolveEmbed,
@@ -37,6 +38,7 @@ import {
 import { Upload } from '@aws-sdk/lib-storage';
 import {
   ATTACHMENTS_DIR,
+  FILES_FOLDER,
   MAX_FILE_BYTES,
   MAX_IMPORT_BYTES,
   MAX_NOTE_BYTES,
@@ -153,11 +155,14 @@ function stopIfGone(err: unknown): void {
   if (err instanceof HttpError && err.status === 403) throw new JobError('forbidden');
 }
 
-/** The vault folder for a zip folder: a leading 'attachments' segment (any case) is dropped. */
+/**
+ * The vault folder for a zip folder: a leading 'attachments' segment (any case) is dropped,
+ * and the top level becomes FILES_FOLDER.
+ */
 export function targetFolder(zipFolder: string): string {
   const segs = zipFolder.split('/').filter(Boolean);
   if (segs[0]?.toLowerCase() === ATTACHMENTS_DIR) segs.shift();
-  return segs.join('/');
+  return segs.join('/') || FILES_FOLDER;
 }
 
 /**

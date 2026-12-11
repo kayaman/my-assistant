@@ -91,6 +91,7 @@ export type ErrorCode =
   | 'path_taken'
   | 'folder_not_empty'
   | 'folder_not_found'
+  | 'folder_required'
   | 'too_large'
   | 'forbidden'
   | 'not_found'
@@ -140,15 +141,22 @@ export const MAX_NOTE_BYTES = 1_000_000;
  *   DELETE /api/vaults/{vaultId}/files/{fileId}                  -> 204               (editor)
  *   PATCH  /api/vaults/{vaultId}/files/{fileId}   MoveFileReq   -> 200 FileMeta        (editor)
  *          M11b: moves the file to another folder. 404 'folder_not_found', 409 'path_taken'
- *          if that folder already has a file of that name (case-insensitive).
+ *          if that folder already has a file of that name (case-insensitive). 400
+ *          'folder_required' for '' (no file goes to the top level, see below).
  *
  * M11b, attachments live in folders (docs/superpowers/specs/2026-12-09-m11b-folder-attachments-design.md):
  *   - FileMeta.folder: '' = vault root. Names are unique per folder (case-insensitive), so the
  *     'path_taken' check of POST files is per folder. Items written before M11b have no folder
  *     and are at the root; their name lock key is unchanged (no migration).
- *   - CreateFileReq.folder (optional, default ''): normalized like folder paths; 404
- *     'folder_not_found' unless '' or an existing folder.
+ *   - CreateFileReq.folder: normalized like folder paths; 404 'folder_not_found' unless an
+ *     existing folder.
  *   - Deleting a folder that still holds files is 409 'folder_not_empty', as for notes.
+ *   - No file sits at the top level: POST files and PATCH files/{id} answer 400
+ *     'folder_required' for a missing or '' folder. Clients upload into the open note's
+ *     folder, or FILES_FOLDER ('Files', paths.ts) when that is the top level or nothing is
+ *     open (uploadFolder()), creating it first if missing; an import puts top-level zip
+ *     entries there. Items from before this rule may still say '' until they are moved
+ *     (backend/scripts/move-root-files.ts); clients still show them at the root.
  *   - Embeds: ![[target]] resolves with resolveEmbed() in links.ts (same folder, then ancestors,
  *     then a unique match elsewhere). Every client and the server use that one rule.
  */
@@ -157,7 +165,7 @@ export type FileMeta = {
   id: string;
   /** Unique per folder (case-insensitive), no '/'; e.g. 'diagram.png'. */
   name: string;
-  /** M11b: the folder the file lives in, '' for the vault root. */
+  /** M11b: the folder the file lives in. '' (vault root) only on files from before uploads needed a folder. */
   folder: string;
   size: number;
   contentType: string;
@@ -165,8 +173,9 @@ export type FileMeta = {
   createdAt: string;
   createdBy: string;
 };
-export type CreateFileReq = { name: string; size: number; contentType: string; folder?: string };
-/** M11b: PATCH files/{fileId}. folder '' moves the file to the vault root. */
+/** `folder` missing or '' is 400 'folder_required'. */
+export type CreateFileReq = { name: string; size: number; contentType: string; folder: string };
+/** M11b: PATCH files/{fileId}. folder '' is 400 'folder_required'. */
 export type MoveFileReq = { folder: string };
 export type CreateFileRes = {
   file: FileMeta;

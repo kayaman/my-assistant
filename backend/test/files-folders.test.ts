@@ -35,18 +35,20 @@ describe('POST files with a folder', () => {
     });
   });
 
-  it('defaults to the root and keeps the pre-M11b root key', async () => {
-    const res = await create({ name: 'A.png' });
-    expect(res.status).toBe(201);
-    expect(res.json.file.folder).toBe('');
-    expect(w.table.get('VAULT#v1', 'FILENAME#a.png')).toMatchObject({ fileId: res.json.file.id });
-    expect((await create({ name: 'a.PNG', folder: '' })).json).toEqual({ error: 'path_taken' });
+  it('400 folder_required without a folder or for the top level; nothing is written', async () => {
+    for (const folder of [undefined, '', '/', ' / ']) {
+      const res = await create({ name: 'A.png', ...(folder === undefined ? {} : { folder }) });
+      expect(res.status).toBe(400);
+      expect(res.json).toEqual({ error: 'folder_required' });
+    }
+    expect(fileSks()).toEqual([]);
   });
 
   it('allows the same name in different folders, refuses it twice in one folder', async () => {
     await mkFolder('Trip');
     await mkFolder('Work');
-    expect((await create({ name: 'photo.jpg' })).status).toBe(201);
+    await mkFolder('Files');
+    expect((await create({ name: 'photo.jpg', folder: 'Files' })).status).toBe(201);
     expect((await create({ name: 'photo.jpg', folder: 'Trip' })).status).toBe(201);
     expect((await create({ name: 'photo.jpg', folder: 'Work' })).status).toBe(201);
     const dup = await create({ name: 'PHOTO.jpg', folder: 'trip' });
@@ -67,18 +69,24 @@ describe('POST files with a folder', () => {
 describe('200 MiB uploads', () => {
   it('accepts exactly 200 MiB, the presigned POST allows up to it; one byte more is 413', async () => {
     const max = 200 * 1024 * 1024;
-    const res = await create({ name: 'big.mp4', size: max, contentType: 'video/mp4' });
+    await mkFolder('Files');
+    const res = await create({
+      name: 'big.mp4',
+      size: max,
+      contentType: 'video/mp4',
+      folder: 'Files',
+    });
     expect(res.status).toBe(201);
     const policy = JSON.parse(
       Buffer.from(res.json.upload.fields.Policy, 'base64').toString('utf8'),
     );
     expect(policy.conditions).toContainEqual(['content-length-range', 1, max]);
-    expect((await create({ name: 'bigger.mp4', size: max + 1 })).status).toBe(413);
+    expect((await create({ name: 'bigger.mp4', size: max + 1, folder: 'Files' })).status).toBe(413);
   });
 });
 
 describe('pre-M11b file items (no folder attribute)', () => {
-  it('are found, listed at the root and still block a duplicate root name', async () => {
+  it('are found and listed at the root; the same name in a folder is free', async () => {
     mkFile(w, 'old', 'Legacy.png');
     const list = await call(LIST);
     expect(list.json.files).toEqual([expect.objectContaining({ id: 'old', folder: '' })]);
@@ -86,7 +94,6 @@ describe('pre-M11b file items (no folder attribute)', () => {
       params: { fileId: 'old' },
     });
     expect(url.status).toBe(200);
-    expect((await create({ name: 'legacy.PNG' })).json).toEqual({ error: 'path_taken' });
     await mkFolder('Sub');
     expect((await create({ name: 'legacy.png', folder: 'Sub' })).status).toBe(201);
   });
@@ -113,7 +120,7 @@ describe('GET tree lists files', () => {
     await mkFolder('a');
     mkFileIn(w, 'f1', 'a', 'z.png', 7);
     mkFile(w, 'f2', 'Legacy.png');
-    const pending = await create({ name: 'pending.png' });
+    const pending = await create({ name: 'pending.png', folder: 'a' });
     expect(pending.status).toBe(201);
     const tree = await call(TREE);
     expect(tree.status).toBe(200);
@@ -125,9 +132,10 @@ describe('GET tree lists files', () => {
 
   it('the tree ETag changes on upload complete, move and delete', async () => {
     await mkFolder('Trip');
+    await mkFolder('Files');
     const etag = async () => (await call(TREE)).headers.etag;
     const e0 = await etag();
-    const created = await create({ name: 'p.png' });
+    const created = await create({ name: 'p.png', folder: 'Files' });
     const id = created.json.file.id;
     // Pending files are not in the tree.
     expect(await etag()).toBe(e0);
@@ -211,11 +219,22 @@ describe('PATCH files/{fileId} (move)', () => {
       folder: 'Trip',
       nameKey: 'trip/photo.jpg',
     });
-    // The root name is free again; back to the root works.
+    // The root name is free again, but nothing moves back to the top level.
     const back = await move('f1', { folder: '' });
-    expect(back.json).toMatchObject({ folder: '' });
-    expect(w.table.get('VAULT#v1', 'FILENAME#photo.jpg')).toMatchObject({ fileId: 'f1' });
-    expect(w.table.get('VAULT#v1', 'FILENAME#trip/photo.jpg')).toBeUndefined();
+    expect(back.status).toBe(400);
+    expect(back.json).toEqual({ error: 'folder_required' });
+    expect(w.table.get('VAULT#v1', 'FILENAME#trip/photo.jpg')).toMatchObject({ fileId: 'f1' });
+  });
+
+  it('400 folder_required for the top level, also for a file already there', async () => {
+    mkFile(w, 'f1', 'a.png');
+    for (const folder of ['', '/']) {
+      const res = await move('f1', { folder });
+      expect(res.status).toBe(400);
+      expect(res.json).toEqual({ error: 'folder_required' });
+    }
+    expect(w.table.get('VAULT#v1', 'FILENAME#a.png')).toMatchObject({ fileId: 'f1' });
+    expect(w.table.get('VAULT#v1', 'FILE#f1')).not.toHaveProperty('folder');
   });
 
   it('moving to the folder it is already in is a no-op 200', async () => {
@@ -241,10 +260,11 @@ describe('PATCH files/{fileId} (move)', () => {
   it('404 folder_not_found or unknown file, 400 bad body, 403 viewer', async () => {
     mkFile(w, 'f1', 'a.png');
     expect((await move('f1', { folder: 'Nope' })).json).toEqual({ error: 'folder_not_found' });
-    expect((await move('nope', { folder: '' })).status).toBe(404);
+    await mkFolder('Trip');
+    expect((await move('nope', { folder: 'Trip' })).status).toBe(404);
     expect((await move('f1', {})).status).toBe(400);
     expect((await move('f1', { folder: '../x' })).status).toBe(400);
-    expect((await move('f1', { folder: '' }, 'u3')).status).toBe(403);
+    expect((await move('f1', { folder: 'Trip' }, 'u3')).status).toBe(403);
   });
 });
 
@@ -284,28 +304,28 @@ describe('trash and restore keep the folder', () => {
     });
   });
 
-  it('restores into the root when the folder is gone', async () => {
+  it('restores into Files/ (created) when the folder is gone', async () => {
     await mkFolder('Trip');
     mkFileIn(w, 'f1', 'Trip', 'a.png');
     await trash('f1');
     expect(
       (await call('DELETE /api/vaults/{vaultId}/folders', { query: { path: 'Trip' } })).status,
     ).toBe(204);
-    mkFile(w, 'f2', 'a.png');
     const res = await restore('f1');
-    expect(res.json).toMatchObject({ name: 'a (restored).png', folder: '' });
-    expect(w.table.get('VAULT#v1', 'FILENAME#a (restored).png')).toMatchObject({ fileId: 'f1' });
-    expect(w.table.get('VAULT#v1', 'FILE#f1')).toMatchObject({
-      folder: '',
-      nameKey: 'a (restored).png',
-    });
+    expect(res.json).toMatchObject({ name: 'a.png', folder: 'Files' });
+    expect(w.table.get('VAULT#v1', 'FOLDER#files')).toMatchObject({ path: 'Files' });
+    expect(w.table.get('VAULT#v1', 'FILENAME#files/a.png')).toMatchObject({ fileId: 'f1' });
   });
 
-  it('a pre-M11b trashed file (no folder) restores at the root', async () => {
+  it('a trashed top-level file (no folder) restores into Files/, renamed if taken there', async () => {
+    await mkFolder('files');
     mkFile(w, 'f1', 'Old.png');
     await trash('f1');
+    mkFileIn(w, 'f2', 'files', 'old.png');
     const res = await restore('f1');
-    expect(res.json).toMatchObject({ name: 'Old.png', folder: '' });
-    expect(w.table.get('VAULT#v1', 'FILENAME#old.png')).toMatchObject({ fileId: 'f1' });
+    expect(res.json).toMatchObject({ name: 'Old (restored).png', folder: 'files' });
+    expect(w.table.get('VAULT#v1', 'FILENAME#files/old (restored).png')).toMatchObject({
+      fileId: 'f1',
+    });
   });
 });
