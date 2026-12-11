@@ -1,0 +1,321 @@
+/* SKETCH, not product code: the stylesheet injected over the unmodified web app to draw the look
+   in docs/superpowers/specs/2026-12-11-assistant-look-design.md. The font URLs point at a local
+   server that no longer runs. Use it as a reference for selectors and values only. */
+/*
+ * Direction A, "Blank": one sheet of paper, black ink, and a highlighter.
+ * Two inks only (paper and ink); yellow is never a text colour, always a swipe behind ink.
+ * The blanks you fill in ({{placeholders}}, their chips, the fields) and the thing you are on
+ * carry the full highlighter. One family: Archivo, wide and heavy for titles.
+ */
+@font-face {
+  font-family: "Archivo Variable";
+  font-style: normal;
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  src: url("http://127.0.0.1:5198/fonts/node_modules/@fontsource-variable/archivo/files/archivo-latin-standard-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "Archivo Variable";
+  font-style: italic;
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  src: url("http://127.0.0.1:5198/fonts/node_modules/@fontsource-variable/archivo/files/archivo-latin-standard-italic.woff2") format("woff2-variations");
+}
+
+:root {
+  --hl: #ffee33;
+  --hl-ink: #000000;
+
+  --bg: light-dark(#ffffff, #000000);
+  --pane: light-dark(#ffffff, #000000);
+  --pane-2: light-dark(#f2f2f2, #171717);
+  --ink: light-dark(#000000, #ffffff);
+  --ink-2: light-dark(#2e2e2e, #d6d6d6);
+  --muted: light-dark(#666666, #9c9c9c);
+  --rule: light-dark(#d6d6d6, #333333);
+  --accent: var(--ink);
+  --accent-ink: var(--pane);
+  --accent-soft: light-dark(#fff59a, #4a4400);
+  --accent-softer: light-dark(#fffbd1, #2b2800);
+  --ok: light-dark(#0a7f3f, #5bd68a);
+  --danger: light-dark(#c8102e, #ff7b7b);
+  --selection: light-dark(#ffee33, #6b6200);
+
+  --r-chip: 2px;
+  --r-ctl: 3px;
+  --r-pane: 0px;
+  --r-pill: 3px;
+  --shadow-pane: none;
+  --shadow-float: 0 0 0 2px var(--ink), 0 14px 30px light-dark(rgb(0 0 0 / 0.18), rgb(0 0 0 / 0.6));
+  --shadow: var(--shadow-float);
+
+  --font-ui: "Archivo Variable", system-ui, sans-serif;
+  --font-text: var(--font-ui);
+  --font-display: "Archivo Variable", system-ui, sans-serif;
+}
+
+/* One sheet: no grey ground, no floating panes. Ink rules divide it. */
+.workspace {
+  background: var(--pane);
+}
+.rail {
+  border-right: 2px solid var(--ink);
+}
+.folders {
+  padding: 0;
+  margin-right: 0;
+  border-right: 2px solid var(--ink);
+}
+.stage {
+  padding: 0;
+  gap: 0;
+}
+.column,
+.solo,
+.spine,
+.folders .sidebar,
+.stage > .empty {
+  border-radius: 0;
+  box-shadow: none;
+}
+.column {
+  border: 0;
+}
+.column + .column,
+.spine + .column,
+.column + .spine,
+.spine + .spine {
+  border-left: 2px solid var(--ink);
+}
+.trail {
+  gap: 0;
+}
+
+/* Titles: Archivo, wide and heavy. */
+.view-head h1,
+.note-title,
+.gate h1,
+.pane-message h2,
+.prompt-empty h2 {
+  font-family: var(--font-display) !important;
+  font-stretch: 125%;
+  font-weight: 800 !important;
+  font-variation-settings: normal !important;
+  letter-spacing: -0.02em !important;
+}
+.view-head h1 {
+  font-size: 2.75rem;
+  line-height: 1;
+}
+.prompt-row-title {
+  font-stretch: 112%;
+  font-weight: 700;
+  font-size: 1.125rem;
+}
+.prompt-row-title small {
+  font-stretch: 100%;
+}
+.vault-switch,
+.note-section h2,
+.tags h2 {
+  font-stretch: 112%;
+}
+
+/* What you are on: a highlighter strip, ink text on it in both schemes. */
+.nav-row[aria-current="page"],
+.tree-row.note.current,
+.rail-btn[aria-current="page"],
+.rail-btn[aria-expanded="true"] {
+  background: var(--hl);
+  color: var(--hl-ink);
+  box-shadow: none;
+}
+.nav-row[aria-current="page"] .icon,
+.tree-row.note.current .icon {
+  color: var(--hl-ink);
+}
+.rail-btn,
+.nav-row,
+.tree-row {
+  border-radius: var(--r-ctl);
+}
+.rail-brand,
+.tree-row.note.prompt > .icon,
+.prompt-row > .icon {
+  color: var(--ink);
+}
+
+/* The blanks: full highlighter. */
+.prompt-chip,
+.editor-host .cm-lp-placeholder {
+  background: var(--hl);
+  color: var(--hl-ink);
+  outline: 0;
+  border-radius: var(--r-chip);
+  font-weight: 600;
+}
+.prompt-chip {
+  padding: 0.05rem 0.45rem;
+}
+.prompt-panel {
+  border: 2px solid var(--ink);
+  border-radius: 0;
+  background: var(--pane);
+  padding: 1rem 1.25rem;
+}
+.prompt-panel-title {
+  font-stretch: 112%;
+  font-weight: 700;
+}
+.prompt-field textarea {
+  border: 0;
+  border-bottom: 2px solid var(--hl-ink);
+  border-radius: 0;
+  background: var(--hl);
+  color: var(--hl-ink);
+}
+.prompt-field textarea::placeholder {
+  color: rgb(0 0 0 / 0.55);
+}
+.prompt-field > span {
+  font-family: var(--font-ui);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* Buttons and inputs: ink outlines, ink fill for the main action. */
+.btn {
+  border: 1.5px solid var(--ink);
+  font-weight: 650;
+}
+.btn:hover {
+  background: var(--hl);
+  color: var(--hl-ink);
+}
+.btn-primary:hover {
+  background: var(--hl);
+  border-color: var(--ink);
+  color: var(--hl-ink);
+}
+.btn-quiet {
+  border-color: transparent;
+}
+.prompt-filter,
+.field input,
+.palette-input {
+  border: 0;
+  border-bottom: 2px solid var(--ink);
+  border-radius: 0;
+  background: transparent;
+}
+.prompt-rows {
+  border-top: 2px solid var(--ink);
+}
+.tag {
+  border-radius: var(--r-pill);
+}
+.role-pill {
+  border-radius: var(--r-chip);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--ink);
+  color: var(--ink);
+  font-weight: 600;
+}
+.fab {
+  border-radius: var(--r-ctl);
+  box-shadow: 0 0 0 2px var(--pane), 0 8px 20px rgb(0 0 0 / 0.3);
+}
+.gate {
+  background: var(--pane);
+}
+.gate-mark {
+  color: var(--ink);
+}
+
+/* Links in a note: ink, with a highlighter stroke under the word. */
+.editor-host .cm-wikilink {
+  color: var(--ink);
+  background: linear-gradient(transparent 58%, var(--accent-soft) 58%);
+  border-radius: 0;
+}
+:focus-visible {
+  outline: 2px solid var(--ink);
+}
+
+/* After the first look: the highlighter was on too many things. It stays on the blanks and on
+   the row you are on; the rail, pills and avatar go back to ink. */
+.rail-btn[aria-current="page"] {
+  background: var(--ink);
+  color: var(--pane);
+}
+.rail-btn[aria-expanded="true"] {
+  background: transparent;
+  color: var(--ink);
+}
+.tree-row.note.current > .icon,
+.tree-row-li:has(> .tree-row.note.current) .row-more .icon-btn {
+  color: var(--hl-ink);
+}
+.vault-switch .role-pill,
+.role-pill {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--ink);
+  color: var(--ink);
+}
+.avatar {
+  background: var(--pane);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+/* A built-in ({{date}}) fills itself: no highlighter, an ink underline. */
+.editor-host .cm-lp-placeholder-builtin {
+  background: transparent;
+  color: var(--ink);
+  font-weight: 400;
+  box-shadow: inset 0 -2px 0 var(--ink);
+  border-radius: 0;
+}
+/* An empty blank is a pale swipe; the one you are filling in gets the full highlighter. */
+.prompt-field textarea {
+  background: var(--accent-softer);
+  color: var(--ink);
+  border-bottom-color: var(--ink);
+}
+.prompt-field textarea:focus {
+  background: var(--hl);
+  color: var(--hl-ink);
+  outline: 0;
+}
+
+/*
+ * A in blue and orange: two-ink printing. Everything is printed in one blue ink; the highlighter
+ * is orange, with a deeper navy where ink sits on it (as blue overprints orange). In the dark
+ * scheme the sheet itself is navy and the ink is white.
+ */
+:root {
+  --hl: #ff9a2e;
+  --hl-ink: #0b1446;
+
+  --bg: light-dark(#ffffff, #0b1446);
+  --pane: light-dark(#ffffff, #0b1446);
+  --pane-2: light-dark(#eef1ff, #131e5e);
+  --ink: light-dark(#1a2db8, #ffffff);
+  --ink-2: light-dark(#3447c4, #d5daf7);
+  --muted: light-dark(#5560bf, #9aa4dc);
+  --rule: light-dark(#c9d0f5, #2b3888);
+  --accent-soft: light-dark(#ffe2bf, #24338f);
+  --accent-softer: light-dark(#fff1df, #18246b);
+  --ok: light-dark(#0a7f3f, #6fe0a0);
+  --danger: light-dark(#c8102e, #ff8f8f);
+  --selection: light-dark(#ffc98a, #3a4bb8);
+  --shadow-float: 0 0 0 2px var(--ink), 0 14px 30px light-dark(rgb(26 45 184 / 0.2), rgb(0 0 0 / 0.6));
+}
+.prompt-field textarea::placeholder {
+  color: color-mix(in srgb, var(--hl-ink) 60%, transparent);
+}
+.editor-host .cm-wikilink {
+  background: linear-gradient(transparent 58%, color-mix(in srgb, var(--hl) 60%, transparent) 58%);
+}
+.fab {
+  box-shadow: 0 0 0 2px var(--pane), 0 8px 20px rgb(11 20 70 / 0.35);
+}

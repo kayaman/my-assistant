@@ -112,11 +112,11 @@ void main() {
     expect(find.byKey(const ValueKey('read-column:n1')), findsOneWidget);
     expect(find.byKey(const ValueKey('column-number:1')), findsOneWidget);
     expect(find.byKey(const ValueKey('column-number:2')), findsOneWidget);
-    // The active column wears the accent border.
-    final frame = tester.widget<Material>(
-      find.descendant(of: find.byKey(const ValueKey('column:n2')), matching: find.byType(Material)).first,
-    );
-    expect((frame.shape as RoundedRectangleBorder).side.width, 1.5);
+    // The active column's number sits in an ink square; the other's has no fill.
+    BoxDecoration number(int n) =>
+        tester.widget<Container>(find.byKey(ValueKey('column-number:$n'))).decoration! as BoxDecoration;
+    expect(number(2).color, isNotNull);
+    expect(number(1).color, isNull);
     await unmount(tester);
   });
 

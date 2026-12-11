@@ -84,19 +84,15 @@ flutter:
   # For details regarding adding assets from package dependencies, see
   # https://flutter.dev/to/asset-from-package
 
-  # Figtree (SIL OFL 1.1, assets/fonts/Figtree-OFL.txt): the UI and note body face. Variable
-  # font (wght 300-900); weight is set with FontVariation. Bundled so it works offline.
-  # Bricolage Grotesque (SIL OFL 1.1, assets/fonts/BricolageGrotesque-OFL.txt): note titles,
-  # headings, column numbers and spines. Variable font (wght 200-800, opsz, wdth).
+  # Archivo (SIL OFL 1.1, assets/fonts/Archivo-OFL.txt): the one face, from google/fonts
+  # (ofl/archivo). Variable on weight (100-900) and width (62-125); both are set with
+  # FontVariation (lib/theme/app_theme.dart). Bundled so it works offline.
   fonts:
-    - family: Figtree
+    - family: Archivo
       fonts:
-        - asset: assets/fonts/Figtree.ttf
-        - asset: assets/fonts/Figtree-Italic.ttf
+        - asset: assets/fonts/Archivo.ttf
+        - asset: assets/fonts/Archivo-Italic.ttf
           style: italic
-    - family: Bricolage Grotesque
-      fonts:
-        - asset: assets/fonts/BricolageGrotesque.ttf
 
   # To add custom fonts to your application, add a fonts section here,
   # in this "flutter" section. Each entry in this list should have a

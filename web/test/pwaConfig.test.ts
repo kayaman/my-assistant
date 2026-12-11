@@ -63,11 +63,11 @@ describe('PWA config', () => {
     expect(handlerFor('/assets/c/python-abc123.js')).toBe('CacheFirst');
   });
 
-  it("M13: the installed app opens on the redesign's background, with a stable id", () => {
+  it('the installed app opens on the sheet (light --bg), with a stable id', () => {
     // The splash screen and the title bar of the installed app; the page then sets
     // theme-color per light/dark scheme itself (src/theme.ts).
-    expect(manifest.background_color).toBe('#E9ECEF');
-    expect(manifest.theme_color).toBe('#E9ECEF');
+    expect(manifest.background_color).toBe('#FFFFFF');
+    expect(manifest.theme_color).toBe('#FFFFFF');
     expect(manifest.id).toBe('/');
   });
 });

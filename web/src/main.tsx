@@ -1,6 +1,6 @@
-import '@fontsource-variable/figtree/wght.css';
-import '@fontsource-variable/figtree/wght-italic.css';
-import '@fontsource-variable/bricolage-grotesque/wght.css';
+// Archivo, both axes (weight 100-900, width 62-125%): the one face of the look.
+import '@fontsource-variable/archivo/standard.css';
+import '@fontsource-variable/archivo/standard-italic.css';
 import './styles/app.css';
 import './styles/editor.css';
 import './styles/power.css';

@@ -46,9 +46,10 @@
   overflow: visible;
   white-space: normal;
 }
+/* A match: the pale swipe, drawn a little stronger so it shows on the active (soft) row. */
 .search-snippet mark {
   padding: 0 0.1em;
-  border-radius: 3px;
+  border-radius: var(--r-chip);
   background: var(--selection);
   color: var(--ink);
   font-weight: 600;

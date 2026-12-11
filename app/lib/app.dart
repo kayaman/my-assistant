@@ -6,7 +6,7 @@ import 'settings/app_settings.dart';
 import 'shell/auth_gate.dart';
 import 'theme/app_theme.dart';
 
-/// The app shell: theme mode, accent and text size come from [settingsProvider].
+/// The app shell: theme mode, highlighter pen and text size come from [settingsProvider].
 class NotesApp extends ConsumerWidget {
   const NotesApp({super.key, this.home = const AuthGate()});
 
@@ -16,13 +16,12 @@ class NotesApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(settingsProvider);
-    final seed = s.accentColor;
-    final darkSeed = s.accentPreset.dark;
+    final pen = s.penColor;
     return MaterialApp(
       title: brand,
       debugShowCheckedModeBanner: false,
-      theme: buildTheme(seed, Brightness.light),
-      darkTheme: buildTheme(seed, Brightness.dark, darkAccent: darkSeed),
+      theme: buildTheme(pen, Brightness.light),
+      darkTheme: buildTheme(pen, Brightness.dark),
       themeMode: s.themeMode,
       // The chosen size multiplies the system text scale (accessibility settings still apply).
       builder: (context, child) {

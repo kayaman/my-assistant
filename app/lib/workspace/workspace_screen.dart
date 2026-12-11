@@ -1411,13 +1411,14 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       context: context,
       barrierDismissible: true,
       barrierLabel: 'Close',
-      barrierColor: Colors.black.withValues(alpha: 0.24),
+      barrierColor: t.hlInk.withValues(alpha: 0.4),
       transitionDuration: NotesTokens.motion(context, NotesTokens.motionOpen),
       pageBuilder: (context, _, _) => Align(
         alignment: Alignment.centerRight,
         child: Container(
           width: 520,
           margin: const EdgeInsets.all(12),
+          foregroundDecoration: BoxDecoration(border: Border.fromBorderSide(t.floatingBorder)),
           decoration: BoxDecoration(borderRadius: BorderRadius.circular(NotesTokens.radiusSheet), boxShadow: t.shadow),
           clipBehavior: Clip.antiAlias,
           child: screen(context),
@@ -1842,7 +1843,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
                 child: showName
                     ? Text(
                         _vault.name,
-                        style: display(theme.textTheme.titleLarge, size: 20, weight: 700).copyWith(color: t.ink),
+                        style: head(theme.textTheme.titleLarge, size: 20).copyWith(color: t.ink),
                         overflow: TextOverflow.ellipsis,
                       )
                     // Phones: the app bar names the vault already.
@@ -2081,7 +2082,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     final open = trailOpen(trail, layout);
     final first = open.first;
     final last = open.last;
-    const gap = NotesTokens.space2;
+    // One sheet: no gaps, a 2px ink rule between columns and spines.
+    const gap = 2.0;
     // Spines nearest the open window first; what doesn't fit folds into a "+N" spine.
     final room = math.max(0, ((width - open.length * _minColumnWidth) / (NotesTokens.spineWidth + gap)).floor());
     final before = [for (var i = first - 1; i >= 0; i--) i];
@@ -2102,32 +2104,22 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     }
     final hiddenBefore = before.length - shownBefore.length;
     final hiddenAfter = after.length - shownAfter.length;
-    Widget spine(int i) => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: gap / 2),
-      child: TrailSpine(number: i + 1, title: _titleOf(trail.ids[i]), onTap: () => _activate(i)),
-    );
-    Widget more(int count, int target) => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: gap / 2),
-      child: TrailSpine(number: target + 1, title: '$count more', onTap: () => _activate(target)),
-    );
-    return Padding(
-      padding: const EdgeInsets.all(NotesTokens.space3 - gap / 2),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (hiddenBefore > 0) more(hiddenBefore, before.last),
-          for (final i in shownBefore.reversed) spine(i),
-          for (final i in open)
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: gap / 2),
-                child: _column(trail, i, compact: false, online: online),
-              ),
-            ),
-          for (final i in shownAfter) spine(i),
-          if (hiddenAfter > 0) more(hiddenAfter, after.last),
-        ],
-      ),
+    Widget spine(int i) => TrailSpine(number: i + 1, title: _titleOf(trail.ids[i]), onTap: () => _activate(i));
+    Widget more(int count, int target) =>
+        TrailSpine(number: target + 1, title: '$count more', onTap: () => _activate(target));
+    final items = <Widget>[
+      if (hiddenBefore > 0) more(hiddenBefore, before.last),
+      for (final i in shownBefore.reversed) spine(i),
+      for (final i in open) Expanded(child: _column(trail, i, compact: false, online: online)),
+      for (final i in shownAfter) spine(i),
+      if (hiddenAfter > 0) more(hiddenAfter, after.last),
+    ];
+    final rule = ColoredBox(color: NotesTokens.of(context).line, child: const SizedBox(width: gap));
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var k = 0; k < items.length; k++) ...[if (k > 0) rule, items[k]],
+      ],
     );
   }
 
@@ -2206,7 +2198,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       width: NotesTokens.folderPanelWidth,
       child: Material(
         color: t.pane,
-        shape: Border(right: BorderSide(color: t.rule)),
+        shape: Border(right: BorderSide(color: t.line, width: 2)),
         child: _sidebar(online),
       ),
     );

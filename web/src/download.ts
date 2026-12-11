@@ -281,16 +281,17 @@ export function printDocument(bodyHtml: string, title: string, fontUrl: string):
 <title>${escapeHtml(title)}</title>
 <style>
 @font-face {
-  font-family: 'Figtree Variable';
+  font-family: 'Archivo Variable';
   font-style: normal;
-  font-weight: 300 900;
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
   src: url('${fontUrl}') format('woff2-variations');
 }
 @page { margin: 20mm 18mm; }
 html { color: #1b1b1b; background: #fff; }
 body {
   margin: 0;
-  font-family: 'Figtree Variable', system-ui, sans-serif;
+  font-family: 'Archivo Variable', system-ui, sans-serif;
   font-size: 12pt;
   line-height: 1.55;
   -webkit-print-color-adjust: exact;

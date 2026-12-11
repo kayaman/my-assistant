@@ -13,7 +13,8 @@
 .settings-section h3 {
   margin: 0;
   font-size: 0.95rem;
-  font-weight: 600;
+  font-stretch: var(--wd-head);
+  font-weight: 700;
 }
 .settings-section .field-hint {
   margin: -0.35rem 0 0;
@@ -25,9 +26,9 @@
 .field select {
   height: 2.4rem;
   padding: 0 0.5rem;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  background: var(--paper);
+  border: 1.5px solid var(--ink);
+  border-radius: var(--r-ctl);
+  background: var(--pane);
   font: inherit;
   font-size: 1rem;
   color: var(--ink);
@@ -62,32 +63,36 @@
 .seg-opt span {
   display: inline-block;
   padding: 0.35rem 0.8rem;
-  border: 1px solid var(--rule);
-  border-radius: 999px;
+  border: 1.5px solid var(--rule);
+  border-radius: var(--r-ctl);
   font-size: 0.875rem;
 }
-.seg-opt input:checked + span {
-  border-color: var(--accent);
+.seg-opt:hover span {
   background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
+}
+.seg-opt input:checked + span {
+  border-color: var(--ink);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 650;
 }
 .seg-opt input:focus-visible + span,
 .swatch:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
+/* A highlighter pen: its fill, square like the rest. */
 .swatch {
   position: relative;
   width: 2rem;
   height: 2rem;
-  border-radius: 50%;
-  background: linear-gradient(135deg, var(--sw-l) 50%, var(--sw-d) 50%);
-  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.12);
+  border-radius: var(--r-ctl);
+  background: var(--sw);
+  box-shadow: inset 0 0 0 1px var(--rule);
 }
 .swatch:has(input:checked) {
   box-shadow:
-    0 0 0 2px var(--paper),
+    0 0 0 2px var(--pane),
     0 0 0 4px var(--ink);
 }
 .settings-ok {
@@ -111,24 +116,27 @@
   min-height: 1.85rem;
   padding: 0 0.45rem;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--r-ctl);
   background: none;
   color: var(--ink-2);
   text-align: left;
   cursor: pointer;
 }
 .nav-row:hover {
-  background: var(--panel-2);
-  color: var(--ink);
-}
-.nav-row[aria-current="page"] {
   background: var(--accent-soft);
   color: var(--ink);
-  font-weight: 550;
-  box-shadow: inset 2px 0 0 var(--accent);
+}
+/* The view you are on: the full highlighter. */
+.nav-row[aria-current="page"] {
+  background: var(--hl);
+  color: var(--hl-ink);
+  font-weight: 600;
 }
 .nav-row .icon {
   color: var(--muted);
+}
+.nav-row[aria-current="page"] .icon {
+  color: var(--hl-ink);
 }
 .note-section {
   margin-bottom: 0.75rem;
@@ -136,6 +144,7 @@
 .note-section h2 {
   margin: 0 0 0.15rem;
   font-size: inherit;
+  font-stretch: var(--wd-head);
 }
 .note-section .tree-row.note {
   gap: 0.5rem;
@@ -154,7 +163,7 @@
 .toast-action {
   padding: 0.2rem 0.6rem;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--r-ctl);
   background: color-mix(in srgb, var(--paper) 16%, transparent);
   color: inherit;
   font-weight: 600;
@@ -179,10 +188,12 @@
 }
 .view-head h1 {
   margin: 0;
-  font-family: var(--font-text);
-  font-weight: 500;
+  font-family: var(--font-display);
+  font-stretch: var(--wd-title);
+  font-weight: 800;
   font-size: 2.25rem;
-  font-variation-settings: "opsz" 60;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
 }
 .view-intro {
   margin: 0.5rem 0 1.5rem;
@@ -248,7 +259,7 @@
 .view-warning {
   margin: 0 0 1rem;
   padding: 0.6rem 0.8rem;
-  border-radius: 6px;
+  border-radius: var(--r-ctl);
   background: color-mix(in srgb, var(--busy) 14%, transparent);
   color: var(--ink);
   font-size: 0.9rem;
@@ -312,8 +323,8 @@
   gap: 0.3rem;
   flex-shrink: 0;
   padding: 0.15rem 0.55rem;
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
-  border-radius: 999px;
+  border: 1px solid var(--ink);
+  border-radius: var(--r-pill);
   background: var(--accent-softer);
   color: var(--accent);
   font-size: 0.75rem;
@@ -398,8 +409,8 @@ a.btn {
   overflow: auto;
   padding: 0.75rem 0.9rem;
   border: 1px solid var(--rule);
-  border-radius: 6px;
-  background: var(--panel);
+  border-radius: var(--r-pane);
+  background: var(--pane-2);
 }
 .share-preview pre {
   margin: 0;
@@ -438,33 +449,38 @@ a.btn {
 }
 
 /* The prompt library: a vault's home (PromptLibrary.tsx). A list, not cards: each row is
-   a prompt, its fields shown as the same dashed slots the editor draws for {{arguments}}. */
+   a prompt, its blanks shown highlighted, as the editor draws {{arguments}}. */
 .prompt-library .view-head {
   align-items: center;
 }
 .prompt-library .view-head h1 {
   margin-right: auto;
+  font-size: 2.75rem;
+}
+.workspace[data-layout="phone"] .prompt-library .view-head h1 {
+  font-size: var(--fs-title-phone);
 }
 .prompt-filter {
   flex: 1 1 14rem;
   max-width: 22rem;
   min-height: 2.25rem;
-  padding: 0 0.75rem;
-  border: 1px solid var(--rule);
-  border-radius: var(--r-ctl);
-  background: var(--pane);
+  padding: 0 0.2rem;
+  border: 0;
+  border-bottom: 2px solid var(--ink);
+  border-radius: 0;
+  background: transparent;
   color: var(--ink);
   font: inherit;
 }
 .prompt-filter:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 .prompt-rows {
   margin: 0;
   padding: 0;
   list-style: none;
-  border-top: 1px solid var(--rule);
+  border-top: 2px solid var(--line);
 }
 .prompt-rows > li {
   border-bottom: 1px solid var(--rule);
@@ -483,16 +499,16 @@ a.btn {
   cursor: pointer;
 }
 .prompt-row:hover {
-  background: var(--pane-2);
+  background: var(--accent-soft);
 }
 .prompt-row:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--ink);
   outline-offset: -2px;
 }
 .prompt-row > .icon {
   flex: none;
   margin-top: 0.3rem;
-  color: var(--accent);
+  color: var(--ink);
 }
 .prompt-row-main {
   display: flex;
@@ -504,12 +520,14 @@ a.btn {
 .prompt-row-title {
   font-family: var(--font-display);
   font-size: var(--fs-body);
-  font-weight: 600;
+  font-stretch: var(--wd-head);
+  font-weight: 700;
 }
 .prompt-row-title small {
   margin-left: 0.4rem;
   color: var(--muted);
   font-family: var(--font-ui);
+  font-stretch: 100%;
   font-size: var(--fs-sm);
   font-weight: 400;
 }
@@ -525,14 +543,14 @@ a.btn {
   gap: 0.35rem;
   margin-top: 0.25rem;
 }
+/* A prompt's blanks: the full highlighter. */
 .prompt-chip {
-  padding: 0 0.4rem;
-  border-radius: 4px;
-  color: var(--accent);
-  background: var(--accent-softer);
-  outline: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
-  outline-offset: -1px;
+  padding: 0.05rem 0.45rem;
+  border-radius: var(--r-chip);
+  color: var(--hl-ink);
+  background: var(--hl);
   font-size: var(--fs-sm);
+  font-weight: 600;
 }
 .prompt-row-files {
   display: inline-flex;
@@ -551,7 +569,9 @@ a.btn {
   margin: 0 0 0.5rem;
   font-family: var(--font-display);
   font-size: var(--fs-h2);
-  font-weight: 600;
+  font-stretch: var(--wd-title);
+  font-weight: 800;
+  letter-spacing: -0.02em;
 }
 .prompt-empty p {
   color: var(--ink-2);
@@ -600,11 +620,10 @@ a.btn {
 /* Saved prompts: "Use this prompt" above a note in Prompts/ (PromptPanel.tsx). */
 .prompt-panel {
   margin: 0 0 1.25rem;
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--rule);
-  border-left: 3px solid var(--accent);
-  border-radius: var(--r-ctl);
-  background: var(--accent-softer);
+  padding: 1rem 1.25rem;
+  border: 2px solid var(--ink);
+  border-radius: var(--r-pane);
+  background: var(--pane);
 }
 .prompt-panel > summary {
   display: flex;
@@ -625,7 +644,8 @@ a.btn {
   transform: rotate(90deg);
 }
 .prompt-panel-title {
-  font-weight: 600;
+  font-stretch: var(--wd-head);
+  font-weight: 700;
 }
 .prompt-panel-summary {
   color: var(--muted);
@@ -644,20 +664,35 @@ a.btn {
 }
 .prompt-field > span {
   padding-top: 0.4rem;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-sm);
-  color: var(--ink-2);
+  font-weight: 600;
+  color: var(--ink);
 }
+/* An empty blank is a pale swipe over an ink underline; the one you are filling in gets the
+   full highlighter. */
 .prompt-field textarea {
   min-height: 2.25rem;
   padding: 0.4rem 0.6rem;
-  border: 1px solid var(--rule);
-  border-radius: var(--r-ctl);
-  background: var(--pane);
+  border: 0;
+  border-bottom: 2px solid var(--ink);
+  border-radius: 0;
+  background: var(--accent-softer);
   color: var(--ink);
   font: inherit;
   resize: vertical;
   field-sizing: content;
+}
+.prompt-field textarea::placeholder {
+  color: var(--muted);
+}
+.prompt-field textarea:focus {
+  background: var(--hl);
+  color: var(--hl-ink);
+  border-bottom-color: var(--hl-ink);
+}
+.prompt-field textarea:focus::placeholder {
+  color: color-mix(in srgb, var(--hl-ink) 60%, transparent);
 }
 .prompt-hint {
   margin: 0;

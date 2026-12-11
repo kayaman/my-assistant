@@ -37,19 +37,20 @@ void main() {
     return ProviderScope.containerOf(tester.element(find.byType(SettingsScreen)));
   }
 
-  testWidgets('theme, accent and text size update the app settings and persist', (tester) async {
+  testWidgets('theme, highlighter and text size update the app settings and persist', (tester) async {
     final c = await pump(tester, null);
     await tester.tap(find.text('Dark'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('accent-Purple')));
+    expect(find.text('Highlighter'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('pen-Pink')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('L'));
     await tester.pumpAndSettle();
     final s = c.read(settingsProvider);
     expect(s.themeMode, ThemeMode.dark);
-    expect(s.accent, 'Purple');
+    expect(s.pen, 'Pink');
     expect(s.textSize, TextSize.large);
-    expect(store.value.accent, 'Purple');
+    expect(store.value.pen, 'Pink');
     expect(find.text('Library settings'), findsNothing);
   });
 

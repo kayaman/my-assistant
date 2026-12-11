@@ -12,17 +12,18 @@ const checked = (html: string, value: string) =>
   );
 
 describe('Appearance', () => {
-  it('offers system/light/dark, six accents and three text sizes, with the current ones checked', () => {
+  it('offers system/light/dark, four highlighter pens and three text sizes, with the current ones checked', () => {
     const html = renderToStaticMarkup(
       <AppearanceSection prefs={{ ...DEFAULT_THEME, mode: 'dark' }} onChange={noop} />,
     );
-    for (const label of ['System', 'Light', 'Dark', 'Small', 'Medium', 'Large']) {
+    for (const label of ['System', 'Light', 'Dark', 'Highlighter', 'Small', 'Medium', 'Large']) {
       expect(html).toContain(label);
     }
-    expect(html.match(/name="accent"/g)).toHaveLength(7);
+    expect(html.match(/name="pen"/g)).toHaveLength(4);
+    expect(html).not.toContain('name="accent"');
     expect(checked(html, 'dark')).toBe(true);
     expect(checked(html, 'system')).toBe(false);
-    expect(checked(html, 'cobalt')).toBe(true);
+    expect(checked(html, 'orange')).toBe(true);
     expect(checked(html, 'M')).toBe(true);
   });
 });

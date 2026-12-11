@@ -66,7 +66,7 @@ class TrailRail extends StatelessWidget {
     return Material(
       key: const Key('trail-rail'),
       color: t.pane,
-      shape: Border(right: BorderSide(color: t.rule)),
+      shape: Border(right: BorderSide(color: t.line, width: 2)),
       child: SizedBox(
         width: NotesTokens.railWidth,
         child: SafeArea(
@@ -81,7 +81,7 @@ class TrailRail extends StatelessWidget {
                       if (onBack != null)
                         BackButton(onPressed: onBack)
                       else
-                        const Padding(padding: EdgeInsets.symmetric(vertical: 4), child: BrandMark(size: 32)),
+                        const Padding(padding: EdgeInsets.symmetric(vertical: 4), child: BrandMark(size: 24)),
                       const SizedBox(height: NotesTokens.space3),
                       _RailButton(
                         key: const Key('rail-folders'),
@@ -89,6 +89,7 @@ class TrailRail extends StatelessWidget {
                         icon: Icons.folder_outlined,
                         selectedIcon: Icons.folder,
                         selected: foldersOpen,
+                        toggle: true,
                         onPressed: onToggleFolders,
                       ),
                       _RailButton(
@@ -129,12 +130,17 @@ class _RailButton extends StatelessWidget {
     required this.onPressed,
     this.selectedIcon,
     this.selected = false,
+    this.toggle = false,
   });
 
   final String tooltip;
   final IconData icon;
   final IconData? selectedIcon;
   final bool selected;
+
+  /// An open/closed toggle (the folders): when open it is ink with no fill. Otherwise a
+  /// selected button is the current place: an ink square with the sheet's colour on it.
+  final bool toggle;
   final VoidCallback? onPressed;
 
   @override
@@ -148,8 +154,8 @@ class _RailButton extends StatelessWidget {
         onPressed: onPressed,
         style: IconButton.styleFrom(
           fixedSize: const Size(44, 44),
-          backgroundColor: selected ? t.accentSoft : null,
-          foregroundColor: selected ? t.accent : t.muted,
+          backgroundColor: selected && !toggle ? t.ink : null,
+          foregroundColor: selected ? (toggle ? t.ink : t.pane) : t.ink2,
         ),
         icon: Icon(icon),
         selectedIcon: Icon(selectedIcon ?? icon),

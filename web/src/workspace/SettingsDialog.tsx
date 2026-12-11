@@ -2,7 +2,7 @@ import { dailyNotePath, type NoteMeta, type VaultSettings, type VaultSummary } f
 import { useId, useState } from 'react';
 import { templatesIn } from '../daily';
 import { OFFLINE_HINT } from '../offline/ui';
-import { ACCENTS, FONT_SIZES, type FontSize, type ThemeMode, type ThemePrefs } from '../theme';
+import { FONT_SIZES, type FontSize, PENS, type ThemeMode, type ThemePrefs } from '../theme';
 import { Modal } from '../ui/Modal';
 import { ConnectClaude, type McpConfig, mcpConfig } from './ConnectClaude';
 
@@ -38,22 +38,22 @@ export function AppearanceSection({
         ))}
       </fieldset>
       <fieldset className="swatches">
-        <legend>Accent colour</legend>
-        {ACCENTS.map((a) => (
+        <legend>Highlighter</legend>
+        {PENS.map((p) => (
           <label
-            key={a.id}
+            key={p.id}
             className="swatch"
-            title={a.label}
-            style={{ '--sw-l': a.light, '--sw-d': a.dark } as React.CSSProperties}
+            title={p.label}
+            style={{ '--sw': p.color } as React.CSSProperties}
           >
             <input
               type="radio"
-              name="accent"
-              value={a.id}
-              checked={prefs.accent === a.id}
-              onChange={() => onChange({ ...prefs, accent: a.id })}
+              name="pen"
+              value={p.id}
+              checked={prefs.pen === p.id}
+              onChange={() => onChange({ ...prefs, pen: p.id })}
             />
-            <span className="sr-only">{a.label}</span>
+            <span className="sr-only">{p.label}</span>
           </label>
         ))}
       </fieldset>

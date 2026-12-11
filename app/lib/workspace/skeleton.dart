@@ -123,8 +123,8 @@ class EmptyState extends StatelessWidget {
             Container(
               width: 56,
               height: 56,
-              decoration: BoxDecoration(color: t.accentSoft, borderRadius: BorderRadius.circular(16)),
-              child: Icon(icon, color: t.accent, size: 28),
+              decoration: BoxDecoration(color: t.pane2, borderRadius: BorderRadius.circular(NotesTokens.radiusControl)),
+              child: Icon(icon, color: t.ink, size: 28),
             ),
             const SizedBox(height: NotesTokens.space4),
             Text(title, style: theme.textTheme.titleLarge, textAlign: TextAlign.center),

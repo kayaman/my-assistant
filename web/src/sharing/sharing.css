@@ -17,9 +17,9 @@
 .role-select {
   height: 2.4rem;
   padding: 0 0.5rem;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  background: var(--paper);
+  border: 1.5px solid var(--ink);
+  border-radius: var(--r-ctl);
+  background: var(--pane);
   color: var(--ink);
   font: inherit;
   font-size: 0.9rem;
@@ -29,8 +29,8 @@
   font-size: 0.85rem;
 }
 .role-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 0;
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 .invite-submit {
   height: 2.4rem;
@@ -77,14 +77,16 @@
   width: 2rem;
   height: 2rem;
   border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--pane);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
   font-size: 0.75rem;
   font-weight: 600;
 }
 .avatar-invited {
   background: transparent;
   border: 1px dashed var(--muted);
+  box-shadow: none;
   color: var(--muted);
 }
 .member-who {
@@ -112,7 +114,7 @@
 .role-badge {
   flex: none;
   padding: 0.05rem 0.5rem;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   font-size: 0.72rem;
   font-weight: 500;
 }
@@ -121,12 +123,13 @@
   color: var(--busy);
 }
 .role-badge {
-  background: var(--panel);
+  background: var(--pane-2);
   color: var(--ink);
 }
 .role-badge.role-owner {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--ink);
+  color: var(--ink);
 }
 .member-error {
   flex-basis: 100%;
@@ -141,11 +144,13 @@
   align-items: center;
   gap: 0.2rem;
   padding: 0 0.4rem;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-radius: var(--r-chip);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--ink);
+  color: var(--ink);
+  font-stretch: 100%;
   font-size: 0.7rem;
-  font-weight: 500;
+  font-weight: 600;
 }
 .vault-switch .shared-badge .icon {
   margin-left: 0;

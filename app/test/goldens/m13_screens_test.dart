@@ -13,6 +13,7 @@ import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
 import 'package:notes_app/core/trail.dart';
 import 'package:notes_app/providers.dart';
+import 'package:notes_app/settings/app_settings.dart';
 import 'package:notes_app/theme/app_theme.dart';
 import 'package:notes_app/workspace/trail/trail_state.dart';
 import 'package:notes_app/workspace/workspace_screen.dart';
@@ -68,8 +69,7 @@ Future<void> _font(String family, List<String> files) async {
 }
 
 Future<void> loadFonts() async {
-  await _font('Figtree', ['assets/fonts/Figtree.ttf', 'assets/fonts/Figtree-Italic.ttf']);
-  await _font('Bricolage Grotesque', ['assets/fonts/BricolageGrotesque.ttf']);
+  await _font('Archivo', ['assets/fonts/Archivo.ttf', 'assets/fonts/Archivo-Italic.ttf']);
   final flutterRoot = Platform.environment['FLUTTER_ROOT'] ?? '/home/kayaman/flutter';
   await _font('MaterialIcons', ['$flutterRoot/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf']);
 }
@@ -109,13 +109,13 @@ void main() {
     addTearDown(container.dispose);
     container.read(trailProvider('v1').notifier).set(trail);
     if (readFirst && trail.activeId != null) container.read(readModeProvider.notifier).set(trail.activeId!, true);
-    const accent = Color(0xFF2545D3);
+    final pen = pens.first.color;
     await tester.pumpWidget(UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
         debugShowCheckedModeBanner: false,
-        theme: buildTheme(accent, Brightness.light),
-        darkTheme: buildTheme(accent, Brightness.dark, darkAccent: const Color(0xFF8FA5FF)),
+        theme: buildTheme(pen, Brightness.light),
+        darkTheme: buildTheme(pen, Brightness.dark),
         themeMode: b == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
         home: const WorkspaceScreen(vault: vault),
       ),
