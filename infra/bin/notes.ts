@@ -1,7 +1,7 @@
 import { App } from 'aws-cdk-lib';
 import { NotesStack, type Stage } from '../lib/notes-stack';
 import { hostProps } from './hosts';
-import { appleEnabled } from './stage';
+import { appleEnabled, authCustomDomainEnabled } from './stage';
 
 const app = new App();
 const stage = (app.node.tryGetContext('stage') ?? 'dev') as Stage;
@@ -12,5 +12,6 @@ new NotesStack(app, `Notes-${stage}`, {
   stage,
   ...hostProps(stage),
   apple: appleEnabled(stage, app.node.tryGetContext('apple')),
+  authCustomDomain: authCustomDomainEnabled(app.node.tryGetContext('authCustomDomain')),
   tags: { Project: 'notes', Stage: stage },
 });

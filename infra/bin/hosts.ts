@@ -7,6 +7,8 @@ import type { Stage } from '../lib/notes-stack';
 export type Hosts = {
   domain: string;
   zoneName: string;
+  /** An old address that now redirects to `domain` (see NotesStackProps.legacy). */
+  legacy?: { domain: string; zoneName: string };
 };
 
 export const HOSTS: Record<Stage, Hosts> = {
@@ -17,5 +19,10 @@ export const HOSTS: Record<Stage, Hosts> = {
 /** The stack's address props for a stage. */
 export const hostProps = (stage: Stage) => {
   const h = HOSTS[stage];
-  return { domain: h.domain, authDomain: `auth.${h.domain}`, zoneName: h.zoneName };
+  return {
+    domain: h.domain,
+    authDomain: `auth.${h.domain}`,
+    zoneName: h.zoneName,
+    ...(h.legacy ? { legacy: h.legacy } : {}),
+  };
 };

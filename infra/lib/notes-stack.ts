@@ -27,6 +27,7 @@ import * as targets from 'aws-cdk-lib/aws-route53-targets';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import type { Construct } from 'constructs';
+import { spaRewriteCode } from './edge';
 
 export type Stage = 'dev' | 'prod';
 
@@ -36,6 +37,19 @@ export interface NotesStackProps extends StackProps {
   authDomain: string;
   /** The Route 53 zone `domain` and `authDomain` are in. */
   zoneName: string;
+  /**
+   * An old address of this stage, kept as a redirect: every page there answers 301 to the same
+   * path on `domain`; the API paths keep answering there for apps not yet updated. It keeps the
+   * DNS records it had as `domain`, and its zone must be in this account.
+   */
+  legacy?: { domain: string; zoneName: string };
+  /**
+   * Whether sign-in has its custom address `authDomain` (default true). A user pool holds one
+   * custom address, and CloudFormation creates the new one before it deletes the old, so moving
+   * to a new address takes two deploys: the first with this false (the old sign-in address goes),
+   * the second with it true (the new one comes). Sign-in is down in between.
+   */
+  authCustomDomain?: boolean;
   /** Offer Sign in with Apple (secret notes/{stage}/apple-oauth must exist). Default false. */
   apple?: boolean;
 }
@@ -64,12 +78,36 @@ export class NotesStack extends Stack {
     const removalPolicy = prod ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
 
     const zone = route53.HostedZone.fromLookup(this, 'Zone', { domainName: props.zoneName });
-    // Stack is in us-east-1, so one certificate serves both CloudFront and the Cognito domain.
-    const cert = new acm.Certificate(this, 'Cert', {
-      domainName: domain,
-      subjectAlternativeNames: [authDomain],
-      validation: acm.CertificateValidation.fromDns(zone),
-    });
+    const legacy = props.legacy && {
+      domain: props.legacy.domain,
+      zone: route53.HostedZone.fromLookup(this, 'LegacyZone', {
+        domainName: props.legacy.zoneName,
+      }),
+    };
+    // The stack is in us-east-1, so its certificates serve both CloudFront and Cognito. One
+    // address: one certificate for the site and sign-in. With an old address: the site's
+    // certificate names both addresses, each validated in its own zone, and sign-in has its own,
+    // so dropping the old address later replaces only the site's.
+    const cert = legacy
+      ? new acm.Certificate(this, 'Cert', {
+          domainName: domain,
+          subjectAlternativeNames: [legacy.domain],
+          validation: acm.CertificateValidation.fromDnsMultiZone({
+            [domain]: zone,
+            [legacy.domain]: legacy.zone,
+          }),
+        })
+      : new acm.Certificate(this, 'Cert', {
+          domainName: domain,
+          subjectAlternativeNames: [authDomain],
+          validation: acm.CertificateValidation.fromDns(zone),
+        });
+    const authCert = legacy
+      ? new acm.Certificate(this, 'AuthCert', {
+          domainName: authDomain,
+          validation: acm.CertificateValidation.fromDns(zone),
+        })
+      : cert;
 
     // ---- data ----
     const table = new ddb.Table(this, 'Table', {
@@ -865,7 +903,7 @@ export class NotesStack extends Stack {
     });
 
     const spaRewrite = new cf.Function(this, 'SpaRewrite', {
-      code: cf.FunctionCode.fromFile({ filePath: here('./spa-rewrite.js') }),
+      code: cf.FunctionCode.fromInline(spaRewriteCode(domain, legacy ? [legacy.domain] : [])),
       runtime: cf.FunctionRuntime.JS_2_0,
     });
 
@@ -879,7 +917,7 @@ export class NotesStack extends Stack {
       originRequestPolicy: cf.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
     };
     const dist = new cf.Distribution(this, 'Cdn', {
-      domainNames: [domain],
+      domainNames: legacy ? [domain, legacy.domain] : [domain],
       certificate: cert,
       defaultRootObject: 'index.html',
       httpVersion: cf.HttpVersion.HTTP2_AND_3,
@@ -900,20 +938,34 @@ export class NotesStack extends Stack {
     });
 
     // ---- dns ----
+    // The records a stage was first given ('App') stay with that address when it moves, and the
+    // new address gets new ones ('Site'): CloudFormation creates before it deletes, so handing
+    // 'App' to the new address would create a record that still exists.
     const appTarget = route53.RecordTarget.fromAlias(new targets.CloudFrontTarget(dist));
-    const appA = new route53.ARecord(this, 'AppA', { zone, recordName: domain, target: appTarget });
-    new route53.AaaaRecord(this, 'AppAAAA', { zone, recordName: domain, target: appTarget });
+    const records = (id: string, z: route53.IHostedZone, name: string) => {
+      const a = new route53.ARecord(this, `${id}A`, {
+        zone: z,
+        recordName: name,
+        target: appTarget,
+      });
+      new route53.AaaaRecord(this, `${id}AAAA`, { zone: z, recordName: name, target: appTarget });
+      return a;
+    };
+    const homeA = records(legacy ? 'Site' : 'App', zone, domain);
+    if (legacy) records('App', legacy.zone, legacy.domain);
 
-    // Cognito refuses a custom domain whose parent has no A record yet.
-    const authDomainRes = pool.addDomain('AuthDomain', {
-      customDomain: { domainName: authDomain, certificate: cert },
-    });
-    authDomainRes.node.addDependency(appA);
-    new route53.ARecord(this, 'AuthA', {
-      zone,
-      recordName: authDomain,
-      target: route53.RecordTarget.fromAlias(new targets.UserPoolDomainTarget(authDomainRes)),
-    });
+    if (props.authCustomDomain !== false) {
+      // Cognito refuses a custom domain whose parent has no A record yet.
+      const authDomainRes = pool.addDomain('AuthDomain', {
+        customDomain: { domainName: authDomain, certificate: authCert },
+      });
+      authDomainRes.node.addDependency(homeA);
+      new route53.ARecord(this, 'AuthA', {
+        zone,
+        recordName: authDomain,
+        target: route53.RecordTarget.fromAlias(new targets.UserPoolDomainTarget(authDomainRes)),
+      });
+    }
 
     new CfnOutput(this, 'UserPoolId', { value: pool.userPoolId });
     new CfnOutput(this, 'UserPoolClientId', { value: client.userPoolClientId });
