@@ -10,6 +10,7 @@ import {
   promptFileNames,
   promptRow,
   promptText,
+  promptWithDescription,
   sortPrompts,
 } from '../src/prompts';
 
@@ -54,6 +55,7 @@ describe('prompts', () => {
 
   it('describes a prompt by its frontmatter, else its first line, cut at 100', () => {
     expect(promptDescription('---\ndescription: Short one\n---\nBody')).toBe('Short one');
+    expect(promptDescription("---\ndescription: 'It''s: short'\n---\nBody")).toBe("It's: short");
     expect(promptDescription('\n\n## Write a letter\nmore')).toBe('Write a letter');
     expect(promptDescription('')).toBe('');
     const long = promptDescription('x'.repeat(150));
@@ -163,5 +165,21 @@ describe('prompts', () => {
   it('names the product in one place', () => {
     expect(BRAND).toBe('Assistant');
     expect(BRAND_SCHEME).toBe('assistant');
+  });
+});
+
+describe('promptWithDescription', () => {
+  it('puts the description in frontmatter, on one line, quoted for YAML', () => {
+    const text = promptWithDescription('Write to {{company}}.', " The company's\n  letter: short ");
+    expect(text).toBe(
+      "---\ndescription: 'The company''s letter: short'\n---\nWrite to {{company}}.",
+    );
+    expect(promptDescription(text)).toBe("The company's letter: short");
+    expect(promptArgs(text)).toEqual(['company']);
+  });
+
+  it('no description: the text as given', () => {
+    expect(promptWithDescription('Do {{x}}', '  ')).toBe('Do {{x}}');
+    expect(promptWithDescription('Do {{x}}')).toBe('Do {{x}}');
   });
 });

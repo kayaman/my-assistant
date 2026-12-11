@@ -480,6 +480,13 @@ export class NotesStack extends Stack {
     indexQueue.grantSendMessages(indexerFn);
     indexerFn.addEnvironment('INDEX_QUEUE_URL', indexQueue.queueUrl);
     indexQueue.grantSendMessages(apiFn);
+    // First sign-in: MeFn creates the starter prompt (backend/src/repo/starter.ts), a note
+    // like any other: its body in the bucket (removed again if the write fails), indexed.
+    meFn.addEnvironment('DATA_BUCKET', dataBucket.bucketName);
+    dataBucket.grantPut(meFn);
+    dataBucket.grantDelete(meFn);
+    meFn.addEnvironment('INDEX_QUEUE_URL', indexQueue.queueUrl);
+    indexQueue.grantSendMessages(meFn);
     apiFn.addEnvironment('INDEX_QUEUE_URL', indexQueue.queueUrl);
     // Every index save is a new object version; keep only a day of old ones (tagged by the
     // indexer). Note bodies are untagged, so their history is unaffected.

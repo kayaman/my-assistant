@@ -34,7 +34,7 @@ beforeEach(() => {
 });
 
 describe('bootstrapUser', () => {
-  it('creates user, default vault "My Notes", owner member on first call', async () => {
+  it('creates user, default vault "My Prompts", owner member on first call', async () => {
     ddb.on(GetCommand).resolves({});
     ddb.on(QueryCommand).resolves({ Items: [] });
     ddb.on(TransactWriteCommand).resolves({});
@@ -55,7 +55,7 @@ describe('bootstrapUser', () => {
     expect(userPut.Item).toMatchObject({ PK: 'USER#u1', email: 'marco@gmail.com', name: 'Marco' });
     expect(res.user).toEqual({ id: 'u1', email: 'marco@gmail.com', name: 'Marco' });
     expect(res.vaults).toHaveLength(1);
-    expect(res.vaults[0]).toMatchObject({ name: 'My Notes', role: 'owner' });
+    expect(res.vaults[0]).toMatchObject({ name: 'My Prompts', role: 'owner' });
   });
 
   it('a tombstoned (deleted) account is not re-created: 401 account_deleted', async () => {

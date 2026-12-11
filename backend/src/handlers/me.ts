@@ -10,6 +10,7 @@ import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 }
 import { isDeleted } from '../db/guards';
 import { accessTokenClaims, claims, HttpError, json, readJson } from '../http';
 import { deleteAccount } from '../repo/account';
+import { seedStarterPrompt } from '../repo/starter';
 import { bootstrapUser, getProfile, refreshMe } from '../repo/users';
 
 const cognito = new CognitoIdentityProviderClient({});
@@ -37,6 +38,8 @@ async function getMe(event: APIGatewayProxyEventV2WithJWTAuthorizer) {
     emailVerified: attr('email_verified') === 'true',
     name: attr('name') ?? attr('email') ?? 'Me',
   });
+  // Something to try in the new library; never in the way of signing in.
+  await seedStarterPrompt(me).catch((err) => console.warn('starter prompt not created', err));
   return json(200, me);
 }
 

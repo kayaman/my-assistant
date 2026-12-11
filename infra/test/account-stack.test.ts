@@ -88,6 +88,21 @@ describe('account deletion infra', () => {
     expect(JSON.stringify(invoke?.Resource)).toContain(purgeId);
   });
 
+  it('MeFn can create the starter prompt: put (and roll back) note bodies, queue their indexing', () => {
+    const [bucketId] = byLogicalId(t, 'AWS::S3::Bucket', 'DataBucket');
+    const [queueId] = byLogicalId(t, 'AWS::SQS::Queue', 'IndexQueue');
+    const [, me] = byLogicalId(t, 'AWS::Lambda::Function', 'MeFn');
+    const env = me.Properties.Environment.Variables;
+    expect(env.DATA_BUCKET).toEqual({ Ref: bucketId });
+    expect(env.INDEX_QUEUE_URL).toEqual({ Ref: queueId });
+    const actions = actionsOf('MeFn');
+    expect(actions).toEqual(
+      expect.arrayContaining(['s3:PutObject', 's3:DeleteObject*', 'sqs:SendMessage']),
+    );
+    // It never reads note bodies or attachments.
+    expect(actions.filter((a) => a.startsWith('s3:GetObject'))).toEqual([]);
+  });
+
   it('PurgeFn knows the user pool and the delayed queue, which feeds it one record at a time', () => {
     const [poolId] = byLogicalId(t, 'AWS::Cognito::UserPool', 'Users');
     const [purgeId, fn] = byLogicalId(t, 'AWS::Lambda::Function', 'PurgeFn');

@@ -85,10 +85,10 @@ describe('prompt attachments', () => {
     expect(blocks[3]?.resource).toMatchObject({
       mimeType: 'text/markdown',
       text: '# House style\nShort sentences.',
-      uri: 'notes://vaults/v1/files/f2',
+      uri: 'assistant://vaults/v1/files/f2',
     });
     expect(blocks[4]?.resource).toEqual({
-      uri: 'notes://vaults/v1/files/f3',
+      uri: 'assistant://vaults/v1/files/f3',
       mimeType: 'application/pdf',
       blob: Buffer.from('%PDF-1.7').toString('base64'),
     });
@@ -99,7 +99,7 @@ describe('prompt attachments', () => {
     await mkPrompt('Prompts/Scan.md', 'Summarise ![[scan.pdf]]');
     const blocks = await runPrompt('scan');
     expect(blocks.map((b) => b.type)).toEqual(['text', 'text', 'resource_link']);
-    expect(blocks[2]).toMatchObject({ uri: 'notes://vaults/v1/files/big', name: 'scan.pdf' });
+    expect(blocks[2]).toMatchObject({ uri: 'assistant://vaults/v1/files/big', name: 'scan.pdf' });
     expect(blocks[1]?.text).toMatch(
       /read it with read_attachment \(file id big\), or download it within 5 minutes at https:\/\//,
     );
@@ -174,7 +174,7 @@ describe('read_attachment', () => {
     const byPath = await callTool('read_attachment', { vault: 'v1', file: 'cv.pdf' });
     expect(byPath.content[1]?.resource?.blob).toBe(Buffer.from('%PDF-A').toString('base64'));
     const byId = await callTool('read_attachment', { vault: 'v1', file: 'b' });
-    expect(byId.content[1]?.resource?.uri).toBe('notes://vaults/v1/files/b');
+    expect(byId.content[1]?.resource?.uri).toBe('assistant://vaults/v1/files/b');
   });
 
   it('says what exists when the file is not found', async () => {
@@ -212,22 +212,33 @@ describe('resources', () => {
       (await rpc('resources/read', { uri }, { sub: 'u1' })).json.result as {
         contents: { text?: string; blob?: string; mimeType: string }[];
       };
-    expect((await read('notes://vaults/v1/files/f1')).contents[0]).toMatchObject({
+    expect((await read('assistant://vaults/v1/files/f1')).contents[0]).toMatchObject({
       text: 'Short.',
     });
-    expect((await read('notes://vaults/v1/files/f2')).contents[0]).toMatchObject({
+    expect((await read('assistant://vaults/v1/files/f2')).contents[0]).toMatchObject({
       mimeType: 'application/pdf',
       blob: Buffer.from('%PDF').toString('base64'),
     });
-    expect((await read('notes://vaults/v1/files/f3')).contents[0]).toMatchObject({
+    expect((await read('assistant://vaults/v1/files/f3')).contents[0]).toMatchObject({
       mimeType: 'image/png',
       blob: Buffer.from('PNG').toString('base64'),
     });
   });
 
+  it('still reads the notes:// addresses handed out before the rename', async () => {
+    file('f1', 'style.md', 'text/markdown', 'Short.');
+    await approveDefaultConnection('u1');
+    const res = await rpc('resources/read', { uri: 'notes://vaults/v1/files/f1' }, { sub: 'u1' });
+    expect((res.json.result as { contents: { text?: string }[] }).contents[0]?.text).toBe('Short.');
+  });
+
   it('refuses files of vaults the caller is not in', async () => {
     await approveDefaultConnection('u1');
-    const res = await rpc('resources/read', { uri: 'notes://vaults/other/files/x' }, { sub: 'u1' });
+    const res = await rpc(
+      'resources/read',
+      { uri: 'assistant://vaults/other/files/x' },
+      { sub: 'u1' },
+    );
     expect(res.json.error).toBeDefined();
   });
 });

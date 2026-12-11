@@ -59,7 +59,9 @@ String? _field(List<String> front, String key) {
     if (m == null) continue;
     var v = m.group(1)!.trim();
     if (v.length >= 2 && (v[0] == '"' || v[0] == "'") && v.endsWith(v[0])) {
+      final single = v[0] == "'";
       v = v.substring(1, v.length - 1).trim();
+      if (single) v = v.replaceAll("''", "'"); // YAML: '' stands for one '
     }
     return v.isEmpty ? null : v;
   }

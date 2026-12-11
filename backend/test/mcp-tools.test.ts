@@ -90,6 +90,7 @@ describe('tools/list', () => {
       'read_attachment',
     ];
     const writes = [
+      'save_prompt',
       'create_note',
       'update_note',
       'append_to_note',
@@ -291,6 +292,64 @@ describe('search, backlinks, tags, tasks', () => {
     expect(all.json.tasks).toHaveLength(2);
     const done = await tool('list_tasks', { vault: 'v1', status: 'done' });
     expect(done.json.tasks.map((t: { text: string }) => t.text)).toEqual(['two']);
+  });
+});
+
+describe('save_prompt', () => {
+  it('saves Prompts/<name>.md; list_prompts shows it with its description and arguments', async () => {
+    const res = await tool('save_prompt', {
+      vault: 'v1',
+      name: 'Cover letter',
+      text: 'Write to {{company}} as {{role}}.',
+      description: "The company's letter",
+    });
+    expect(res.isError).toBe(false);
+    expect(res.json).toEqual(
+      expect.objectContaining({ path: 'Prompts/Cover letter.md', version: 1 }),
+    );
+    expect((await body(res.json.id)).body).toBe(
+      "---\ndescription: 'The company''s letter'\n---\nWrite to {{company}} as {{role}}.",
+    );
+    const list = await tool('list_prompts', { vault: 'v1' });
+    expect(list.json.prompts).toEqual([
+      expect.objectContaining({
+        name: 'cover-letter',
+        path: 'Prompts/Cover letter.md',
+        description: "The company's letter",
+        arguments: ['company', 'role'],
+      }),
+    ]);
+  });
+
+  it('a name may hold sub-folders; ".md" and a leading "Prompts/" are dropped', async () => {
+    const res = await tool('save_prompt', {
+      vault: 'v1',
+      name: 'Prompts/Jobs/Apply.md',
+      text: 'Go',
+    });
+    expect(res.json).toEqual(expect.objectContaining({ path: 'Prompts/Jobs/Apply.md' }));
+    expect((await body(res.json.id)).body).toBe('Go');
+  });
+
+  it('a taken name is an error, nothing is overwritten', async () => {
+    const n = await mkNote('Prompts/Apply.md', 'keep');
+    const res = await tool('save_prompt', { vault: 'v1', name: 'apply', text: 'new' });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/already a prompt/i);
+    expect(res.text).toMatch(/update_note/);
+    expect((await body(n.id)).body).toBe('keep');
+  });
+
+  it('an invalid name is an error', async () => {
+    const res = await tool('save_prompt', { vault: 'v1', name: '../x', text: 'x' });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/name/i);
+  });
+
+  it('viewers cannot save prompts', async () => {
+    const res = await tool('save_prompt', { vault: 'v1', name: 'x', text: 'x' }, 'u3');
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/editor/i);
   });
 });
 
@@ -706,6 +765,15 @@ describe('move_folder', () => {
     const res = await tool('move_folder', { vault: 'v1', from: 'A', to: 'B' }, 'u3');
     expect(res.isError).toBe(true);
     expect(res.text).toMatch(/editor/i);
+  });
+
+  it('the instructions introduce Assistant as a prompt library, prompts first', () => {
+    expect(INSTRUCTIONS).toMatch(/^Assistant \(ai-assisted\.dev\): the user's prompt library/);
+    expect(INSTRUCTIONS).toMatch(/save_prompt/);
+    expect(INSTRUCTIONS.indexOf('run_prompt')).toBeLessThan(
+      INSTRUCTIONS.indexOf('expected_version'),
+    );
+    expect(INSTRUCTIONS).not.toMatch(/\bin Notes\b/);
   });
 
   it('the instructions mention the move tools; delete and share are still impossible', () => {

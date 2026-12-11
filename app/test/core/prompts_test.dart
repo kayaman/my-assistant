@@ -45,6 +45,7 @@ void main() {
 
   test('describes a prompt by its frontmatter, else its first line, cut at 100', () {
     expect(promptDescription('---\ndescription: Short one\n---\nBody'), 'Short one');
+    expect(promptDescription("---\ndescription: 'It''s: short'\n---\nBody"), "It's: short");
     expect(promptDescription('\n\n## Write a letter\nmore'), 'Write a letter');
     expect(promptDescription(''), '');
     final long = promptDescription('x' * 150);

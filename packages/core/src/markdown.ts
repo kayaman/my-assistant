@@ -24,10 +24,13 @@ function splitFrontmatter(lines: string[]): { front: string[]; body: string[] } 
   return { front: [], body: lines }; // unterminated: not frontmatter
 }
 
+/** A YAML scalar's quotes off; in single quotes, '' stands for one '. */
 function unquote(s: string): string {
   const t = s.trim();
   const q = t[0];
-  return (q === '"' || q === "'") && t.length >= 2 && t.endsWith(q) ? t.slice(1, -1).trim() : t;
+  if (!((q === '"' || q === "'") && t.length >= 2 && t.endsWith(q))) return t;
+  const inner = t.slice(1, -1).trim();
+  return q === "'" ? inner.replace(/''/g, "'") : inner;
 }
 
 /** A note's leading frontmatter lines (empty when it has none) and the text after them. */

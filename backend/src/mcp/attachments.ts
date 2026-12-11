@@ -1,11 +1,11 @@
 /**
  * Reading one attachment over MCP: the read_attachment tool and the resources capability
  * (resources/list: the files saved prompts embed; resources/templates/list; resources/read
- * of `notes://vaults/{vault}/files/{id}`). The same delivery rules as prompts (promptFiles.ts),
+ * of `assistant://vaults/{vault}/files/{id}`). The same delivery rules as prompts (promptFiles.ts),
  * with one whole file allowed up to MAX_READ_BYTES.
  */
 import { INVALID_PARAMS, type McpServer, ProtocolError } from '@modelcontextprotocol/server';
-import { promptFileNames, resolveEmbed } from '@notes/core';
+import { BRAND_SCHEME, promptFileNames, resolveEmbed } from '@notes/core';
 import { HttpError } from '../http';
 import { gateConnection } from './connections';
 import {
@@ -143,7 +143,7 @@ export function registerResourceHandlers(
   server.server.setRequestHandler('resources/templates/list', async () => ({
     resourceTemplates: [
       {
-        uriTemplate: 'notes://vaults/{vaultId}/files/{fileId}',
+        uriTemplate: `${BRAND_SCHEME}://vaults/{vaultId}/files/{fileId}`,
         name: 'attachment',
         title: 'Attachment',
         description:

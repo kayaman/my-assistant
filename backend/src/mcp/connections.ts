@@ -2,11 +2,13 @@
  * One-time approval of a Claude connection. A connection is one Cognito sign-in of the MCP
  * client, identified by the access token's `origin_jti` (the same across refreshes; present
  * because McpClient has token revocation on). Every tool call first passes `gateConnection`:
- * only connections the user approved in Notes (Settings → Claude connections) run the tool;
+ * only connections the user approved in Assistant (Settings → Claude connections) run the tool;
  * any other call stores a pending connection and answers with instructions. initialize and
  * tools/list are not gated, so Claude can show the tools and relay the instructions.
  */
+
 import type { McpServer } from '@modelcontextprotocol/server';
+import { BRAND } from '@notes/core';
 import { isDeleted } from '../db/guards';
 import {
   ensurePending,
@@ -21,13 +23,12 @@ import { mcpHooks } from './tools';
 type Result = { content: { type: 'text'; text: string }[]; isError?: boolean };
 const fail = (text: string): Result => ({ content: [{ type: 'text', text }], isError: true });
 
-const WHERE = 'Open Notes → Settings → Claude connections';
+const WHERE = `Open ${BRAND} → Settings → Claude connections`;
 
 export const UNVERIFIABLE =
   "This Claude connection can't be verified. Remove and re-add the connector in Claude to connect again.";
 export const TOO_MANY = `This Claude connection can't be set up: too many connections are waiting for approval. ${WHERE}, revoke the ones you don't recognise, then try again.`;
-export const REVOKED =
-  'This Claude connection was revoked in Notes. To use your notes again, remove and re-add the connector in Claude (sign in again), then approve the new connection in Notes.';
+export const REVOKED = `This Claude connection was revoked in ${BRAND}. To use your prompts and notes again, remove and re-add the connector in Claude (sign in again), then approve the new connection in ${BRAND}.`;
 export const pendingText = (createdAt: string) =>
   `This Claude connection is waiting for your approval. ${WHERE}, check that the pending connection (requested ${createdAt}) is yours and approve it, then try again. Tell the user to do this; nothing was read or changed.`;
 

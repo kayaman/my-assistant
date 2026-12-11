@@ -94,6 +94,16 @@ export function promptDescription(noteBody: string): string {
   return d.length > MAX_DESCRIPTION ? `${d.slice(0, MAX_DESCRIPTION - 1)}…` : d;
 }
 
+/**
+ * A prompt's note text: [text] with [description] (made one line) as its frontmatter
+ * `description:`, in YAML single quotes so any text stays valid YAML. No description: the
+ * text as given (the library then shows its first line).
+ */
+export function promptWithDescription(text: string, description?: string): string {
+  const d = (description ?? '').replace(/\s+/g, ' ').trim();
+  return d ? `---\ndescription: '${d.replace(/'/g, "''")}'\n---\n${text}` : text;
+}
+
 /** One line of the prompt library. */
 export type PromptRow = {
   id: string;
