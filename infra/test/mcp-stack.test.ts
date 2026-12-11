@@ -103,13 +103,14 @@ describe('MCP auth (Cognito)', () => {
     );
   });
 
-  it('McpClient: Claude web/mobile and Claude Code (port 33418) callbacks, no logout URLs', () => {
+  it('McpClient: Claude web/mobile, Claude Code (port 33418) and ChatGPT callbacks, no logout URLs', () => {
     const p = mcpClient()[1].Properties;
     expect(p.CallbackURLs).toEqual([
       'https://claude.ai/api/mcp/auth_callback',
       'https://claude.com/api/mcp/auth_callback',
       'http://localhost:33418/callback',
       'http://127.0.0.1:33418/callback',
+      'https://chatgpt.com/connector_platform_oauth_redirect',
     ]);
     expect(p.LogoutURLs ?? []).toEqual([]);
   });
