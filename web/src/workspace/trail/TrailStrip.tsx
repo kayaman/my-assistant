@@ -47,7 +47,7 @@ export function TrailStrip({
       </button>
       <nav className="strip-pills" aria-label="Trail">
         {trail.ids.length === 0 ? (
-          <span className="strip-empty">Notes</span>
+          <span className="strip-empty">Prompts</span>
         ) : (
           <ol>
             {trail.ids.map((id, i) => {

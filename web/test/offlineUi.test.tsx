@@ -218,7 +218,8 @@ describe('online-only actions', () => {
     expect(off).toMatch(/<button[^>]*disabled=""[^>]*title="Not available offline"[^>]*>.*?Tasks/);
     expect(off).toMatch(/<button[^>]*disabled=""[^>]*title="Not available offline"[^>]*>.*?Trash/);
     expect(tag(off, 'aria-label="Delete empty folder Empty"')).not.toContain('disabled');
-    expect(off).toMatch(/<button[^>]*class="btn btn-quiet"[^>]*>(?:(?!disabled).)*New note/);
+    expect(off).toMatch(/<button[^>]*class="btn btn-primary"[^>]*>(?:(?!disabled).)*New prompt/);
+    expect(tag(off, 'aria-label="New note"')).not.toContain('disabled');
 
     const on = sidebar(false);
     expect(tag(on, 'aria-label="New folder"')).not.toContain('disabled');

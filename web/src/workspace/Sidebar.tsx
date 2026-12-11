@@ -1,10 +1,17 @@
-import type { NoteMeta, Tree, TreeFile, VaultSummary } from '@notes/core';
+import {
+  isPromptPath,
+  type NoteMeta,
+  PROMPTS_FOLDER,
+  type Tree,
+  type TreeFile,
+  type VaultSummary,
+} from '@notes/core';
 import { type ReactNode, useMemo, useState } from 'react';
 import { formatBytes } from '../files/upload';
 import { dropRule, type MoveItem } from '../folderMove';
 import type { PinState } from '../offline/attachments';
 import { OFFLINE_HINT, onlineOnly } from '../offline/ui';
-import type { View } from '../route';
+import type { VaultView, View } from '../route';
 import { SharedBadge } from '../sharing/SharedBadge';
 import { buildTree, type TreeNode } from '../tree';
 import { Icon } from '../ui/Icon';
@@ -28,6 +35,8 @@ type Props = {
   /** M7: opens the Share dialog for the current vault. */
   onShare?: () => void;
   onNewNote: (folder: string) => void;
+  /** The main create action; without it, a new note in Prompts/. */
+  onNewPrompt?: () => void;
   onNewFolder: (parent: string) => void;
   onDeleteFolder: (path: string) => void;
   onOpenNote: (id: string) => void;
@@ -39,7 +48,7 @@ type Props = {
   /** The open vault-wide view, if any. */
   view?: View;
   onDaily?: () => void;
-  onView?: (view: 'tasks' | 'trash') => void;
+  onView?: (view: VaultView) => void;
   /** Vault menu: export (anyone), import (editors). */
   onExport?: () => void;
   onImport?: () => void;
@@ -362,10 +371,19 @@ export function Sidebar(props: Props) {
         <div className="sidebar-actions">
           <button
             type="button"
-            className="btn btn-quiet"
-            onClick={() => props.onNewNote(currentFolder)}
+            className="btn btn-primary"
+            onClick={props.onNewPrompt ?? (() => props.onNewNote(PROMPTS_FOLDER))}
           >
-            <Icon name="notePlus" /> New note
+            <Icon name="prompt" /> New prompt
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => props.onNewNote(currentFolder)}
+            aria-label="New note"
+            title="New note"
+          >
+            <Icon name="notePlus" />
           </button>
           <button
             type="button"
@@ -381,6 +399,18 @@ export function Sidebar(props: Props) {
 
       {vault && (
         <ul className="sidebar-nav" aria-label="Views">
+          {props.onView && (
+            <li>
+              <button
+                type="button"
+                className="nav-row"
+                aria-current={props.view === 'prompts' ? 'page' : undefined}
+                onClick={() => props.onView?.('prompts')}
+              >
+                <Icon name="prompt" /> Prompts
+              </button>
+            </li>
+          )}
           {props.onDaily && (
             <li>
               <button type="button" className="nav-row" onClick={props.onDaily}>
@@ -578,7 +608,7 @@ function NoteSection({
               <li key={n.id} className="tree-row-li">
                 <a
                   href={`#${n.id}`}
-                  className={current ? 'tree-row note current' : 'tree-row note'}
+                  className={noteRowClass(n.path, current)}
                   style={{ '--depth': 0 } as React.CSSProperties}
                   aria-current={current ? 'page' : undefined}
                   title={n.path.replace(/\.md$/, '')}
@@ -587,6 +617,7 @@ function NoteSection({
                     onOpenNote(n.id);
                   }}
                 >
+                  {isPromptPath(n.path) && <Icon name="prompt" size={14} />}
                   <span className="tree-label">{n.title}</span>
                   {folder && <small className="tree-folder">{folder}</small>}
                 </a>
@@ -646,7 +677,7 @@ function TreeItem({
       <li className="tree-row-li">
         <a
           href={`#${node.note.id}`}
-          className={current ? 'tree-row note current' : 'tree-row note'}
+          className={noteRowClass(node.note.path, current)}
           style={indent}
           aria-current={current ? 'page' : undefined}
           draggable={draggable}
@@ -657,6 +688,7 @@ function TreeItem({
             onOpenNote(node.note.id);
           }}
         >
+          {isPromptPath(node.note.path) && <Icon name="prompt" size={14} />}
           <span className="tree-label">{node.name}</span>
         </a>
         {noteMenu ? (
@@ -848,4 +880,9 @@ function FileRow({
       )}
     </li>
   );
+}
+
+/** A note row's classes: a saved prompt carries the prompt mark. */
+function noteRowClass(path: string, current: boolean): string {
+  return `tree-row note${isPromptPath(path) ? ' prompt' : ''}${current ? ' current' : ''}`;
 }

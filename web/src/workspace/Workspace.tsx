@@ -42,6 +42,7 @@ import { useSyncEngine, useSyncStatus } from '../offline/useSync';
 import { outline } from '../outline';
 import { usePwa } from '../pwa';
 import { liveNotes, loadRecent, pushRecent, togglePin } from '../recent';
+import type { VaultView } from '../route';
 import type { PaletteMode } from '../search/fullText';
 import {
   browserFileShareDeps,
@@ -67,6 +68,7 @@ import { HistoryDrawer } from './HistoryDrawer';
 import { InstallIosDialog } from './InstallIosDialog';
 import { MoveToFolderDialog } from './MoveToFolderDialog';
 import { type NoteController, NotePane } from './NotePane';
+import { PromptLibraryView } from './PromptLibrary';
 import { PromptPanel } from './PromptPanel';
 import { PublishDialog, publicUrl } from './PublishDialog';
 import { QuickSwitcher } from './QuickSwitcher';
@@ -227,6 +229,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         : { ...emptyTrail };
   const trailRef = useRef(trail);
   trailRef.current = trail;
+  /** The prompt library is on screen: as the vault's home (no note open) or as its view. */
+  const libraryShown = view === 'prompts' || (!view && trail.ids.length === 0);
   useEffect(() => {
     if (!vaultId || view) return;
     setTrailState((s) => {
@@ -327,12 +331,11 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     if (next.ids.length === 0) setFocus(false);
     applyTrail(next, { replace: true });
   };
-  /** Phones: Back goes to the previous column, then from the first to the folders. */
+  /** Phones: Back goes to the previous column, then from the first to the prompt library. */
   const back = () => {
     const t = trailRef.current;
     if (t.active > 0) return activateColumn(t.active - 1);
     applyTrail({ ...emptyTrail }, { replace: true });
-    setFolders(true);
   };
   /** A note was trashed or went missing: it leaves the trail. */
   const dropFromTrail = (id: string, opts: { replace?: boolean } = {}) =>
@@ -984,6 +987,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         open: (raw: string, opts: { shift?: boolean; beside?: boolean } = {}) =>
           actions.current.openTarget(raw, trailRef.current.ids.indexOf(id), opts),
         tag: (t) => actions.current.showTag(t),
+        prompt: () => isPromptPath(notesRef.current.find((n) => n.id === id)?.path ?? ''),
       };
       linkCache.current.set(id, ctx);
     }
@@ -1068,6 +1072,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     return (await api.fileUrl(vaultId ?? '', fileId)).url;
   };
   const noteFolder = noteFolderOf(path);
+  /** A new prompt: beside the open one when it is a prompt, else at the top of Prompts/. */
+  const newPrompt = () => newNote(isPromptPath(`${noteFolder}/x`) ? noteFolder : PROMPTS_FOLDER);
   const noteActions = noteId
     ? [
         ...(canEdit
@@ -1207,7 +1213,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       theme: theme.mode,
       vaultCount: me.vaults.length,
       newNote: () => newNote(noteFolder),
-      newPrompt: () => newNote(isPromptPath(`${noteFolder}/x`) ? noteFolder : PROMPTS_FOLDER),
+      newPrompt,
       newFolder: () => setDialog({ kind: 'newFolder', parent: noteFolder }),
       daily: () => void dailyRef.current(),
       rename: () => setDialog({ kind: 'move' }),
@@ -1332,6 +1338,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       onRenameVault={() => setDialog({ kind: 'renameVault' })}
       onShare={() => setDialog({ kind: 'share' })}
       onNewNote={newNote}
+      onNewPrompt={newPrompt}
       onNewFolder={(parent) => setDialog({ kind: 'newFolder', parent })}
       onDeleteFolder={(p) => setDialog({ kind: 'deleteFolder', path: p })}
       onOpenNote={(id) => openNote(id)}
@@ -1339,7 +1346,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       onClose={() => setFolders(false)}
       pinned={pinnedNotes}
       recent={recentNotes}
-      view={view}
+      view={libraryShown ? 'prompts' : view}
       onDaily={() => void openDaily()}
       onExport={() => setDialog({ kind: 'export' })}
       onDownloadFolder={(folder) => setDialog({ kind: 'export', folder })}
@@ -1385,7 +1392,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     ></Sidebar>
   );
 
-  function goView(v: 'tasks' | 'trash') {
+  function goView(v: VaultView) {
     if (!vaultId) return;
     setFocus(false);
     navigate({ vaultId, view: v });
@@ -1409,7 +1416,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         onImport: canEdit ? () => setDialog({ kind: 'import' }) : undefined,
         pinFor: files.pinFor,
       })}
-      view={view}
+      view={libraryShown ? 'prompts' : view}
       foldersOpen={foldersOpen}
       sync={syncStatus}
       movingFolder={!!folderMove.moving}
@@ -1543,7 +1550,28 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     );
   };
 
-  const showFab = phone && canEdit && !view && !!vaultId && (foldersOpen || trail.ids.length === 0);
+  const showFab =
+    phone &&
+    canEdit &&
+    (!view || view === 'prompts') &&
+    !!vaultId &&
+    (foldersOpen || trail.ids.length === 0 || view === 'prompts');
+
+  const library = vaultId ? (
+    <PromptLibraryView
+      vaultId={vaultId}
+      vaultName={vault?.name ?? ''}
+      notes={notes}
+      engine={engine}
+      pins={pins}
+      recent={recentIds.vaultId === vaultId ? recentIds.ids : []}
+      canEdit={canEdit}
+      offline={offline}
+      onOpen={(id) => openNote(id)}
+      onNewPrompt={newPrompt}
+      onGoToNote={() => setDialog({ kind: 'switcher' })}
+    />
+  ) : null;
 
   return (
     <TrailCommandsContext.Provider value={commands}>
@@ -1645,6 +1673,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
                 notify={setToast}
               />
             </div>
+          ) : view === 'prompts' ? (
+            <div className="solo">{library}</div>
           ) : view === 'tasks' ? (
             <div className="solo">
               <TasksView
@@ -1677,31 +1707,16 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
                 />
               )}
             />
-          ) : treeQ.data && notes.length === 0 ? (
-            canEdit ? (
-              <EmptyState
-                title="Create your first note"
-                text="Write in Markdown. Link notes with [[double brackets]] and tag them with #tags."
-                action="New note"
-                onAction={() => newNote('')}
-              />
-            ) : (
-              <EmptyState title="Nothing here yet" text="This vault has no notes yet." />
-            )
           ) : treeQ.data ? (
-            <EmptyState
-              title={vault?.name ?? ''}
-              text={`${notes.length} ${notes.length === 1 ? 'note' : 'notes'}. Follow a [[link]] and the next note opens beside this one, so the path you took stays in view.`}
-              action="Go to a note"
-              onAction={() => setDialog({ kind: 'switcher' })}
-            />
+            // The vault's home (no note open) is its prompt library.
+            library
           ) : null}
         </main>
 
         {showFab && (
-          <button type="button" className="fab" onClick={() => newNote('')}>
+          <button type="button" className="fab" onClick={newPrompt}>
             <Icon name="plus" size={20} />
-            <span>New note</span>
+            <span>New prompt</span>
           </button>
         )}
 

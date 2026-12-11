@@ -15,7 +15,7 @@ import {
   WidgetType,
 } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
-import type { NoteMeta } from '@notes/core';
+import { type NoteMeta, placeholderKind } from '@notes/core';
 import { parseWikilink } from '../links';
 import { safeHref } from '../safeHref';
 
@@ -31,6 +31,8 @@ export type LinkContext = {
   tag: (tag: string) => void;
   /** M9 public pages: wikilinks render as plain text, not chips that open notes. */
   plain?: boolean;
+  /** The note is a saved prompt: its `{{arguments}}` are marked, not only the built-ins. */
+  prompt?: () => boolean;
 };
 export type LinkContextRef = { current: LinkContext };
 
@@ -238,6 +240,30 @@ function build(view: EditorView, ctx: LinkContextRef): DecorationSet {
           Decoration.mark({
             class: 'cm-lp-tag',
             attributes: { 'data-tag': (m[2] ?? '').slice(1) },
+          }).range(start, end),
+        );
+      }
+      pos = line.to + 1;
+    }
+  }
+
+  // {{placeholders}}: built-ins ({{date}}, {{title}}…) everywhere, since templates use them;
+  // arguments only in a prompt. Like tags, found per visible line, outside code.
+  const inPrompt = ctx.current.prompt?.() ?? false;
+  const placeholderRe = /\{\{\s*([A-Za-z_][\w-]*(?::[^}\n]*)?)\s*\}\}/g;
+  for (const { from, to } of view.visibleRanges) {
+    for (let pos = from; pos <= to; ) {
+      const line = state.doc.lineAt(pos);
+      for (const m of line.text.matchAll(placeholderRe)) {
+        const start = line.from + (m.index ?? 0);
+        const end = start + m[0].length;
+        const inside = syntaxTree(state).resolveInner(start, 1);
+        if (/Code/.test(inside.name) || /Code/.test(inside.parent?.name ?? '')) continue;
+        const builtin = placeholderKind(m[1] ?? '') === 'builtin';
+        if (!builtin && !inPrompt) continue;
+        out.push(
+          Decoration.mark({
+            class: builtin ? 'cm-lp-placeholder cm-lp-placeholder-builtin' : 'cm-lp-placeholder',
           }).range(start, end),
         );
       }
