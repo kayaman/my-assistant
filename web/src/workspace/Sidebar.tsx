@@ -2,6 +2,8 @@ import {
   isPromptPath,
   type NoteMeta,
   PROMPTS_FOLDER,
+  skillDirOf,
+  skillFolderDir,
   type Tree,
   type TreeFile,
   type VaultSummary,
@@ -54,6 +56,8 @@ type Props = {
   onImport?: () => void;
   /** Folder menu: "Download folder (.zip)" (anyone in the vault; online only). */
   onDownloadFolder?: (path: string) => void;
+  /** Folder menu of a skill (`Skills/<dir>` holding a SKILL.md): "Download for Claude (.zip)". */
+  onDownloadSkill?: (path: string) => void;
   /** M11b: an attachment row in the tree was clicked (open or download it). */
   onOpenFile?: (file: TreeFile) => void;
   /** The actions menu of an attachment row (open, share, move, trash). */
@@ -114,13 +118,17 @@ export type FolderEdit = {
 
 export const FOLDER_MOVE_BUSY = 'Another folder is being moved';
 
-/** The tree's per-folder menu. */
+/**
+ * The tree's per-folder menu. `onSkillZip`: the folder is a skill (`Skills/<dir>` holding a
+ * SKILL.md), downloaded for Claude.
+ */
 export function folderMenuItems(
   path: string,
   offline: boolean,
   onDownload?: (path: string) => void,
   pin?: FolderPin,
   edit?: FolderEdit,
+  onSkillZip?: (path: string) => void,
 ): MenuItem[] {
   const waits = <T extends object>(item: T) =>
     edit?.busy && !offline ? { ...item, disabled: true as const, hint: FOLDER_MOVE_BUSY } : item;
@@ -135,9 +143,19 @@ export function folderMenuItems(
         waits(onlineOnly({ label: 'Move to folder…', onSelect: () => edit.onMove(path) }, offline)),
       ]
     : [];
-  const download: MenuItem[] = onDownload
-    ? [onlineOnly({ label: 'Download folder (.zip)', onSelect: () => onDownload(path) }, offline)]
-    : [];
+  const download: MenuItem[] = [
+    ...(onDownload
+      ? [onlineOnly({ label: 'Download folder (.zip)', onSelect: () => onDownload(path) }, offline)]
+      : []),
+    ...(onSkillZip
+      ? [
+          onlineOnly(
+            { label: 'Download for Claude (.zip)', onSelect: () => onSkillZip(path) },
+            offline,
+          ),
+        ]
+      : []),
+  ];
   return [
     ...structure,
     ...(structure.length && download.length ? [{ separator: true as const }] : []),
@@ -411,6 +429,18 @@ export function Sidebar(props: Props) {
               </button>
             </li>
           )}
+          {props.onView && (
+            <li>
+              <button
+                type="button"
+                className="nav-row"
+                aria-current={props.view === 'skills' ? 'page' : undefined}
+                onClick={() => props.onView?.('skills')}
+              >
+                <Icon name="skill" /> Skills
+              </button>
+            </li>
+          )}
           {props.onDaily && (
             <li>
               <button type="button" className="nav-row" onClick={props.onDaily}>
@@ -521,6 +551,7 @@ export function Sidebar(props: Props) {
                 onNewNote={props.onNewNote}
                 onDeleteFolder={props.onDeleteFolder}
                 onDownloadFolder={props.onDownloadFolder}
+                onDownloadSkill={props.onDownloadSkill}
                 files={files}
                 edit={edit}
                 noteMenu={props.noteMenu}
@@ -642,6 +673,7 @@ function TreeItem({
   onNewNote,
   onDeleteFolder,
   onDownloadFolder,
+  onDownloadSkill,
   files,
   edit,
   noteMenu,
@@ -657,6 +689,7 @@ function TreeItem({
   onNewNote: (folder: string) => void;
   onDeleteFolder: (path: string) => void;
   onDownloadFolder?: (path: string) => void;
+  onDownloadSkill?: (path: string) => void;
   files: FileRowProps;
   edit?: TreeEdit;
   noteMenu?: (note: NoteMeta) => MenuItem[];
@@ -718,6 +751,9 @@ function TreeItem({
   const open = isOpen(node.path);
   const folderItem: MoveItem = { kind: 'folder', path: node.path };
   const draggable = dnd.canDrag(folderItem);
+  const isSkill =
+    skillFolderDir(node.path) !== undefined &&
+    node.children.some((c) => c.kind === 'note' && skillDirOf(c.note.path) !== undefined);
   const menuItems = folderMenuItems(
     node.path,
     offline,
@@ -731,6 +767,7 @@ function TreeItem({
       empty: node.children.length === 0,
       busy: edit.busy,
     },
+    isSkill ? onDownloadSkill : undefined,
   );
   return (
     <li className="tree-row-li">
@@ -795,6 +832,7 @@ function TreeItem({
               onNewNote={onNewNote}
               onDeleteFolder={onDeleteFolder}
               onDownloadFolder={onDownloadFolder}
+              onDownloadSkill={onDownloadSkill}
               files={files}
               edit={edit}
               noteMenu={noteMenu}

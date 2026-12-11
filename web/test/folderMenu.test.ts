@@ -55,3 +55,16 @@ describe('folder menu: new note and delete', () => {
     );
   });
 });
+
+describe('folder menu: a skill', () => {
+  it('a skill folder can be downloaded for Claude, online only', () => {
+    const onSkillZip = vi.fn();
+    const items = folderMenuItems('Skills/pdf', false, noop, undefined, undefined, onSkillZip);
+    expect(labels(items)).toEqual(['Download folder (.zip)', 'Download for Claude (.zip)']);
+    const item = items[1];
+    if (item && 'onSelect' in item) item.onSelect();
+    expect(onSkillZip).toHaveBeenCalledWith('Skills/pdf');
+    const off = folderMenuItems('Skills/pdf', true, noop, undefined, undefined, onSkillZip);
+    expect(off[1]).toMatchObject({ disabled: true, hint: OFFLINE_HINT });
+  });
+});

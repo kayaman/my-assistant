@@ -32,6 +32,8 @@ export const seed: SeedVault[] = [
       'Prompts',
       'Prompts/Writing',
       'Reading',
+      'Skills',
+      'Skills/meeting-notes',
       'Templates',
     ],
     settings: { dailyTemplate: 'Templates/Daily.md' },
@@ -144,6 +146,30 @@ Start with one sentence on what it is and why it matters, then the three ideas I
         `Draft a reply to the email below. Tone: {{tone}}. Say yes or no to {{ask}} in the first sentence, then keep it short.
 
 {{email}}`,
+      ],
+      [
+        'Skills/meeting-notes/SKILL.md',
+        `---
+name: meeting-notes
+description: 'Turns rough meeting notes into a summary with decisions and actions. Use when the user pastes notes from a meeting.'
+---
+
+# Meeting notes
+
+1. Read the notes the user gives you.
+2. Write them up in the shape of template.md in this skill: a two-line summary, the decisions, then the actions with an owner each.
+3. Ask about any action that has no owner.`,
+      ],
+      [
+        'Skills/meeting-notes/template.md',
+        `## Summary
+Two lines on what was decided and why.
+
+## Decisions
+- 
+
+## Actions
+- [ ] Owner: action`,
       ],
       [
         'Reading/Reading list.md',
