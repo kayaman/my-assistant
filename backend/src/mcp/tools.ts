@@ -18,6 +18,10 @@ import {
   promptFileNames,
   promptWithDescription,
   roleAtLeast,
+  SKILLS_FOLDER,
+  skillName,
+  skillNote,
+  skillProblems,
   toggleTaskLine,
 } from '@notes/core';
 import { z } from 'zod';
@@ -52,6 +56,7 @@ import {
   ToolError,
   type VaultRef,
 } from './resolve';
+import { collectSkills, pickSkill, readSkillFile, renderSkill } from './skills';
 
 /** Test seams: a hook between read and write of the read-modify-write tools, the clock, sleep. */
 export const mcpHooks = {
@@ -352,6 +357,72 @@ export function registerTools(server: McpServer, sub: string): void {
   );
 
   server.registerTool(
+    'list_skills',
+    {
+      title: 'List skills',
+      description: `The skills saved in the "${SKILLS_FOLDER}" folder of your libraries (Claude's skill format: a folder with a SKILL.md): name, description, library, path, number of files, and any problems in its frontmatter. Use one with use_skill.`,
+      inputSchema: z.object({ vault: vaultArg.optional() }),
+      annotations: READ,
+    },
+    ({ vault }) =>
+      run('list_skills', async () => {
+        const vr = vault ? await resolveVault(sub, vault, 'viewer') : undefined;
+        const skills = await collectSkills(sub, vr?.id);
+        return ok({
+          skills: skills.map((s) => ({
+            name: s.name,
+            description: s.description,
+            library: s.vaultName,
+            path: s.path,
+            files: s.files.length,
+            problems: s.problems,
+          })),
+        });
+      }),
+  );
+
+  server.registerTool(
+    'use_skill',
+    {
+      title: 'Use a skill',
+      description:
+        "Returns a skill's instructions (its SKILL.md) and the list of its files. Follow the instructions; read a file with read_skill_file only when they need it. Use it when a request matches a skill's description, or when the user asks for a skill by name.",
+      inputSchema: z.object({
+        skill: z.string().min(1).describe('The skill name from list_skills, or its folder name.'),
+        vault: vaultArg.optional().describe('Only look in this library (id or name).'),
+      }),
+      annotations: READ,
+    },
+    ({ skill, vault }) =>
+      run('use_skill', async () => {
+        const vr = vault ? await resolveVault(sub, vault, 'viewer') : undefined;
+        const s = pickSkill(await collectSkills(sub, vr?.id), skill);
+        return { content: [{ type: 'text', text: renderSkill(s) }] };
+      }),
+  );
+
+  server.registerTool(
+    'read_skill_file',
+    {
+      title: 'Read a skill file',
+      description:
+        'Returns one file of a skill, by its path in the skill folder as use_skill lists it ("forms/fields.md"): a note as its text, an attachment the way read_attachment sends it (images as images, text files as text, other files as their bytes; a file too big to include as a link).',
+      inputSchema: z.object({
+        skill: z.string().min(1).describe('The skill name from list_skills, or its folder name.'),
+        path: z.string().min(1).describe('The path of the file in the skill folder.'),
+        vault: vaultArg.optional().describe('Only look in this library (id or name).'),
+      }),
+      annotations: READ,
+    },
+    ({ skill, path, vault }) =>
+      run('read_skill_file', async () => {
+        const vr = vault ? await resolveVault(sub, vault, 'viewer') : undefined;
+        const s = pickSkill(await collectSkills(sub, vr?.id), skill);
+        return { content: await readSkillFile(s, path) };
+      }),
+  );
+
+  server.registerTool(
     'list_vaults',
     {
       title: 'List vaults',
@@ -560,6 +631,57 @@ export function registerTools(server: McpServer, sub: string): void {
             await createAt(vr.id, sub, path, promptWithDescription(text, description), {
               taken: `There is already a prompt at ${quoted(path)}. Choose another name, or change that one with read_note and update_note.`,
               invalid: `${quoted(name)} isn't a valid prompt name: use letters, digits and spaces, with "/" only between sub-folders.`,
+            }),
+          ),
+        );
+      }),
+  );
+
+  server.registerTool(
+    'save_skill',
+    {
+      title: 'Save a skill',
+      description: `Saves a new skill as ${SKILLS_FOLDER}/<name>/SKILL.md (Claude's skill format), so it can be used later with use_skill or downloaded to upload to Claude. Fails if that skill exists: change it with read_note and update_note instead. To give it files, create notes in its folder with create_note.`,
+      inputSchema: z.object({
+        vault: vaultArg,
+        name: z
+          .string()
+          .min(1)
+          .describe(
+            'The skill name: lowercase letters, digits and hyphens, at most 64 characters, e.g. "cover-letters". Also its folder name.',
+          ),
+        description: z
+          .string()
+          .min(1)
+          .describe(
+            'What the skill does and when to use it, at most 1024 characters. Claude reads it to decide when the skill applies.',
+          ),
+        instructions: z
+          .string()
+          .min(1)
+          .describe('The instructions to follow when the skill is used, in Markdown.'),
+      }),
+      annotations: WRITE,
+    },
+    ({ vault, name, description, instructions }) =>
+      run('save_skill', async () => {
+        const vr = await resolveVault(sub, vault, 'editor');
+        const n = name.trim();
+        const d = description.replace(/\s+/g, ' ').trim();
+        const problems = skillProblems(n, d);
+        if (problems.length) {
+          const better = skillName(n);
+          const hint =
+            better && better !== n && problems.some((p) => p.startsWith('The name'))
+              ? ` Try the name ${quoted(better)}.`
+              : '';
+          throw new ToolError(`Nothing was saved. ${problems.join(' ')}${hint}`);
+        }
+        const path = `${SKILLS_FOLDER}/${n}/SKILL.md`;
+        return ok(
+          meta(
+            await createAt(vr.id, sub, path, skillNote(n, d, instructions), {
+              taken: `There is already a skill at ${quoted(path)}. Choose another name, or change that one with read_note and update_note.`,
             }),
           ),
         );

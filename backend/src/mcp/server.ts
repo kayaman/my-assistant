@@ -17,6 +17,8 @@ Prompts: notes in a vault's "Prompts" folder are saved prompts, written once and
 
 Attachments: files embedded in a note or prompt as ![[name]]. run_prompt sends a prompt's files with it (images as images, text as text, other files such as PDFs as their bytes); a file too big to include comes as a link: read it with read_attachment. read_attachment reads any attachment by id, path or embed name.
 
+Skills: a folder in a library's "Skills" folder that holds a SKILL.md is a skill, in Claude's skill format: a name, a description saying when to use it, then instructions; the folder's other notes and files are the skill's files. list_skills shows them. When a request matches a skill's description, call use_skill and follow the instructions it returns; read one of its files with read_skill_file only when the instructions need it. To save a new skill, use save_skill; to change one, read_note its SKILL.md and update_note it.
+
 Vaults: every tool except list_vaults takes a "vault" argument: the vault id or its name (case-insensitive). Call list_vaults first when you do not know the vault; it also shows your role there (viewer = read only; editor or owner = can write).
 
 Notes: a "note" argument may be the note id, its path inside the vault ("Projects/Plan.md"; ".md" optional, any case) or its title (the file name without ".md", resolved like a [[wikilink]]). When a title matches several notes you get the candidate paths: retry with the full path or the id.

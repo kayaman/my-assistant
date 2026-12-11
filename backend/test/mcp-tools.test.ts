@@ -88,9 +88,13 @@ describe('tools/list', () => {
       'list_prompts',
       'run_prompt',
       'read_attachment',
+      'list_skills',
+      'use_skill',
+      'read_skill_file',
     ];
     const writes = [
       'save_prompt',
+      'save_skill',
       'create_note',
       'update_note',
       'append_to_note',
@@ -770,6 +774,10 @@ describe('move_folder', () => {
   it('the instructions introduce Assistant as a prompt library, prompts first', () => {
     expect(INSTRUCTIONS).toMatch(/^Assistant \(ai-assisted\.dev\): the user's prompt library/);
     expect(INSTRUCTIONS).toMatch(/save_prompt/);
+    // Skills: use_skill when a request matches a skill's description.
+    expect(INSTRUCTIONS).toMatch(/matches a skill's description, call use_skill/);
+    expect(INSTRUCTIONS).toMatch(/read_skill_file/);
+    expect(INSTRUCTIONS).toMatch(/save_skill/);
     expect(INSTRUCTIONS.indexOf('run_prompt')).toBeLessThan(
       INSTRUCTIONS.indexOf('expected_version'),
     );
