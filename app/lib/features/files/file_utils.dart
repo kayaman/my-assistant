@@ -101,6 +101,13 @@ IconData iconForAttachment(String t) {
   return Icons.insert_drive_file_outlined;
 }
 
+/// The embed to paste for [f]: `![[name]]`, or `![[folder/name]]` when another file in
+/// [all] has that name (so it can't resolve to the other one).
+String embedFor(TreeFile f, List<TreeFile> all) {
+  final twin = all.any((o) => o.id != f.id && o.name.toLowerCase() == f.name.toLowerCase());
+  return '![[${twin ? f.path : f.name}]]';
+}
+
 /// Runs [write], which puts a file into [folder]; when the server answers that the folder
 /// doesn't exist (404 folder_not_found), creates it and runs [write] once more. So the first
 /// upload into Files/ creates that folder.

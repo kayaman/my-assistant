@@ -1,6 +1,7 @@
 // The vault's folder/note tree (web/src/workspace/Sidebar.tsx). M12: notes, attachments
 // and folders can be long-pressed and dragged onto a folder or the vault root (attachments
-// onto a folder only: files live in folders). The folder menu uploads files into it.
+// onto a folder only: files live in folders). The folder menu uploads files into it; an
+// attachment row has its own menu (web/src/files/fileMenu.ts).
 import 'dart:async';
 
 import 'package:flutter/gestures.dart' show kLongPressTimeout, kTouchSlop;
@@ -17,6 +18,9 @@ import 'note_actions.dart';
 import 'skeleton.dart';
 
 enum _FolderAction { newNote, newFolder, upload, move, rename, delete, download, keepOffline }
+
+/// The actions on an attachment row (web fileMenuItems, plus Copy embed).
+enum FileAction { open, download, share, copyEmbed, move, trash }
 
 /// What is dragged in the tree (M12).
 sealed class TreeDragItem {
@@ -73,6 +77,7 @@ class NoteTreeView extends StatefulWidget {
     this.expandAll = false,
     this.online = true,
     this.onOpenFile,
+    this.onFileAction,
     this.attachments,
     this.folderSize,
     this.onKeepOffline,
@@ -93,6 +98,9 @@ class NoteTreeView extends StatefulWidget {
 
   /// M11b: an attachment row was tapped.
   final void Function(TreeFile file)? onOpenFile;
+
+  /// An action from an attachment row's menu; null = no menu.
+  final void Function(TreeFile file, FileAction action)? onFileAction;
 
   /// M11b: what this device keeps offline; null = no offline storage (no toggle).
   final AttachmentState? attachments;
@@ -326,6 +334,40 @@ class _NoteTreeViewState extends State<NoteTreeView> {
     ],
   ];
 
+  /// The attachment menu at a long press.
+  Future<void> _showFileMenu(TreeFile file, Offset position) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final local = overlay.globalToLocal(position);
+    final picked = await showMenu<FileAction>(
+      context: context,
+      position: RelativeRect.fromLTRB(local.dx, local.dy, overlay.size.width - local.dx, overlay.size.height - local.dy),
+      items: _fileItems(file),
+    );
+    if (picked != null) widget.onFileAction?.call(file, picked);
+  }
+
+  /// Offline, a file kept on this device still opens, downloads and shares; moving and
+  /// trashing need the server (web fileMenuItems).
+  List<PopupMenuEntry<FileAction>> _fileItems(TreeFile file) {
+    final away = !widget.online && !(widget.attachments?.held.containsKey(file.id) ?? false);
+    PopupMenuItem<FileAction> item(FileAction v, String label, {bool off = false, Color? color}) => PopupMenuItem(
+      value: v,
+      enabled: !off,
+      child: Text(off ? '$label ($onlineOnlyHint)' : label, style: color == null ? null : TextStyle(color: color)),
+    );
+    return [
+      item(FileAction.open, 'Open', off: away),
+      item(FileAction.download, 'Download', off: away),
+      item(FileAction.share, 'Share…', off: away),
+      item(FileAction.copyEmbed, 'Copy embed'),
+      if (widget.canEdit) ...[
+        const PopupMenuDivider(),
+        item(FileAction.move, 'Move to folder…', off: !widget.online),
+        item(FileAction.trash, 'Move to trash', off: !widget.online, color: Theme.of(context).colorScheme.error),
+      ],
+    ];
+  }
+
   /// A folder action that needs the server: off, with the hint, while offline.
   PopupMenuItem<_FolderAction> _onlineItem(_FolderAction value, String label) => PopupMenuItem(
     value: value,
@@ -394,25 +436,38 @@ class _NoteTreeViewState extends State<NoteTreeView> {
       case FileNode(:final file):
         final kept = attachments?.held.containsKey(file.id) ?? false;
         final onOpenFile = widget.onOpenFile;
+        final menu = widget.onFileAction != null;
+        const keptIcon = Tooltip(
+          message: 'Kept on this device',
+          child: Padding(
+            padding: EdgeInsets.only(right: 12),
+            child: Icon(Icons.offline_pin_outlined, size: 16),
+          ),
+        );
         return _draggable(
           DraggedFile(file),
           node.name,
           iconForAttachment(file.contentType),
           enabled: widget.online,
+          onMenu: menu ? (at) => _showFileMenu(file, at) : null,
           ListTile(
             key: ValueKey('file:${file.id}'),
             contentPadding: indent,
             leading: Icon(iconForAttachment(file.contentType), size: 20, color: Theme.of(context).colorScheme.tertiary),
             title: Text(node.name, overflow: TextOverflow.ellipsis),
             onTap: onOpenFile == null ? null : () => onOpenFile(file),
-            trailing: kept
-                ? const Tooltip(
-                    message: 'Kept on this device',
-                    child: Padding(
-                      padding: EdgeInsets.only(right: 12),
-                      child: Icon(Icons.offline_pin_outlined, size: 16),
+            trailing: menu && widget.menuButtons
+                ? Row(mainAxisSize: MainAxisSize.min, children: [
+                    if (kept) keptIcon,
+                    PopupMenuButton<FileAction>(
+                      key: ValueKey('file-menu:${file.id}'),
+                      tooltip: 'Actions for ${file.name}',
+                      onSelected: (a) => widget.onFileAction?.call(file, a),
+                      itemBuilder: (_) => _fileItems(file),
                     ),
-                  )
+                  ])
+                : kept
+                ? keptIcon
                 : null,
           ),
         );

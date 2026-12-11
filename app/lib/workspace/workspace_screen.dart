@@ -7,7 +7,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
@@ -20,7 +20,7 @@ import '../core/trail.dart';
 import '../core/tree.dart';
 import '../features/download/download.dart' show embedsFiles;
 import '../features/download/note_download.dart';
-import '../features/files/attachment_open.dart' show canOpenAttachment, openAttachment;
+import '../features/files/attachment_open.dart' show canOpenAttachment, openAttachment, shareAttachment;
 import '../features/files/file_utils.dart';
 import '../offline/attachment_sync.dart' show AttachmentState, folderSize;
 import '../features/links/backlinks_panel.dart';
@@ -1468,6 +1468,86 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     }
   }
 
+  /// An attachment row's menu (web fileMenuItems, plus Copy embed).
+  Future<void> _onFileAction(TreeFile f, FileAction a) async {
+    final meta = FileMeta.fromTree(f);
+    switch (a) {
+      case FileAction.open:
+        return _openFile(f);
+      case FileAction.download:
+        try {
+          await openAttachment(ref, _vault.id, meta, download: true);
+        } catch (e) {
+          _toast(couldnt('download “${f.name}”', e));
+        }
+      case FileAction.share:
+        try {
+          await shareAttachment(ref, _vault.id, meta);
+        } catch (e) {
+          _toast(couldnt('share “${f.name}”', e));
+        }
+      case FileAction.copyEmbed:
+        final embed = embedFor(f, _tree.files);
+        await Clipboard.setData(ClipboardData(text: embed));
+        _toast('Copied $embed');
+      case FileAction.move:
+        final folders = allFolders(_tree);
+        if (!folders.any((d) => d.isNotEmpty && pathKey(d) != pathKey(f.folder))) {
+          return _toast('There is no other folder to move “${f.name}” to.');
+        }
+        final to = await showFolderPicker(
+          context,
+          folders,
+          title: 'Move “${f.name}” to',
+          current: f.folder,
+          root: false,
+        );
+        if (to != null && mounted) await _moveFileInto(f, to);
+      case FileAction.trash:
+        await _trashFile(f);
+    }
+  }
+
+  /// Moves an attachment to the trash (restorable for 30 days); the snack bar offers Undo.
+  Future<void> _trashFile(TreeFile f) async {
+    final api = _api;
+    final vaultId = _vault.id;
+    void refresh() {
+      if (!mounted) return;
+      _refreshTree();
+      ref.invalidate(filesProvider(vaultId));
+    }
+
+    try {
+      await api.deleteFile(vaultId, f.id);
+    } catch (e) {
+      return _toast(couldnt('move “${f.name}” to the trash', e));
+    }
+    refresh();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Moved “${f.name}” to the trash.'),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () async {
+              try {
+                final restored = await api.restoreFile(vaultId, f.id);
+                if (restored.name != f.name || restored.folder != f.folder) {
+                  _toast('Restored as “${restored.path}”.');
+                }
+              } catch (e) {
+                _toast(couldnt('restore “${f.name}”', e));
+              }
+              refresh();
+            },
+          ),
+        ),
+      );
+  }
+
   /// "Keep attachments offline" for [folder] ('' = the whole vault) on this device.
   Future<void> _keepOffline(String folder, bool on) async {
     final sync = _sync;
@@ -1645,6 +1725,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         return NoteTreeView(
           nodes: buildTree(value.folders, value.notes, tag: tag, files: value.files),
           onOpenFile: _openFile,
+          onFileAction: _onFileAction,
           attachments: attachments,
           folderSize: (folder) => folderSize(value.files, folder),
           onKeepOffline: _keepOffline,
