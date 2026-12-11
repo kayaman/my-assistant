@@ -2,6 +2,7 @@ import {
   isPromptPath,
   type NoteMeta,
   PROMPTS_FOLDER,
+  SKILLS_FOLDER,
   skillDirOf,
   skillFolderDir,
   type Tree,
@@ -37,8 +38,14 @@ type Props = {
   /** M7: opens the Share dialog for the current vault. */
   onShare?: () => void;
   onNewNote: (folder: string) => void;
-  /** The main create action; without it, a new note in Prompts/. */
+  /** The New menu's Prompt item; without it, a new note in Prompts/. */
   onNewPrompt?: () => void;
+  /** The New menu's Skill item. */
+  onNewSkill?: () => void;
+  /** The Home row: the library's dashboard (no note, no view). */
+  onHome?: () => void;
+  /** The dashboard is on screen. */
+  atHome?: boolean;
   onNewFolder: (parent: string) => void;
   onDeleteFolder: (path: string) => void;
   onOpenNote: (id: string) => void;
@@ -78,6 +85,11 @@ type Props = {
   folderMoveBusy?: boolean;
   /** M13: a note row's full menu (rename, move, pin, delete). */
   noteMenu?: (note: NoteMeta) => MenuItem[];
+  /**
+   * Hide the top-level Prompts/ and Skills/ folders from the tree: they have their own views
+   * (a tag filter still shows what matches inside them).
+   */
+  hideFeatureFolders?: boolean;
   /** Extra sections at the bottom of the scroll area (e.g. Attachments). */
   children?: ReactNode;
 };
@@ -326,14 +338,51 @@ export function vaultMenuItems(
   ];
 }
 
+/** A top-level Prompts/ or Skills/ folder: those have their own views. */
+export function isFeatureFolder(n: TreeNode): boolean {
+  if (n.kind !== 'folder') return false;
+  const p = n.path.toLowerCase();
+  return p === PROMPTS_FOLDER.toLowerCase() || p === SKILLS_FOLDER.toLowerCase();
+}
+
+/**
+ * The sidebar's single New menu: what to create, and where. A note or folder goes in the
+ * folder of the open note (`folder`; '' = the library root); a prompt and a skill go in their
+ * own folders. Items whose handler is missing are left out.
+ */
+export function newMenuItems(o: {
+  folder: string;
+  offline: boolean;
+  onNote: (folder: string) => void;
+  onPrompt: () => void;
+  onSkill?: () => void;
+  onFolder: (parent: string) => void;
+  onDaily?: () => void;
+  onUpload?: (folder: string) => void;
+}): MenuItem[] {
+  const where = o.folder ? ` in “${o.folder}”` : '';
+  return [
+    { label: 'Note', hint: where ? where.trim() : undefined, onSelect: () => o.onNote(o.folder) },
+    { label: 'Prompt', onSelect: o.onPrompt },
+    ...(o.onSkill ? [{ label: 'Skill', onSelect: o.onSkill }] : []),
+    ...(o.onDaily ? [{ label: 'Today’s note', onSelect: o.onDaily }] : []),
+    { separator: true as const },
+    { label: 'Folder…', onSelect: () => o.onFolder(o.folder) },
+    ...(o.onUpload
+      ? [onlineOnly({ label: 'Upload files…', onSelect: () => o.onUpload?.(o.folder) }, o.offline)]
+      : []),
+  ];
+}
+
 export function Sidebar(props: Props) {
   const { vault, tree, tagFilter } = props;
   const offline = !!props.offline;
   const offlineAttrs = offline ? { disabled: true, title: OFFLINE_HINT } : {};
-  const nodes = useMemo(
-    () => (tree ? buildTree(tree.folders, tree.notes, tagFilter, tree.files) : []),
-    [tree, tagFilter],
-  );
+  const hideFeatures = !!props.hideFeatureFolders && !tagFilter;
+  const nodes = useMemo(() => {
+    const all = tree ? buildTree(tree.folders, tree.notes, tagFilter, tree.files) : [];
+    return hideFeatures ? all.filter((n) => !isFeatureFolder(n)) : all;
+  }, [tree, tagFilter, hideFeatures]);
   const { isOpen, toggle } = useExpanded(vault?.id, props.currentPath);
   const dnd = useDnd({
     canEdit: props.canEdit,
@@ -395,36 +444,42 @@ export function Sidebar(props: Props) {
 
       {vault && props.canEdit && (
         <div className="sidebar-actions">
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={props.onNewPrompt ?? (() => props.onNewNote(PROMPTS_FOLDER))}
-          >
-            <Icon name="prompt" /> New prompt
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => props.onNewNote(currentFolder)}
-            aria-label="New note"
-            title="New note"
-          >
-            <Icon name="notePlus" />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => props.onNewFolder(currentFolder)}
-            aria-label="New folder"
-            title="New folder"
-          >
-            <Icon name="folderPlus" />
-          </button>
+          <Menu
+            label="New"
+            buttonClassName="btn btn-primary sidebar-new"
+            button={
+              <>
+                <Icon name="plus" /> New
+              </>
+            }
+            items={newMenuItems({
+              folder: currentFolder,
+              offline,
+              onNote: props.onNewNote,
+              onPrompt: props.onNewPrompt ?? (() => props.onNewNote(PROMPTS_FOLDER)),
+              onSkill: props.onNewSkill,
+              onFolder: props.onNewFolder,
+              onDaily: props.onDaily,
+              onUpload: props.onUploadTo,
+            })}
+          />
         </div>
       )}
 
       {vault && (
         <ul className="sidebar-nav" aria-label="Views">
+          {props.onHome && (
+            <li>
+              <button
+                type="button"
+                className="nav-row"
+                aria-current={props.atHome ? 'page' : undefined}
+                onClick={props.onHome}
+              >
+                <Icon name="home" /> Home
+              </button>
+            </li>
+          )}
           {props.onView && (
             <li>
               <button
@@ -446,13 +501,6 @@ export function Sidebar(props: Props) {
                 onClick={() => props.onView?.('skills')}
               >
                 <Icon name="skill" /> Skills
-              </button>
-            </li>
-          )}
-          {props.onDaily && (
-            <li>
-              <button type="button" className="nav-row" onClick={props.onDaily}>
-                <Icon name="calendar" /> Today’s note
               </button>
             </li>
           )}
@@ -544,28 +592,31 @@ export function Sidebar(props: Props) {
             )}
           </div>
         ) : (
-          <ul className="tree" aria-label="Notes and folders">
-            {nodes.map((n) => (
-              <TreeItem
-                key={n.path}
-                node={n}
-                depth={0}
-                isOpen={(p) => !!tagFilter || isOpen(p)}
-                toggle={toggle}
-                currentNoteId={props.currentNoteId}
-                canEdit={props.canEdit}
-                offline={offline}
-                onOpenNote={props.onOpenNote}
-                onNewNote={props.onNewNote}
-                onDeleteFolder={props.onDeleteFolder}
-                onDownloadFolder={props.onDownloadFolder}
-                onDownloadSkill={props.onDownloadSkill}
-                files={files}
-                edit={edit}
-                noteMenu={props.noteMenu}
-              />
-            ))}
-          </ul>
+          <>
+            {hideFeatures && <h2 className="sidebar-section-title">Notes</h2>}
+            <ul className="tree" aria-label="Notes and folders">
+              {nodes.map((n) => (
+                <TreeItem
+                  key={n.path}
+                  node={n}
+                  depth={0}
+                  isOpen={(p) => !!tagFilter || isOpen(p)}
+                  toggle={toggle}
+                  currentNoteId={props.currentNoteId}
+                  canEdit={props.canEdit}
+                  offline={offline}
+                  onOpenNote={props.onOpenNote}
+                  onNewNote={props.onNewNote}
+                  onDeleteFolder={props.onDeleteFolder}
+                  onDownloadFolder={props.onDownloadFolder}
+                  onDownloadSkill={props.onDownloadSkill}
+                  files={files}
+                  edit={edit}
+                  noteMenu={props.noteMenu}
+                />
+              ))}
+            </ul>
+          </>
         )}
         {dnd.dragging && dropRule(dnd.dragging, '') === 'ok' && (
           // Pointer-only, like the drag itself: "Move to folder…" is the keyboard path.

@@ -388,7 +388,8 @@ describe('structure changes offline', () => {
   it('folders are created and deleted through the engine offline', async () => {
     const engine = fakeEngine();
     await render(engine, '/v/v');
-    const add = byLabel('New folder');
+    await click(byLabel('New'));
+    const add = button((b) => b.textContent?.trim() === 'Folder…');
     expect(add?.disabled).toBe(false);
     await click(byLabel('Actions for folder Empty'));
     const del = byText('Delete folder…');

@@ -224,13 +224,23 @@ describe('SettingsDialog', () => {
         onSaveVault={async () => undefined}
         mcp={mcp}
         offline={offline}
+        initialTab="connect"
         onClose={() => {}}
       />,
     );
 
   it('shows Connect Claude only when the build has the MCP URL and client ID', () => {
     expect(render(config)).toContain('Connect Claude');
+    expect(render(config)).toMatch(/role="tab"[^>]*aria-selected="true"[^>]*>Connect AI/);
     expect(render(undefined)).not.toContain('Connect Claude');
+    expect(render(undefined)).not.toContain('role="tab"');
+  });
+
+  it('explains ChatGPT as well as Claude', () => {
+    const html = render(config);
+    expect(html).toContain('ChatGPT');
+    expect(html).toContain('Developer mode');
+    expect(html).toContain('redirect URI');
   });
 
   it('shows the Claude connections list, offline-aware', () => {

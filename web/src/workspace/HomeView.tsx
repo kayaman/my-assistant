@@ -1,0 +1,201 @@
+import { isPromptPath, type NoteMeta } from '@notes/core';
+import type { ReactNode } from 'react';
+import { Icon, type IconName } from '../ui/Icon';
+import { skillNotes } from './skillRows';
+
+/** How many notes each list on the dashboard shows. */
+export const HOME_LIST = 6;
+
+/**
+ * The prompts the dashboard offers first, at most `limit`. `recentIds` is this device's
+ * recently opened notes, newest first; `pinnedIds` the user's pins.
+ */
+export function homePrompts(
+  prompts: readonly NoteMeta[],
+  recentIds: readonly string[],
+  pinnedIds: ReadonlySet<string>,
+  limit = HOME_LIST,
+): NoteMeta[] {
+  // TODO(you): rank the prompts for the home screen. Baseline: the most recently edited.
+  void recentIds;
+  void pinnedIds;
+  return [...prompts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit);
+}
+
+export type HomeViewProps = {
+  vaultName: string;
+  notes: readonly NoteMeta[];
+  pinned: readonly NoteMeta[];
+  /** This device's recently opened notes, newest first. */
+  recent: readonly NoteMeta[];
+  canEdit: boolean;
+  offline: boolean;
+  /** Set when Claude can be connected (the MCP server is configured). */
+  onConnect?: () => void;
+  onOpen: (noteId: string) => void;
+  onNewNote: () => void;
+  onNewPrompt: () => void;
+  onNewSkill: () => void;
+  onDaily?: () => void;
+  onSearch: () => void;
+  onView: (view: 'prompts' | 'skills' | 'tasks') => void;
+};
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function greeting(now: Date): string {
+  const h = now.getHours();
+  return h < 5
+    ? 'Good evening'
+    : h < 12
+      ? 'Good morning'
+      : h < 18
+        ? 'Good afternoon'
+        : 'Good evening';
+}
+
+function Action(p: { icon: IconName; label: string; hint?: string; onClick: () => void }) {
+  return (
+    <button type="button" className="home-action" onClick={p.onClick}>
+      <Icon name={p.icon} size={18} />
+      <span className="home-action-label">{p.label}</span>
+      {p.hint && <small>{p.hint}</small>}
+    </button>
+  );
+}
+
+function NoteList(p: {
+  id: string;
+  title: string;
+  icon: IconName;
+  notes: readonly NoteMeta[];
+  empty: string;
+  more?: { label: string; onClick: () => void };
+  onOpen: (id: string) => void;
+}) {
+  return (
+    <section className="home-card" aria-labelledby={p.id}>
+      <header className="home-card-head">
+        <h2 id={p.id}>{p.title}</h2>
+        {p.more && (
+          <button type="button" className="btn-link" onClick={p.more.onClick}>
+            {p.more.label}
+          </button>
+        )}
+      </header>
+      {p.notes.length === 0 ? (
+        <p className="home-empty">{p.empty}</p>
+      ) : (
+        <ul className="home-list">
+          {p.notes.map((n) => {
+            const folder = n.path.includes('/') ? n.path.slice(0, n.path.lastIndexOf('/')) : '';
+            return (
+              <li key={n.id}>
+                <button type="button" className="home-row" onClick={() => p.onOpen(n.id)}>
+                  <Icon name={p.icon} size={14} />
+                  <span className="home-row-title">{n.title}</span>
+                  {folder && <small>{folder}</small>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** A library's home: quick actions, then pinned, recent, prompts and skills at a glance. */
+export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }) {
+  const prompts = p.notes.filter((n) => isPromptPath(n.path));
+  const skills = skillNotes(p.notes);
+  const noteCount = p.notes.length - prompts.length - skills.length;
+  const pinnedIds = new Set(p.pinned.map((n) => n.id));
+  const top = homePrompts(
+    prompts,
+    p.recent.map((n) => n.id),
+    pinnedIds,
+  );
+  return (
+    <section className="view-page home" aria-labelledby="home-h">
+      <header className="view-head">
+        <h1 id="home-h">{greeting(p.now ?? new Date())}</h1>
+      </header>
+      <p className="view-intro">
+        {p.vaultName}: {plural(noteCount, 'note')}, {plural(prompts.length, 'prompt')},{' '}
+        {plural(skills.length, 'skill')}.
+      </p>
+
+      <div className="home-actions">
+        {p.canEdit && <Action icon="notePlus" label="New note" onClick={p.onNewNote} />}
+        {p.canEdit && <Action icon="prompt" label="New prompt" onClick={p.onNewPrompt} />}
+        {p.canEdit && <Action icon="skill" label="New skill" onClick={p.onNewSkill} />}
+        {p.canEdit && p.onDaily && (
+          <Action icon="calendar" label="Today’s note" onClick={p.onDaily} />
+        )}
+        <Action icon="search" label="Find anything" hint="Ctrl K" onClick={p.onSearch} />
+        <Action icon="check" label="Tasks" onClick={() => p.onView('tasks')} />
+      </div>
+
+      <div className="home-grid">
+        {p.pinned.length > 0 && (
+          <NoteList
+            id="home-pinned"
+            title="Pinned"
+            icon="pin"
+            notes={p.pinned.slice(0, HOME_LIST)}
+            empty=""
+            onOpen={p.onOpen}
+          />
+        )}
+        <NoteList
+          id="home-recent"
+          title="Recent"
+          icon="list"
+          notes={p.recent.slice(0, HOME_LIST)}
+          empty="Notes you open show up here."
+          onOpen={p.onOpen}
+        />
+        <NoteList
+          id="home-prompts"
+          title="Prompts"
+          icon="prompt"
+          notes={top}
+          empty={p.canEdit ? 'No prompts yet: make one with New prompt.' : 'No prompts yet.'}
+          more={{ label: 'All prompts', onClick: () => p.onView('prompts') }}
+          onOpen={p.onOpen}
+        />
+        <NoteList
+          id="home-skills"
+          title="Skills"
+          icon="skill"
+          notes={skills.slice(0, HOME_LIST).map((s) => ({
+            ...s,
+            // A skill is known by its folder, not by "SKILL".
+            title: s.path.split('/').at(-2) ?? s.title,
+            path: '',
+          }))}
+          empty={p.canEdit ? 'No skills yet: make one with New skill.' : 'No skills yet.'}
+          more={{ label: 'All skills', onClick: () => p.onView('skills') }}
+          onOpen={p.onOpen}
+        />
+      </div>
+
+      {p.onConnect && (
+        <aside className="home-card home-connect">
+          <Icon name="link" size={18} />
+          <div>
+            <h2>Use your prompts in Claude and ChatGPT</h2>
+            <p className="home-empty">
+              Connect this library once, then ask for any prompt or skill by name.
+            </p>
+          </div>
+          <button type="button" className="btn" onClick={p.onConnect} disabled={p.offline}>
+            How to connect
+          </button>
+        </aside>
+      )}
+      {p.children}
+    </section>
+  );
+}
