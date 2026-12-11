@@ -280,7 +280,7 @@ export function registerTools(server: McpServer, sub: string): void {
     {
       title: 'List saved prompts',
       description:
-        'The prompts saved as notes in the "Prompts" folder of your vaults: name, vault, path, description and argument names. Run one with run_prompt.',
+        'The prompts saved as notes in the "Prompts" folder of your vaults: name, vault, path, description and argument names. Run one with run_prompt. Use it when the user asks what prompts they have ("my prompts", "assistant, what can you do?", "meus prompts") or names a prompt you have not seen yet.',
       inputSchema: z.object({ vault: vaultArg.optional() }),
       annotations: READ,
     },
@@ -306,7 +306,7 @@ export function registerTools(server: McpServer, sub: string): void {
     {
       title: 'Run a saved prompt',
       description:
-        'Returns a saved prompt\'s instructions with its arguments filled in. Follow the returned text as if the user had typed it. Use it when the user asks to run a prompt ("run prompt apply").',
+        'Runs one of the user\'s saved prompts: returns its instructions with the arguments filled in. Follow the returned text as if the user had typed it. Use it when the user names a saved prompt with "prompt" or "assistant": "prompt apply", "run the apply prompt", "assistant apply", "roda o prompt apply", "assistente apply".',
       inputSchema: z.object({
         name: z
           .string()
@@ -523,7 +523,7 @@ export function registerTools(server: McpServer, sub: string): void {
     'save_prompt',
     {
       title: 'Save a prompt',
-      description: `Saves a new reusable prompt as ${PROMPTS_FOLDER}/<name>.md. Write {{name}} placeholders for what changes each time; they are filled in when the prompt is run (run_prompt). Fails if a prompt with that name exists: change it with read_note and update_note instead.`,
+      description: `Saves a new reusable prompt as ${PROMPTS_FOLDER}/<name>.md. Write {{name}} placeholders for what changes each time; they are filled in when the prompt is run (run_prompt). Fails if a prompt with that name exists: change it with read_note and update_note instead. Use it when the user asks to keep something as a prompt ("save this as a prompt", "salva isso como prompt").`,
       inputSchema: z.object({
         vault: vaultArg,
         name: z
