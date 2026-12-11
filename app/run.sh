@@ -9,8 +9,8 @@ set -euo pipefail
 env="${1:-}"
 case "$env" in
   dev)
-    API_BASE=https://dev.notes.magj.dev
-    AUTH_DOMAIN=auth.dev.notes.magj.dev
+    API_BASE=https://dev.ai-assisted.dev
+    AUTH_DOMAIN=auth.dev.ai-assisted.dev
     CLIENT_ID=1sv5jobhq9763svjh14niicru
     ;;
   prod)
