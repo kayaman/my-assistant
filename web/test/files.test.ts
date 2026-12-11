@@ -49,6 +49,7 @@ describe('api file calls', () => {
       name: 'a.png',
       size: 3,
       contentType: 'image/png',
+      folder: 'Files',
     });
     expect(res).toEqual(created);
     expect(calls[0]!.path).toBe('/api/vaults/v%201/files');
@@ -57,6 +58,7 @@ describe('api file calls', () => {
       name: 'a.png',
       size: 3,
       contentType: 'image/png',
+      folder: 'Files',
     });
   });
 
@@ -84,7 +86,7 @@ describe('api file calls', () => {
   it('createFile maps 409 path_taken to PathTakenError', async () => {
     const { fetcher } = fakeFetch(() => json(409, { error: 'path_taken' }));
     await expect(
-      createApi(fetcher).createFile('v1', { name: 'a', size: 1, contentType: 'x/y' }),
+      createApi(fetcher).createFile('v1', { name: 'a', size: 1, contentType: 'x/y', folder: 'F' }),
     ).rejects.toBeInstanceOf(PathTakenError);
   });
 
@@ -182,6 +184,7 @@ describe('uploadFile', () => {
     const post = vi.fn(async () => {});
     const progress: number[] = [];
     const res = await uploadFile(createApi(fetcher), 'v1', file, {
+      folder: 'Files',
       transport: post,
       onProgress: (p) => progress.push(p),
     });
@@ -217,9 +220,32 @@ describe('uploadFile', () => {
     const { calls, fetcher } = fakeFetch(() => json(500, {}));
     const big = { name: 'big.bin', size: MAX_FILE_BYTES + 1, type: '' } as File;
     await expect(
-      uploadFile(createApi(fetcher), 'v1', big, { transport: async () => {} }),
+      uploadFile(createApi(fetcher), 'v1', big, { folder: 'Files', transport: async () => {} }),
     ).rejects.toThrow(/up to 200 MB/);
     expect(calls).toHaveLength(0);
+  });
+
+  it('creates the folder when it is missing, then uploads into it', async () => {
+    let folderMade = false;
+    const { calls, fetcher } = fakeFetch((c) => {
+      if (c.path.endsWith('/complete')) return json(200, { ...meta, status: 'ready' });
+      if (c.path.endsWith('/folders')) {
+        folderMade = true;
+        return json(201, { path: 'Files' });
+      }
+      return folderMade ? json(201, created) : json(404, { error: 'folder_not_found' });
+    });
+    await uploadFile(createApi(fetcher), 'v1', file, {
+      folder: 'Files',
+      transport: async () => {},
+    });
+    expect(calls.map((c) => `${c.init.method} ${c.path}`)).toEqual([
+      'POST /api/vaults/v1/files',
+      'POST /api/vaults/v1/folders',
+      'POST /api/vaults/v1/files',
+      'POST /api/vaults/v1/files/f1/complete',
+    ]);
+    expect(JSON.parse(String(calls[1]?.init.body))).toEqual({ path: 'Files' });
   });
 });
 

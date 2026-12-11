@@ -9,7 +9,7 @@ import '../../api/api.dart';
 import '../../api/models.dart';
 import '../../providers.dart';
 import '../../workspace/dialogs.dart';
-import '../files/files_screen.dart' show formatBytes;
+import '../files/file_utils.dart' show formatBytes;
 import '../../workspace/skeleton.dart' show EmptyState;
 
 final trashProvider = FutureProvider.autoDispose.family<Trash, String>(

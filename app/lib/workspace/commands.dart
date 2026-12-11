@@ -48,7 +48,6 @@ class CommandCtx {
     this.history,
     this.toggleKeptOffline,
     this.searchText,
-    this.files,
     this.prompts,
     this.tasks,
     this.openTrash,
@@ -119,7 +118,6 @@ class CommandCtx {
 
   // The vault.
   final VoidCallback? searchText;
-  final VoidCallback? files;
 
   /// The prompt library.
   final VoidCallback? prompts;
@@ -352,8 +350,6 @@ final List<_Spec> _registry = [
       needs: (c) => c.searchText,
       when: (c) => c.inVault,
       run: (c) => c.searchText?.call()),
-  _cmd('files', 'Files', CommandGroup.vault,
-      keywords: ['attachments', 'upload'], needs: (c) => c.files, when: (c) => c.inVault, run: (c) => c.files?.call()),
   _cmd('prompts', 'Prompts', CommandGroup.vault,
       keywords: ['library', 'saved prompts'],
       needs: (c) => c.prompts,

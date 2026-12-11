@@ -66,6 +66,8 @@ type Props = {
   onMoveItem?: (item: MoveItem) => void;
   /** M12: "Rename folder…" (editors). */
   onRenameFolder?: (path: string) => void;
+  /** Folder menu: "Upload here…" (editors; online only). */
+  onUploadTo?: (folder: string) => void;
   /** M12: an item dragged onto a folder row, or onto the root drop zone (''). */
   onDropItem?: (item: MoveItem, folder: string) => void;
   /** M12: a folder move is running; other folder moves wait for it. */
@@ -105,6 +107,8 @@ export type FolderEdit = {
   onMove: (path: string) => void;
   onRename: (path: string) => void;
   onNewNote?: (path: string) => void;
+  /** Pick files and upload them into the folder (online only). */
+  onUpload?: (path: string) => void;
   /** Delete the folder; one that isn't empty goes to the trash with what it holds. */
   onDelete?: (path: string) => void;
   /** Nothing inside: deleting it needs no server (the sync engine queues it offline). */
@@ -128,6 +132,9 @@ export function folderMenuItems(
     ? [
         ...(edit.onNewNote
           ? [{ label: 'New note here', onSelect: () => edit.onNewNote?.(path) }]
+          : []),
+        ...(edit.onUpload
+          ? [onlineOnly({ label: 'Upload here…', onSelect: () => edit.onUpload?.(path) }, offline)]
           : []),
         waits(
           onlineOnly({ label: 'Rename folder…', onSelect: () => edit.onRename(path) }, offline),
@@ -329,6 +336,7 @@ export function Sidebar(props: Props) {
       ? {
           onMoveItem: props.onMoveItem,
           onRenameFolder: props.onRenameFolder,
+          onUpload: props.onUploadTo,
           busy: !!props.folderMoveBusy,
         }
       : undefined;
@@ -727,6 +735,7 @@ function TreeItem({
       onMove: () => edit.onMoveItem(folderItem),
       onRename: edit.onRenameFolder,
       onNewNote,
+      onUpload: edit.onUpload,
       onDelete: onDeleteFolder,
       empty: node.children.length === 0,
       busy: edit.busy,
@@ -829,6 +838,7 @@ type FileRowProps = {
 type TreeEdit = {
   onMoveItem: (item: MoveItem) => void;
   onRenameFolder: (path: string) => void;
+  onUpload?: (path: string) => void;
   busy: boolean;
 };
 

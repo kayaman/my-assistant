@@ -7,6 +7,27 @@ const noop = () => {};
 const labels = (items: MenuItem[]) =>
   items.map((i) => ('label' in i ? i.label : 'separator' in i ? '—' : i.heading));
 
+describe('folder menu: Upload here', () => {
+  it('editors get Upload here after New note here; it needs the connection', () => {
+    const onUpload = vi.fn();
+    const edit = { onMove: noop, onRename: noop, onNewNote: noop, onUpload };
+    const items = folderMenuItems('Work', false, noop, undefined, edit);
+    expect(labels(items).slice(0, 3)).toEqual(['New note here', 'Upload here…', 'Rename folder…']);
+    const up = items.find((i) => 'label' in i && i.label === 'Upload here…');
+    if (up && 'onSelect' in up) up.onSelect();
+    expect(onUpload).toHaveBeenCalledWith('Work');
+    const offline = folderMenuItems('Work', true, noop, undefined, edit);
+    expect(offline.find((i) => 'label' in i && i.label === 'Upload here…')).toMatchObject({
+      disabled: true,
+      hint: OFFLINE_HINT,
+    });
+  });
+
+  it('viewers get no Upload here', () => {
+    expect(labels(folderMenuItems('Work', false, noop))).not.toContain('Upload here…');
+  });
+});
+
 describe('folder menu: new note and delete', () => {
   it('an editor gets New note here first and Delete folder… last, in red', () => {
     const onNewNote = vi.fn();

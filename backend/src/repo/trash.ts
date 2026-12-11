@@ -17,7 +17,14 @@
  * invisible to the tree, note reads, backlinks, tags, files and search without any filtering.
  */
 import { DeleteCommand, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import type { FileMeta, NoteMeta, TrashedFile, TrashedNote, TrashRes } from '@notes/core';
+import {
+  FILES_FOLDER,
+  type FileMeta,
+  type NoteMeta,
+  type TrashedFile,
+  type TrashedNote,
+  type TrashRes,
+} from '@notes/core';
 import { batchDelete, batchGet, queryAll } from '../db/batch';
 import { ddb, TABLE } from '../db/client';
 import { vaultLive } from '../db/guards';
@@ -29,6 +36,7 @@ import { ancestorFolders, pathKey, titleFromPath } from '../lib/parse';
 import { mapLimit } from '../search/build';
 import { enqueueIndex } from '../search/queue';
 import { fileFolder, fileNameKey, getFileItem, toFileMeta } from './files';
+import { createFolder } from './folders';
 import {
   busy,
   canonicalPath,
@@ -306,22 +314,26 @@ export async function restoreTrashedNote(v: string, id: string): Promise<NoteMet
   }
 }
 
-/** The folder a file is restored into: its own if it still exists (stored casing), else root. */
+/**
+ * The folder a file is restored into: its own if it still exists (stored casing), else
+ * FILES_FOLDER, created if needed (no file goes to the top level, also one trashed from there).
+ */
 async function restoreFolder(
   v: string,
   folder: unknown,
 ): Promise<{ folder: string; check?: TxItem }> {
-  if (typeof folder !== 'string' || folder === '') return { folder: '' };
-  try {
-    return await fileFolder(v, folder);
-  } catch (err) {
-    if (err instanceof HttpError && err.status < 500) return { folder: '' };
-    throw err;
+  if (typeof folder === 'string' && folder !== '') {
+    try {
+      return await fileFolder(v, folder);
+    } catch (err) {
+      if (!(err instanceof HttpError && err.status < 500)) throw err;
+    }
   }
+  return fileFolder(v, await createFolder(v, FILES_FOLDER));
 }
 
 /**
- * Moves a trashed file back into its folder (the root if that folder is gone meanwhile), as
+ * Moves a trashed file back into its folder (FILES_FOLDER if that folder is gone meanwhile), as
  * '<name> (restored[ n]).<ext>' if its name is taken there.
  */
 export async function restoreTrashedFile(v: string, id: string): Promise<FileMeta> {

@@ -200,6 +200,19 @@ async function purgeQuietly(key: string): Promise<void> {
   }
 }
 
+/**
+ * fileFolder for a write that puts a file somewhere: no file goes to the top level, so a
+ * missing, '' or '/' folder is 400 'folder_required' (packages/core/src/api.ts, M11b).
+ */
+async function targetFolder(
+  v: string,
+  input: unknown,
+): Promise<{ folder: string; check?: TxItem }> {
+  const top = input === undefined || (typeof input === 'string' && !input.replace(/[\s/]/g, ''));
+  if (top) throw new HttpError(400, 'folder_required');
+  return fileFolder(v, input);
+}
+
 // ---- operations ----
 
 export async function createFile(
@@ -210,7 +223,7 @@ export async function createFile(
   const name = validFileName(input.name);
   const size = validSize(input.size);
   const contentType = validContentType(input.contentType);
-  const { folder, check } = await fileFolder(v, input.folder);
+  const { folder, check } = await targetFolder(v, input.folder);
   const id = crypto.randomUUID();
   const nameKey = fileNameKey(folder, name);
   const item: FileItem = {
@@ -309,12 +322,13 @@ export async function listFiles(v: string): Promise<FileMeta[]> {
 
 /**
  * PATCH files/{id} { folder }: moves the file, swapping its name lock in one transaction
- * conditioned on the lock and folder we read. Same folder: a no-op. 404 'not_found' /
- * 'folder_not_found', 409 'path_taken' when the target folder has that name.
+ * conditioned on the lock and folder we read. Same folder: a no-op. 400 'folder_required'
+ * for the top level, 404 'not_found' / 'folder_not_found', 409 'path_taken' when the target
+ * folder has that name.
  */
 export async function moveFile(v: string, id: string, input: unknown): Promise<FileMeta> {
   if (typeof input !== 'string') throw new HttpError(400, 'invalid_body');
-  const { folder, check } = await fileFolder(v, input);
+  const { folder, check } = await targetFolder(v, input);
   const item = await getFileItem(v, id);
   const nameKey = fileNameKey(folder, item.name);
   if (nameKey === item.nameKey && folder === (item.folder ?? '')) return toFileMeta(item);

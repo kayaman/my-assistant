@@ -51,7 +51,6 @@ CommandCtx ctx({
     history: cb('history'),
     toggleKeptOffline: cb('toggleKeptOffline'),
     searchText: cb('searchText'),
-    files: cb('files'),
     tasks: cb('tasks'),
     openTrash: cb('openTrash'),
     shareVault: cb('shareVault'),
@@ -79,7 +78,7 @@ void main() {
   test('an editor online with a note open gets every action', () {
     expect(ids(ctx()), containsAll([
       'newNote', 'newPrompt', 'newFromTemplate', 'newFolder', 'daily', ...noteEdit, ...noteServer,
-      'share', 'download', 'keepOffline', 'searchText', 'files', ...vaultServer, 'switchVault',
+      'share', 'download', 'keepOffline', 'searchText', ...vaultServer, 'switchVault',
       'theme:light', 'theme:dark', 'settings', 'shortcuts',
       'read', 'focus', 'openBeside', 'goToHeading', 'closeColumn',
     ]));
@@ -105,7 +104,7 @@ void main() {
     for (final id in [...noteServer, ...vaultServer]) {
       expect(got, isNot(contains(id)), reason: id);
     }
-    expect(got, containsAll(['newNote', 'newFolder', 'daily', ...noteEdit, 'share', 'download', 'files', 'searchText']));
+    expect(got, containsAll(['newNote', 'newFolder', 'daily', ...noteEdit, 'share', 'download', 'searchText']));
   });
 
   test('a note made offline has no server actions until it reaches the server', () {
@@ -130,7 +129,7 @@ void main() {
       'openBeside', 'goToHeading', 'closeColumn']) {
       expect(got, isNot(contains(id)), reason: id);
     }
-    expect(got, containsAll(['newNote', 'daily', 'searchText', 'files', 'settings']));
+    expect(got, containsAll(['newNote', 'daily', 'searchText', 'settings']));
   });
 
   test('no vault: only the app commands', () {

@@ -39,6 +39,17 @@ export function titleFromPath(p: string): string {
   return basename(p).replace(/\.md$/i, '');
 }
 
+/**
+ * Where an attachment goes when there is no folder to put it in (an upload from a note at the
+ * top level or with nothing open, a top-level zip entry): files never sit at the top level.
+ */
+export const FILES_FOLDER = 'Files';
+
+/** The folder an upload goes to: the open note's folder, else FILES_FOLDER. */
+export function uploadFolder(noteFolder: string | undefined): string {
+  return noteFolder || FILES_FOLDER;
+}
+
 /** Containing folder; '' for a root-level path. */
 export function parentFolder(p: string): string {
   const i = p.lastIndexOf('/');

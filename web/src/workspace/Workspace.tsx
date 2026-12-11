@@ -1381,6 +1381,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       pinFor={files.pinFor}
       onMoveItem={(item) => setDialog({ kind: 'moveTo', item })}
       onRenameFolder={(p) => setDialog({ kind: 'renameFolder', path: p })}
+      onUploadTo={canEdit ? files.uploadTo : undefined}
       onDropItem={(item, folder) =>
         void moveItemTo(item, folder)
           .then((err) => err && errorToast(err))

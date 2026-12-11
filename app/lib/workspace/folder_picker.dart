@@ -1,5 +1,5 @@
-// M12: the "Move to folder…" picker shared by notes, folders (tree menus) and attachments
-// (Files screen). Port of web MoveToFolderDialog.
+// M12: the "Move to folder…" picker shared by notes and folders (tree
+// menus). Port of web MoveToFolderDialog.
 import 'package:flutter/material.dart';
 
 import '../core/paths.dart';
@@ -19,11 +19,14 @@ Future<String?> showFolderPicker(
   required String title,
   String? excludeSubtreeOf,
   String? current,
+  bool root = true,
 }) {
+  // An attachment never goes to the vault root ([root] false): files live in folders.
   final byKey = <String, String>{'': ''};
   for (final f in folders) {
     byKey.putIfAbsent(pathKey(f), () => f);
   }
+  if (!root) byKey.remove('');
   final targets = [
     for (final d in sortFolders(byKey.values))
       if ((excludeSubtreeOf == null || !isUnderFolder(d, excludeSubtreeOf)) &&
