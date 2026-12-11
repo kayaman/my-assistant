@@ -9,9 +9,10 @@
 import { INVALID_PARAMS, type McpServer, ProtocolError } from '@modelcontextprotocol/server';
 import {
   fillPrompt,
-  frontmatterField,
+  MAX_PROMPTS,
   PROMPTS_FOLDER,
   promptArgs,
+  promptDescription,
   splitNoteFrontmatter,
 } from '@notes/core';
 import { titleFromPath } from '../lib/parse';
@@ -23,9 +24,7 @@ import { pickPromptFiles, promptFileBlocks, readyFiles } from './promptFiles';
 import { ToolError } from './resolve';
 import { mcpHooks, utcFields } from './tools';
 
-export { PROMPTS_FOLDER, promptArgs };
-/** At most this many prompts are listed. */
-export const MAX_PROMPTS = 100;
+export { MAX_PROMPTS, PROMPTS_FOLDER, promptArgs };
 /** Prompt bodies are cut at this many characters. */
 export const MAX_PROMPT_CHARS = 100_000;
 
@@ -64,17 +63,6 @@ function baseName(path: string): string | undefined {
   return slug(rest.split('/').join('-')) || undefined;
 }
 
-function describe(front: string[], text: string): string {
-  const given = frontmatterField(front, 'description');
-  const first =
-    text
-      .split('\n')
-      .find((l) => l.trim())
-      ?.trim() ?? '';
-  const d = given ?? first.replace(/^#+\s*/, '');
-  return d.length > 100 ? `${d.slice(0, 99)}…` : d;
-}
-
 /** The caller's prompts in all their vaults, or in `vaultId` only. Sorted by name. */
 export async function collectPrompts(sub: string, vaultId?: string): Promise<PromptEntry[]> {
   const vaults = (await listVaults(sub)).filter((v) => !vaultId || v.id === vaultId);
@@ -101,13 +89,13 @@ export async function collectPrompts(sub: string, vaultId?: string): Promise<Pro
   const entries = await Promise.all(
     picked.map(async (f) => {
       const note = await readNote(f.vault.id, await getNoteItem(f.vault.id, f.id));
-      const { front, body } = splitNoteFrontmatter(note.body);
+      const { body } = splitNoteFrontmatter(note.body);
       const text = body.slice(0, MAX_PROMPT_CHARS);
-      return { f, front, text };
+      return { f, text, description: promptDescription(note.body) };
     }),
   );
   const out: PromptEntry[] = [];
-  for (const { f, front, text } of entries) {
+  for (const { f, text, description } of entries) {
     let name =
       (vaultsOf.get(f.base)?.size ?? 0) > 1 ? `${slug(f.vault.name) || 'vault'}-${f.base}` : f.base;
     // Two paths in one vault with the same slug: number the later ones.
@@ -121,7 +109,7 @@ export async function collectPrompts(sub: string, vaultId?: string): Promise<Pro
       noteId: f.id,
       path: f.path,
       title: titleFromPath(f.path),
-      description: describe(front, text),
+      description,
       args: promptArgs(text),
       text,
     });
