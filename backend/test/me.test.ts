@@ -17,8 +17,10 @@ vi.mock('../src/repo/users', () => ({
   bootstrapUser: vi.fn(),
 }));
 vi.mock('../src/db/guards', () => ({ isDeleted: vi.fn() }));
+vi.mock('../src/repo/starter', () => ({ seedStarterPrompt: vi.fn() }));
 const users = await import('../src/repo/users');
 const guards = await import('../src/db/guards');
+const starter = await import('../src/repo/starter');
 const { handler } = await import('../src/handlers/me');
 
 const cognito = mockClient(CognitoIdentityProviderClient);
@@ -49,6 +51,7 @@ beforeEach(() => {
   vi.mocked(users.bootstrapUser).mockReset();
   vi.mocked(users.refreshMe).mockReset();
   vi.mocked(guards.isDeleted).mockReset().mockResolvedValue(false);
+  vi.mocked(starter.seedStarterPrompt).mockReset().mockResolvedValue();
 });
 
 describe('GET /api/me', () => {
@@ -78,6 +81,17 @@ describe('GET /api/me', () => {
       emailVerified: true,
       name: 'Marco',
     });
+    expect(starter.seedStarterPrompt).toHaveBeenCalledWith(me);
+  });
+
+  it('a starter prompt that fails does not fail the first sign-in', async () => {
+    vi.mocked(users.getProfile).mockResolvedValue(null);
+    vi.mocked(users.bootstrapUser).mockResolvedValue(me);
+    vi.mocked(starter.seedStarterPrompt).mockRejectedValue(new Error('S3 down'));
+    cognito.on(AdminGetUserCommand).resolves({ UserAttributes: [] });
+    const res = await handler(event);
+    expect(res).toMatchObject({ statusCode: 200 });
+    expect(JSON.parse((res as { body: string }).body)).toEqual(me);
   });
 
   it('passes emailVerified=false when attribute missing', async () => {
@@ -105,6 +119,7 @@ describe('GET /api/me', () => {
     expect(users.bootstrapUser).not.toHaveBeenCalled();
     expect(users.refreshMe).toHaveBeenCalledWith(profile);
     expect(JSON.parse((res as { body: string }).body)).toEqual(me);
+    expect(starter.seedStarterPrompt).not.toHaveBeenCalled(); // only on the first sign-in
   });
 
   it('401 account_deleted, without touching Cognito or bootstrapping, for a tombstoned sub', async () => {

@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
+import 'package:notes_app/core/prompts.dart' show newPromptBody;
 import 'package:notes_app/features/download/file_saver.dart';
 import 'package:notes_app/features/links/tags_panel.dart';
 import 'package:notes_app/providers.dart';
@@ -83,6 +84,12 @@ Future<void> openNote(WidgetTester tester, String title) async {
   await tester.pumpAndSettle();
 }
 
+/// Phones: the tree lives in the drawer.
+Future<void> openDrawer(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Open navigation menu'));
+  await tester.pumpAndSettle();
+}
+
 /// Pick [label] in the active column's menu.
 Future<void> openColumnMenu(WidgetTester tester, String label) async {
   await tester.tap(find.descendant(of: find.byKey(const Key('open-note-menu')), matching: find.byTooltip('Note actions')));
@@ -111,7 +118,7 @@ void main() {
 
   testWidgets('opening a note shows its body in the editor', (tester) async {
     await pumpWorkspace(tester, editorVault);
-    expect(find.text('Pick a note, or create one.'), findsOneWidget);
+    expect(find.text('Write your first prompt'), findsOneWidget); // the vault's home: its prompts
     await openNote(tester, 'Ideas');
     expect(find.byKey(const Key('note-editor')), findsOneWidget);
     expect(find.text('Hello world. See [[Plan|the plan]] and [[New Idea]].'), findsOneWidget);
@@ -711,16 +718,18 @@ void main() {
     expect(find.text('Todo'), findsOneWidget);
   });
 
-  testWidgets('phones show the tree, then one column with the trail strip; back returns to the tree',
+  testWidgets('phones open on the prompt library, the tree in the drawer; back returns to the library',
       (tester) async {
     await pumpWorkspace(tester, editorVault, size: const Size(600, 900));
     expect(find.byKey(const Key('trail-strip')), findsNothing);
-    expect(find.byKey(const Key('new-note-fab')), findsOneWidget);
+    expect(find.byKey(const Key('trail-empty')), findsOneWidget);
+    expect(find.byKey(const Key('new-prompt-fab')), findsOneWidget);
+    expect(find.byKey(const ValueKey('note:n3')), findsNothing); // the tree is in the drawer
+    await openDrawer(tester);
     await openNote(tester, 'Todo');
     expect(find.text('todo body'), findsOneWidget);
     expect(find.byKey(const Key('trail-strip')), findsOneWidget);
-    expect(find.byKey(const Key('new-note-fab')), findsNothing);
-    expect(find.byKey(const ValueKey('note:n3')), findsNothing); // the tree is in the drawer now
+    expect(find.byKey(const Key('new-prompt-fab')), findsNothing);
     await tester.tap(find.byTooltip('Open navigation menu'));
     await tester.pumpAndSettle();
     expect(find.byType(Drawer), findsOneWidget);
@@ -731,7 +740,7 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('trail-strip')), findsNothing);
-    expect(find.byKey(const ValueKey('note:n3')), findsOneWidget);
+    expect(find.byKey(const Key('trail-empty')), findsOneWidget);
     await unmount(tester);
   });
 
@@ -739,6 +748,7 @@ void main() {
     when(() => api.backlinks('v1', any())).thenAnswer((_) async => [todo]);
     await pumpWorkspace(tester, editorVault, size: const Size(400, 800));
     expect(find.byTooltip('History'), findsNothing);
+    await openDrawer(tester);
     await openNote(tester, 'Ideas');
     expect(find.text('Linked from 1 note'), findsOneWidget);
     await tester.tap(find.descendant(
@@ -753,19 +763,19 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('the empty editor offers New note, which creates and opens one', (tester) async {
-    final created = meta('n8', 'Groceries.md');
-    when(() => api.createNote('v1', 'Groceries.md', body: any(named: 'body')))
+  testWidgets('the empty library offers New prompt, which creates one in Prompts/ and opens it', (tester) async {
+    final created = meta('n8', 'Prompts/Summarise.md');
+    when(() => api.createNote('v1', 'Prompts/Summarise.md', body: any(named: 'body')))
         .thenAnswer((_) async => note(created, ''));
-    stubNote(created, 'list');
+    stubNote(created, 'Summarise {{topic}}');
     await pumpWorkspace(tester, editorVault);
-    await tester.tap(find.byKey(const Key('new-note-empty')));
+    await tester.tap(find.byKey(const Key('new-prompt-empty')));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('prompt-field')), 'Groceries');
+    await tester.enterText(find.byKey(const Key('prompt-field')), 'Summarise');
     await tester.tap(find.text('Create'));
     await tester.pumpAndSettle();
-    verify(() => api.createNote('v1', 'Groceries.md', body: any(named: 'body'))).called(1);
-    expect(find.text('list'), findsOneWidget);
+    verify(() => api.createNote('v1', 'Prompts/Summarise.md', body: newPromptBody)).called(1);
+    expect(find.text('Summarise {{topic}}'), findsOneWidget);
     await unmount(tester);
   });
 
@@ -779,6 +789,7 @@ void main() {
 
   testWidgets('phones: a wikilink opens the next column; back goes to the one before', (tester) async {
     await pumpWorkspace(tester, editorVault, size: const Size(600, 900));
+    await openDrawer(tester);
     await openNote(tester, 'Ideas');
     await tester.pump(const Duration(seconds: 1));
     await tester.tap(find.byKey(const Key('toggle-preview')));

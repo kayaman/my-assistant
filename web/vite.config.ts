@@ -5,9 +5,9 @@ import { type ManifestOptions, VitePWA, type VitePWAOptions } from 'vite-plugin-
 export const manifest: Partial<ManifestOptions> = {
   // A stable identity for the installed app, whatever start_url becomes.
   id: '/',
-  name: 'Notes',
-  short_name: 'Notes',
-  description: 'Markdown notes with links, tags and version history.',
+  name: 'Assistant',
+  short_name: 'Assistant',
+  description: 'Your reusable prompts, with their files, ready to fill in and send to Claude.',
   start_url: '/',
   scope: '/',
   display: 'standalone',
@@ -25,7 +25,7 @@ export const manifest: Partial<ManifestOptions> = {
       purpose: 'maskable',
     },
   ],
-  // M9: "Share to Notes" from other apps (Android) opens /share, which saves an Inbox note.
+  // M9: "Share to Assistant" from other apps (Android) opens /share, which saves an Inbox note.
   // M9 + share files: Android shares text, links and files as a multipart POST. The site is
   // static, so public/share-target-sw.js (imported into the service worker) takes it in.
   share_target: {
@@ -111,6 +111,6 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true, // the Cognito callback URL is pinned to :5173
-    proxy: { '/api': { target: 'https://dev.notes.magj.dev', changeOrigin: true } },
+    proxy: { '/api': { target: 'https://dev.ai-assisted.dev', changeOrigin: true } },
   },
 });

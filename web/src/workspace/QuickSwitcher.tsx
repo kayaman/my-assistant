@@ -238,7 +238,7 @@ export function QuickSwitcher({
           fulltext
             ? 'Search in notes…'
             : commands
-              ? 'Find a note, or > for actions…'
+              ? 'Find a prompt or note, or > for actions…'
               : 'Find or create a note…'
         }
         value={query}

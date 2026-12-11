@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'core/brand.dart';
 import 'settings/app_settings.dart';
 import 'shell/auth_gate.dart';
 import 'theme/app_theme.dart';
@@ -18,7 +19,7 @@ class NotesApp extends ConsumerWidget {
     final seed = s.accentColor;
     final darkSeed = s.accentPreset.dark;
     return MaterialApp(
-      title: 'Notes',
+      title: brand,
       debugShowCheckedModeBanner: false,
       theme: buildTheme(seed, Brightness.light),
       darkTheme: buildTheme(seed, Brightness.dark, darkAccent: darkSeed),

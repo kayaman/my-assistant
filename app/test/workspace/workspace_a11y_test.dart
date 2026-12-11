@@ -86,9 +86,12 @@ void main() {
 
   testWidgets('narrow: the note and the drawer', (tester) async {
     final handle = tester.ensureSemantics();
-    // M13: with no note open the phone shows the folder tree; the trail strip's menu opens it
-    // as a drawer once a note is open.
+    // With no note open the phone shows the prompt library; the tree is in the drawer, opened
+    // from the app bar there and from the trail strip's menu once a note is open.
     await pump(tester, editorVault, const Size(400, 800));
+    await meetsGuidelines(tester);
+    await tester.tap(find.byTooltip('Open navigation menu'));
+    await tester.pumpAndSettle();
     await meetsGuidelines(tester);
     await tester.tap(find.text('Ideas').first);
     await tester.pumpAndSettle();

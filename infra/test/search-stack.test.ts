@@ -1,19 +1,10 @@
-import { App } from 'aws-cdk-lib';
-import { Match, Template } from 'aws-cdk-lib/assertions';
+import { Match, type Template } from 'aws-cdk-lib/assertions';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { NotesStack } from '../lib/notes-stack';
+import { synthStack } from './fixture';
 
 let t: Template;
 beforeAll(() => {
-  const app = new App({ context: { 'aws:cdk:bundling-stacks': [] } });
-  const stack = new NotesStack(app, 'Notes-test', {
-    env: { account: '111111111111', region: 'us-east-1' },
-    stage: 'dev',
-    domain: 'dev.notes.magj.dev',
-    authDomain: 'auth.dev.notes.magj.dev',
-    zoneName: 'magj.dev',
-  });
-  t = Template.fromStack(stack);
+  t = synthStack();
 }, 60_000);
 
 // biome-ignore lint/suspicious/noExplicitAny: synthesized CloudFormation JSON

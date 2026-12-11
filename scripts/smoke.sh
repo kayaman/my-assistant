@@ -1,13 +1,35 @@
 #!/usr/bin/env bash
 # Smoke-test a deployed Notes environment.
-# Usage: scripts/smoke.sh <domain>   e.g. dev.notes.magj.dev
+# Usage: scripts/smoke.sh [--no-auth] [--legacy <old-host>]... <domain>
+#   e.g. scripts/smoke.sh --legacy dev.notes.magj.dev dev.ai-assisted.dev
+#   --no-auth         skip the sign-in check (between the two deploys that move a stage)
+#   --legacy <host>   also check that an old address redirects here (repeatable)
 set -uo pipefail
 
-DOMAIN="${1:-}"
-if [[ -z "$DOMAIN" ]]; then
-  echo "usage: $0 <domain>" >&2
+usage() {
+  echo "usage: $0 [--no-auth] [--legacy <old-host>]... <domain>" >&2
   exit 2
-fi
+}
+DOMAIN=""
+AUTH=1
+LEGACY=()
+while (($# > 0)); do
+  case "$1" in
+    --no-auth) AUTH=0 ;;
+    --legacy)
+      [[ $# -ge 2 ]] || usage
+      LEGACY+=("$2")
+      shift
+      ;;
+    -*) usage ;;
+    *)
+      [[ -z "$DOMAIN" ]] || usage
+      DOMAIN="$1"
+      ;;
+  esac
+  shift
+done
+[[ -n "$DOMAIN" ]] || usage
 
 FAILS=0
 CODE=""
@@ -103,12 +125,49 @@ else
 fi
 
 # Hosted UI: any HTTP response proves DNS + TLS work.
-AUTH_URL="https://auth.${DOMAIN}/login?client_id=x&response_type=code&redirect_uri=https://${DOMAIN}/callback"
-if fetch "$AUTH_URL"; then
-  pass "auth.${DOMAIN} /login responds" "$CODE"
+if ((AUTH)); then
+  AUTH_URL="https://auth.${DOMAIN}/login?client_id=x&response_type=code&redirect_uri=https://${DOMAIN}/callback"
+  if fetch "$AUTH_URL"; then
+    pass "auth.${DOMAIN} /login responds" "$CODE"
+  else
+    fail "auth.${DOMAIN} /login responds" "curl error"
+  fi
 else
-  fail "auth.${DOMAIN} /login responds" "curl error"
+  echo "SKIP  auth.${DOMAIN} /login (--no-auth)"
 fi
+
+# sorted_query <url>: the URL's query parameters, one per line, sorted (order of keys is free).
+sorted_query() {
+  local q="${1#*\?}"
+  [[ "$q" == "$1" ]] && return 0
+  tr '&' '\n' <<<"$q" | sort
+}
+
+# An old address: pages answer 301 to the same path and query here, /sw.js is a worker that
+# removes itself (so an installed app sees the redirect), and the API still answers.
+for OLD in "${LEGACY[@]}"; do
+  for path in "/" "/p/smoke?q=a%20b&t=x&t=y"; do
+    want="https://${DOMAIN}${path}"
+    if ! got="$(curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' "https://${OLD}${path}")"; then
+      fail "${OLD}${path} redirects" "curl error"
+    elif [[ "${got%% *}" == "301" && "${got#* }" == "${want%%\?*}"* ]] &&
+      [[ "$(sorted_query "${got#* }")" == "$(sorted_query "$want")" ]]; then
+      pass "${OLD}${path} redirects" "${got}"
+    else
+      fail "${OLD}${path} redirects" "expected 301 ${want}, got ${got}"
+    fi
+  done
+
+  if ! SW="$(curl -sS --max-time 20 -o "$TMP/sw" -w '%{http_code} %{content_type}' "https://${OLD}/sw.js")"; then
+    fail "${OLD}/sw.js removes itself" "curl error"
+  elif [[ "${SW%% *}" == "200" && "${SW#* }" == text/javascript* ]] && grep -q 'unregister' "$TMP/sw"; then
+    pass "${OLD}/sw.js removes itself" "$SW"
+  else
+    fail "${OLD}/sw.js removes itself" "expected 200 JavaScript that unregisters, got $SW"
+  fi
+
+  check_401 "${OLD} GET /api/me without token (API still answers)" "https://${OLD}/api/me"
+done
 
 if ((FAILS > 0)); then
   echo "${FAILS} check(s) failed"

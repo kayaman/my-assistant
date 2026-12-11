@@ -1,4 +1,6 @@
+import { BRAND } from '@notes/core';
 import { appleSignInEnabled, type IdentityProvider } from './auth';
+import { BrandMark } from './ui/BrandMark';
 
 export type GateView = 'loading' | 'signedOut' | 'deleted' | { error: string };
 
@@ -36,9 +38,9 @@ export function Gate({
     <main className="gate">
       <div className="gate-card">
         <p className="gate-mark" aria-hidden="true">
-          [[ ]]
+          <BrandMark size={44} />
         </p>
-        <h1>Notes</h1>
+        <h1>{BRAND}</h1>
         {view === 'loading' && (
           <p className="gate-text" aria-busy="true">
             Opening your vaults…
@@ -46,7 +48,10 @@ export function Gate({
         )}
         {view === 'signedOut' && (
           <>
-            <p className="gate-text">Your Markdown notes, linked and in sync across devices.</p>
+            <p className="gate-text">
+              Your prompts, ready to fill in and send to Claude, with their files and notes, on
+              every device.
+            </p>
             {signInButtons}
           </>
         )}

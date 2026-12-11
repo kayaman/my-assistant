@@ -18,7 +18,7 @@ export type { Me, VaultSummary };
 /** Member-derived summary; settings are filled in from META by `withSettings`. */
 type MemberSummary = Omit<VaultSummary, 'settings'>;
 
-export const DEFAULT_VAULT_NAME = 'My Notes';
+export const DEFAULT_VAULT_NAME = 'My Prompts';
 
 export type Profile = Me['user'] & { emailVerified: boolean };
 

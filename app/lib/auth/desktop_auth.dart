@@ -7,6 +7,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../core/brand.dart';
 import 'auth.dart';
 import 'oauth.dart';
 import 'pkce.dart';
@@ -116,11 +117,11 @@ class DesktopAuthService extends OAuthAuthService {
 
   static Future<void> _page(HttpRequest req, bool ok) async {
     // Fixed text only: nothing from the query string is echoed into the page.
-    final msg = ok ? 'Signed in to Notes. You can close this tab.' : 'Sign-in failed. Return to Notes and try again.';
+    final msg = ok ? 'Signed in to $brand. You can close this tab.' : 'Sign-in failed. Return to $brand and try again.';
     req.response
       ..statusCode = ok ? HttpStatus.ok : HttpStatus.badRequest
       ..headers.contentType = ContentType.html
-      ..write('<!doctype html><meta charset="utf-8"><title>Notes</title>'
+      ..write('<!doctype html><meta charset="utf-8"><title>$brand</title>'
           '<body style="font-family:sans-serif;text-align:center;margin-top:20vh">'
           '<p>$msg</p></body>');
     await req.response.close();

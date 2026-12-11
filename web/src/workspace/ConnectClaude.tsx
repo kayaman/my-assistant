@@ -25,7 +25,7 @@ const CALLBACK_PORT = 33418;
 
 /** Public client: no --client-secret. Options go before the server name and URL. */
 export const claudeCodeCommand = ({ url, clientId }: McpConfig) =>
-  `claude mcp add --transport http --client-id ${clientId} --callback-port ${CALLBACK_PORT} notes ${url}`;
+  `claude mcp add --transport http --client-id ${clientId} --callback-port ${CALLBACK_PORT} assistant ${url}`;
 
 export type CopyKey = 'url' | 'clientId' | 'command';
 
@@ -78,7 +78,9 @@ export function ConnectClaudeView({
   return (
     <section className="settings-section" aria-labelledby="set-claude">
       <h3 id="set-claude">Connect Claude</h3>
-      <p className="field-hint">Let Claude read and write your notes. It can’t delete anything.</p>
+      <p className="field-hint">
+        Let Claude run your prompts and read and write your notes. It can’t delete anything.
+      </p>
       {field('url', 'Server URL', config.url, 'server URL')}
       {field('clientId', 'Client ID', config.clientId, 'client ID')}
       <p className="field-hint">
@@ -91,7 +93,7 @@ export function ConnectClaudeView({
         Run this in a terminal, then run <code>/mcp</code> in Claude Code and sign in.
       </p>
       <p className="field-hint">
-        The first time Claude uses your notes, approve the connection under Claude connections
+        The first time Claude uses your prompts, approve the connection under Claude connections
         below. Claude asks you to sign in again about once a month; approve that new connection too.
       </p>
       {status && !status.ok && (

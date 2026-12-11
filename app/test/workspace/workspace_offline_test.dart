@@ -324,8 +324,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<PopupMenuItem<NoteAction>>(find.ancestor(of: find.text('History'), matching: find.byType(PopupMenuItem<NoteAction>))).enabled, isFalse);
     await closeMenu(tester);
-    // The tree header: New note and New folder both work offline.
-    expect(tester.widget<ButtonStyleButton>(find.byKey(const Key('new-note'))).onPressed, isNotNull);
+    // The tree header: New prompt, New note and New folder all work offline.
+    expect(tester.widget<ButtonStyleButton>(find.byKey(const Key('new-prompt'))).onPressed, isNotNull);
+    expect(tester.widget<IconButton>(find.byKey(const Key('new-note'))).onPressed, isNotNull);
     await tester.tap(find.byKey(const Key('tree-more')));
     await tester.pumpAndSettle();
     expect(tester.widget<PopupMenuItem<String>>(find.byKey(const Key('new-folder'))).enabled, isTrue);

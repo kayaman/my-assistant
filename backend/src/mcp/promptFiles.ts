@@ -3,7 +3,7 @@
  * - images Claude reads (PNG, JPEG, GIF, WebP): an image block;
  * - text files: an embedded text resource;
  * - anything else (PDF, Word, archives…): an embedded blob resource, base64 bytes;
- * - too big for one response: a resource_link to `notes://vaults/{vault}/files/{id}` plus a
+ * - too big for one response: a resource_link to `assistant://vaults/{vault}/files/{id}` plus a
  *   short-lived download URL. The file can still be read whole with read_attachment or
  *   resources/read on its own when it fits MAX_READ_BYTES.
  * Saved prompts send the files they embed (`![[name]]`) along this way; the read_attachment
@@ -11,7 +11,7 @@
  * payload limit: base64 grows bytes by a third.
  */
 import { GetObjectCommand } from '@aws-sdk/client-s3';
-import { embedNames, type FileMeta, parentFolder, resolveEmbed } from '@notes/core';
+import { BRAND_SCHEME, embedNames, type FileMeta, parentFolder, resolveEmbed } from '@notes/core';
 import { fileObjectKey } from '../db/keys';
 import { BUCKET, s3 } from '../db/s3';
 import { listFiles, signedFileUrl, URL_TTL } from '../repo/files';
@@ -59,11 +59,14 @@ export type PromptFiles = {
 };
 
 export const fileUri = (vaultId: string, fileId: string) =>
-  `notes://vaults/${encodeURIComponent(vaultId)}/files/${encodeURIComponent(fileId)}`;
+  `${BRAND_SCHEME}://vaults/${encodeURIComponent(vaultId)}/files/${encodeURIComponent(fileId)}`;
 
-/** `notes://vaults/{vault}/files/{id}` → its parts; anything else → undefined. */
+/**
+ * `assistant://vaults/{vault}/files/{id}` → its parts; anything else → undefined. The
+ * `notes://` addresses handed out before the rename are read the same way.
+ */
 export function parseFileUri(uri: string): { vaultId: string; fileId: string } | undefined {
-  const m = /^notes:\/\/vaults\/([^/]+)\/files\/([^/?#]+)$/.exec(uri);
+  const m = /^(?:assistant|notes):\/\/vaults\/([^/]+)\/files\/([^/?#]+)$/.exec(uri);
   if (!m?.[1] || !m[2]) return undefined;
   try {
     return { vaultId: decodeURIComponent(m[1]), fileId: decodeURIComponent(m[2]) };

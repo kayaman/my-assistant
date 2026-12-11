@@ -6,7 +6,7 @@ const noop = async () => {};
 
 describe('publish to web', () => {
   it('builds the public URL from the origin and token', () => {
-    expect(publicUrl('https://notes.magj.dev', 'a b')).toBe('https://notes.magj.dev/p/a%20b');
+    expect(publicUrl('https://ai-assisted.dev', 'a b')).toBe('https://ai-assisted.dev/p/a%20b');
   });
 
   it('offers Publish while the note is private', () => {

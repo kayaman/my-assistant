@@ -1,6 +1,10 @@
 const paths = {
   chevron: 'M6 4l4 4-4 4',
+  back: 'M13 8H3M7 4L3 8l4 4',
   plus: 'M8 3v10M3 8h10',
+  /** The prompt mark: a pair of braces, as in {{placeholders}}. */
+  prompt:
+    'M6 2.5c-1.4 0-2 .6-2 1.8v1.9c0 1.1-.5 1.6-1.5 1.8 1 .2 1.5.7 1.5 1.8v1.9c0 1.2.6 1.8 2 1.8M10 2.5c1.4 0 2 .6 2 1.8v1.9c0 1.1.5 1.6 1.5 1.8-1 .2-1.5.7-1.5 1.8v1.9c0 1.2-.6 1.8-2 1.8',
   folderPlus: 'M2 4.5h4l1.5 1.5H14v6.5H2zM8 7.5v3.5M6.25 9.25h3.5',
   notePlus: 'M4 2h5l3 3v9H4zM9 2v3h3M8 7.5v4M6 9.5h4',
   sidebar: 'M2 3h12v10H2zM6 3v10',

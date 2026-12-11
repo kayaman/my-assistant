@@ -112,6 +112,7 @@ const BODIES: Record<string, string> = {
   n2: '# Heading one\nGo on to [[Buildings]].',
   n3: 'The end.',
   n4: 'Elsewhere.',
+  p1: 'Summarise {{topic}} for a busy reader.',
 };
 
 type Listener = (e: NoteEvent) => void;
@@ -258,6 +259,42 @@ const link = (col: Element | null | undefined, text: string) =>
     (b) => b.textContent === text,
   );
 
+describe('the prompt library', () => {
+  const withPrompt = () => {
+    const e = fakeEngine();
+    e.tree.notes.push(meta('p1', 'Prompts/Summarise.md'));
+    return e;
+  };
+
+  it('is the vault home: prompts from this device, and a row opens the prompt', async () => {
+    const e = withPrompt();
+    await render(e, '/v/v');
+    expect(document.querySelector('.prompt-library h1')?.textContent).toBe('Prompts');
+    // In a pane that shrinks to the screen and scrolls, like the Prompts view.
+    expect(document.querySelector('.stage > .solo > .prompt-library')).not.toBeNull();
+    const row = document.querySelector<HTMLButtonElement>('.prompt-row');
+    expect(row?.querySelector('.prompt-row-desc')?.textContent).toBe(
+      'Summarise {{topic}} for a busy reader.',
+    );
+    expect(row?.querySelector('.prompt-chip')?.textContent).toBe('topic');
+    expect(e.readNote).toHaveBeenCalledWith('v', 'p1');
+    expect(byLabel('Prompts')?.getAttribute('aria-current')).toBe('page');
+    await click(row);
+    expect(location.pathname).toBe('/v/v/n/p1');
+    expect(document.querySelector('.prompt-panel')).not.toBeNull();
+  });
+
+  it('the rail opens it over the open notes, which stay in the trail', async () => {
+    await render(withPrompt(), '/v/v/n/n1');
+    await click(link(active(), 'Architecture'));
+    await click(byLabel('Prompts'));
+    expect(location.pathname).toBe('/v/v/prompts');
+    expect(document.querySelector('.prompt-library')).not.toBeNull();
+    expect(stored()).toMatchObject({ ids: ['n1', 'n2'] });
+    expect(byLabel('Prompts')?.getAttribute('aria-current')).toBe('page');
+  });
+});
+
 describe('the trail on a desktop', () => {
   it('opens a deep link as a trail of one, with the URL naming the active note', async () => {
     await render(fakeEngine());
@@ -351,7 +388,8 @@ describe('the trail on a desktop', () => {
     expect(stored()).toEqual({ ids: [], active: -1, win: 0 });
     expect(location.pathname).toBe('/v/v');
     expect(columns()).toHaveLength(0);
-    expect(document.querySelector('.empty h1')?.textContent).toBe('Personal');
+    // With no note open, the vault's home is its prompt library.
+    expect(document.querySelector('.prompt-library h1')?.textContent).toBe('Prompts');
   });
 
   it('a reload keeps the trail of the session (sessionStorage), with the URL’s note active', async () => {
@@ -497,12 +535,12 @@ describe('tablet and phone', () => {
     expect(spines()).toHaveLength(0);
     await click(pills[0]);
     expect(location.pathname).toBe('/v/v/n/n1');
-    // The menu button opens the folder drawer, with a New note button floating over it.
+    // The menu button opens the folder drawer, with a New prompt button floating over it.
     expect(document.querySelector('nav.sidebar')).toBeNull();
     await click(byLabel('Folders'));
     expect(document.querySelector('.folders-overlay nav.sidebar')).not.toBeNull();
     expect(document.querySelector('.folders-overlay nav.rail')).not.toBeNull();
-    expect(document.querySelector('.fab')?.textContent).toBe('New note');
+    expect(document.querySelector('.fab')?.textContent).toBe('New prompt');
     // Picking a note closes the drawer and starts a fresh trail.
     const row = [...document.querySelectorAll<HTMLAnchorElement>('a.tree-row')].find(
       (a) => a.textContent === 'Other',
@@ -510,6 +548,23 @@ describe('tablet and phone', () => {
     await click(row);
     expect(document.querySelector('nav.sidebar')).toBeNull();
     expect(stored()).toEqual({ ids: ['n4'], active: 0, win: 0 });
+  });
+
+  it('a phone has Back: the previous column, then the prompt library', async () => {
+    setWidth(390);
+    await render(fakeEngine());
+    await click(link(active(), 'Architecture'));
+    expect(stored()).toMatchObject({ ids: ['n1', 'n2'], active: 1 });
+    await click(byLabel('Back'));
+    expect(stored()).toMatchObject({ ids: ['n1', 'n2'], active: 0 });
+    expect(location.pathname).toBe('/v/v/n/n1');
+    await click(byLabel('Back'));
+    expect(stored()?.ids ?? []).toEqual([]);
+    expect(document.querySelector('.folders-overlay nav.sidebar')).toBeNull();
+    expect(document.querySelector('.prompt-library h1')?.textContent).toBe('Prompts');
+    expect(document.querySelector('.strip-empty')?.textContent).toBe('Prompts');
+    expect(document.querySelector('.strip [aria-label="Back"]')).toBeNull();
+    expect(document.querySelector('.fab')?.textContent).toBe('New prompt');
   });
 });
 
@@ -566,7 +621,7 @@ describe('the installed app (PWA)', () => {
     await act(async () => pwa.updateFound(apply));
     await settle();
     const toast = [...document.querySelectorAll('.toast')].find((t) =>
-      t.textContent?.includes('A new version of Notes is ready.'),
+      t.textContent?.includes('A new version of Assistant is ready.'),
     );
     expect(toast).toBeDefined();
     await click(byText('Reload'));

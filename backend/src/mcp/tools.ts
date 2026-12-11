@@ -12,9 +12,11 @@ import {
   type Job,
   type Note,
   type NoteMeta,
+  PROMPTS_FOLDER,
   parentFolder,
   pathKey,
   promptFileNames,
+  promptWithDescription,
   roleAtLeast,
   toggleTaskLine,
 } from '@notes/core';
@@ -99,6 +101,28 @@ async function run(tool: string, fn: () => Promise<Result>): Promise<Result> {
     }
     console.error(`mcp tool ${tool} failed`, err);
     return fail('Unexpected server error. Try again later.');
+  }
+}
+
+/**
+ * Creates the note at `path` (create_note, save_prompt). A taken path is the error `taken`;
+ * an invalid one is `invalid` when given (else the generic invalid-path message).
+ */
+async function createAt(
+  vaultId: string,
+  sub: string,
+  path: string,
+  body: string,
+  errors: { taken: string; invalid?: string },
+): Promise<Note> {
+  try {
+    return await createNote(vaultId, sub, { path, body });
+  } catch (err) {
+    if (err instanceof HttpError && err.error === 'path_taken') throw new ToolError(errors.taken);
+    if (err instanceof HttpError && err.error === 'invalid_path' && errors.invalid) {
+      throw new ToolError(errors.invalid);
+    }
+    throw err;
   }
 }
 
@@ -496,6 +520,53 @@ export function registerTools(server: McpServer, sub: string): void {
   // ───────────────────────────── writes ─────────────────────────────
 
   server.registerTool(
+    'save_prompt',
+    {
+      title: 'Save a prompt',
+      description: `Saves a new reusable prompt as ${PROMPTS_FOLDER}/<name>.md. Write {{name}} placeholders for what changes each time; they are filled in when the prompt is run (run_prompt). Fails if a prompt with that name exists: change it with read_note and update_note instead.`,
+      inputSchema: z.object({
+        vault: vaultArg,
+        name: z
+          .string()
+          .min(1)
+          .describe(
+            'The prompt\'s name, e.g. "Cover letter"; "Jobs/Cover letter" puts it in a sub-folder.',
+          ),
+        text: z
+          .string()
+          .min(1)
+          .describe(
+            'The prompt itself, in Markdown, with {{placeholders}} for what changes each run.',
+          ),
+        description: z
+          .string()
+          .optional()
+          .describe('One line on what it is for, shown in the prompt library and by list_prompts.'),
+      }),
+      annotations: WRITE,
+    },
+    ({ vault, name, text, description }) =>
+      run('save_prompt', async () => {
+        const vr = await resolveVault(sub, vault, 'editor');
+        const rel = name
+          .trim()
+          .replace(/\.md$/i, '')
+          .replace(new RegExp(`^${PROMPTS_FOLDER}/`, 'i'), '')
+          .trim();
+        if (!rel) throw new ToolError('Give the prompt a name, e.g. "Cover letter".');
+        const path = `${PROMPTS_FOLDER}/${rel}.md`;
+        return ok(
+          meta(
+            await createAt(vr.id, sub, path, promptWithDescription(text, description), {
+              taken: `There is already a prompt at ${quoted(path)}. Choose another name, or change that one with read_note and update_note.`,
+              invalid: `${quoted(name)} isn't a valid prompt name: use letters, digits and spaces, with "/" only between sub-folders.`,
+            }),
+          ),
+        );
+      }),
+  );
+
+  server.registerTool(
     'create_note',
     {
       title: 'Create a note',
@@ -512,16 +583,13 @@ export function registerTools(server: McpServer, sub: string): void {
       run('create_note', async () => {
         const vr = await resolveVault(sub, vault, 'editor');
         const p = /\.md$/i.test(path.trim()) ? path.trim() : `${path.trim()}.md`;
-        try {
-          return ok(meta(await createNote(vr.id, sub, { path: p, body: body ?? '' })));
-        } catch (err) {
-          if (err instanceof HttpError && err.error === 'path_taken') {
-            throw new ToolError(
-              `A note already exists at ${quoted(p)}. Choose another path, or change that note with update_note or append_to_note.`,
-            );
-          }
-          throw err;
-        }
+        return ok(
+          meta(
+            await createAt(vr.id, sub, p, body ?? '', {
+              taken: `A note already exists at ${quoted(p)}. Choose another path, or change that note with update_note or append_to_note.`,
+            }),
+          ),
+        );
       }),
   );
 

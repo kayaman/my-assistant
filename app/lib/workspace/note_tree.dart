@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart' show kLongPressTimeout, kTouchSlop;
 import 'package:flutter/material.dart';
 
 import '../api/models.dart';
+import '../core/prompts.dart';
 import '../core/paths.dart';
 import '../core/tree.dart';
 import '../features/files/files_screen.dart' show formatBytes, iconForAttachment;
@@ -360,13 +361,15 @@ class _NoteTreeViewState extends State<NoteTreeView> {
         return _draggable(
           DraggedNote(note),
           node.name,
-          Icons.description_outlined,
+          isPromptPath(note.path) ? Icons.data_object : Icons.description_outlined,
           onMenu: widget.onNoteMenuAt == null ? null : (at) => widget.onNoteMenuAt!(note, at),
           ListTile(
             key: ValueKey('note:${note.id}'),
             contentPadding: indent,
             selected: note.id == widget.selectedId,
-            leading: const Icon(Icons.description_outlined, size: 20),
+            leading: isPromptPath(note.path)
+                ? Icon(Icons.data_object, size: 20, color: Theme.of(context).colorScheme.primary)
+                : const Icon(Icons.description_outlined, size: 20),
             title: Row(
               children: [
                 Flexible(child: Text(node.name, overflow: TextOverflow.ellipsis)),

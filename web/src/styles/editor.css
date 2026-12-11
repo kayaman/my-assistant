@@ -125,6 +125,22 @@
   border-radius: 3px;
 }
 
+/* {{Placeholders}}: an argument is a blank you fill in (dashed slot); a built-in fills
+   itself ({{date}}, {{title}}: quiet, solid). */
+.editor-host .cm-lp-placeholder {
+  padding: 0.02em 0.25em;
+  border-radius: 4px;
+  color: var(--accent);
+  background: var(--accent-softer);
+  outline: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: -1px;
+}
+.editor-host .cm-lp-placeholder-builtin {
+  color: var(--ink-2);
+  background: var(--pane-2);
+  outline: 1px solid var(--rule);
+}
+
 .editor-host .cm-lp-bullet {
   display: inline-block;
   width: 1ch;

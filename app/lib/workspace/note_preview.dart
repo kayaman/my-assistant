@@ -18,13 +18,41 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api/models.dart';
 import '../core/links.dart';
 import '../core/notetext.dart';
+import '../core/prompts.dart';
 import '../core/safe_href.dart';
 import '../features/files/attachment_open.dart';
+import '../features/prompts/prompt_library.dart' show PlaceholderChip;
 import '../providers.dart';
 import '../theme/app_theme.dart';
 
 const _wikilinkTag = 'obsidian-wikilink';
 const _embedTag = 'obsidian-embed';
+const _placeholderTag = 'prompt-placeholder';
+
+/// `{{name}}` and `{{date:FMT}}`: built-ins everywhere (templates use them), arguments only
+/// in a prompt ([prompt]). Like wikilinks, never inside code.
+class _PlaceholderSyntax extends m.InlineSyntax {
+  _PlaceholderSyntax({required this.prompt}) : super(r'\{\{\s*([A-Za-z_][\w-]*(?::[^}\n]*)?)\s*\}\}');
+  final bool prompt;
+
+  @override
+  bool onMatch(m.InlineParser parser, Match match) {
+    final builtin = placeholderKind(match[1] ?? '') == PlaceholderKind.builtin;
+    if (!builtin && !prompt) return _asText(parser, match);
+    parser.addNode(
+      m.Element.empty(_placeholderTag)
+        ..attributes['raw'] = match[0]!
+        ..attributes['builtin'] = '$builtin',
+    );
+    return true;
+  }
+}
+
+/// A match a syntax declines, left as the text it was.
+bool _asText(m.InlineParser parser, Match match) {
+  parser.addNode(m.Text(match[0]!));
+  return true;
+}
 
 /// `[[...]]` and `![[...]]` on one line, no nested brackets (packages/core/src/markdown.ts).
 /// Inline code is safe: the parser consumes a code span before this syntax can see it, and
@@ -36,7 +64,9 @@ class _WikiSyntax extends m.InlineSyntax {
   bool onMatch(m.InlineParser parser, Match match) {
     final raw = match[2] ?? '';
     final embed = match[1] == '!';
-    if ((embed ? embedTarget(raw) : parseWikilink(raw).target).isEmpty) return false;
+    // Not a link: keep it as text. (Returning false would claim the match without
+    // consuming it, and the inline parser would loop on it forever.)
+    if ((embed ? embedTarget(raw) : parseWikilink(raw).target).isEmpty) return _asText(parser, match);
     parser.addNode(m.Element.empty(embed ? _embedTag : _wikilinkTag)..attributes['raw'] = raw);
     return true;
   }
@@ -167,7 +197,7 @@ class NotePreview extends StatelessWidget {
       ImgConfig(builder: (url, attributes) => RemoteImage(url: url, alt: attributes['alt'] ?? '')),
     ]);
     final generator = MarkdownGenerator(
-      inlineSyntaxList: [_WikiSyntax()],
+      inlineSyntaxList: [_WikiSyntax(), _PlaceholderSyntax(prompt: isPromptPath('$noteFolder/x'))],
       generators: [
         SpanNodeGeneratorWithTag(
           tag: _wikilinkTag,
@@ -186,6 +216,14 @@ class NotePreview extends StatelessWidget {
               excerpt: peek == null ? null : () => peek(raw),
             ));
           },
+        ),
+        SpanNodeGeneratorWithTag(
+          tag: _placeholderTag,
+          generator: (e, _, _) => _WidgetNode(PlaceholderChip(
+            e.attributes['raw'] ?? '',
+            builtin: e.attributes['builtin'] == 'true',
+            style: bodyStyle,
+          )),
         ),
         SpanNodeGeneratorWithTag(
           tag: MarkdownTag.input.name,

@@ -1,10 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img">
-  <title>Notes</title>
-  <rect width="512" height="512" rx="112" fill="#2545D3"/>
-  <g fill="none" stroke="#FFFFFF" stroke-width="28" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M178 150h-44v212h44"/>
-    <path d="M232 150h-44v212h44"/>
-    <path d="M280 150h44v212h-44"/>
-    <path d="M334 150h44v212h-44"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img"><title>Assistant</title><rect width="512" height="512" rx="112" fill="#2545D3"/><g fill="none" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"><path d="M150 150q-22 0 -22 24v58q0 24 -20 24q20 0 20 24v58q0 24 22 24"/><path d="M220 150q-22 0 -22 24v58q0 24 -20 24q20 0 20 24v58q0 24 22 24"/><path d="M362 150q22 0 22 24v58q0 24 20 24q-20 0 -20 24v58q0 24 -22 24"/><path d="M292 150q22 0 22 24v58q0 24 20 24q-20 0 -20 24v58q0 24 -22 24"/></g></svg>

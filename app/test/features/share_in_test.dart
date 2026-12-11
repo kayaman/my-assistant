@@ -343,22 +343,22 @@ void main() {
       return container;
     }
 
-    testWidgets('a cold-start share opens Save to Notes once the vaults load', (tester) async {
+    testWidgets('a cold-start share opens Save to Assistant once the vaults load', (tester) async {
       final inbox = FakeInbox()..first = const IncomingShare(text: 'from launch');
       final c = await pumpHome(tester, inbox);
-      expect(find.text('Save to Notes'), findsOneWidget);
+      expect(find.text('Save to Assistant'), findsOneWidget);
       expect(find.text('from launch'), findsWidgets);
       expect(c.read(pendingShareProvider), isNull);
       expect(inbox.resets, 1);
     });
 
-    testWidgets('a share while running opens Save to Notes', (tester) async {
+    testWidgets('a share while running opens Save to Assistant', (tester) async {
       final inbox = FakeInbox();
       await pumpHome(tester, inbox);
-      expect(find.text('Save to Notes'), findsNothing);
+      expect(find.text('Save to Assistant'), findsNothing);
       inbox.controller.add(const IncomingShare(text: 'later'));
       await tester.pumpAndSettle();
-      expect(find.text('Save to Notes'), findsOneWidget);
+      expect(find.text('Save to Assistant'), findsOneWidget);
       expect(find.text('later'), findsWidgets);
     });
   });

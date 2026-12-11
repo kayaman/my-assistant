@@ -17,11 +17,11 @@ import {
 import { SettingsDialog } from '../src/workspace/SettingsDialog';
 
 const config = {
-  url: 'https://dev.notes.magj.dev/mcp',
+  url: 'https://dev.ai-assisted.dev/mcp',
   clientId: '7abc123clientid',
 };
 const COMMAND =
-  'claude mcp add --transport http --client-id 7abc123clientid --callback-port 33418 notes https://dev.notes.magj.dev/mcp';
+  'claude mcp add --transport http --client-id 7abc123clientid --callback-port 33418 assistant https://dev.ai-assisted.dev/mcp';
 
 type Props = {
   onClick?: () => void;

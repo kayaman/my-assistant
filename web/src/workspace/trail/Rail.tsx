@@ -1,12 +1,13 @@
 /**
- * M13 rail (56 px, left edge): brand, Folders, Search (the palette), Tasks, Trash; at the
+ * M13 rail (56 px, left edge): brand, Folders, Prompts, Search (the palette), Tasks, Trash; at the
  * bottom the sync status, the vault switcher and the account menu. On a phone the same
  * controls sit in a row at the bottom of the folder drawer (`row`).
  */
-import type { Me, VaultSummary } from '@notes/core';
+import { BRAND, type Me, type VaultSummary } from '@notes/core';
 import type { SyncStatus } from '../../offline/sync';
 import { OFFLINE_HINT, onlineOnly } from '../../offline/ui';
-import type { View } from '../../route';
+import type { VaultView, View } from '../../route';
+import { BrandMark } from '../../ui/BrandMark';
 import { Icon } from '../../ui/Icon';
 import { Menu, type MenuItem } from '../../ui/Menu';
 import { SyncChip } from './Status';
@@ -25,7 +26,7 @@ type Props = {
   onFailedFolders?: () => void;
   onToggleFolders: () => void;
   onSearch: () => void;
-  onView: (view: 'tasks' | 'trash') => void;
+  onView: (view: VaultView) => void;
   onSettings: () => void;
   /** Shown only when the app can be installed here (see src/pwa.ts). */
   onInstall?: () => void;
@@ -65,8 +66,8 @@ export function Rail(props: Props) {
     <nav className={props.row ? 'rail rail-row' : 'rail'} aria-label="App">
       <div className="rail-top">
         {!props.row && (
-          <span className="rail-brand" aria-hidden="true" title="Notes">
-            [[ ]]
+          <span className="rail-brand" aria-hidden="true" title={BRAND}>
+            <BrandMark size={18} />
           </span>
         )}
         {!props.row && (
@@ -81,6 +82,16 @@ export function Rail(props: Props) {
             <Icon name="sidebar" size={18} />
           </button>
         )}
+        <button
+          type="button"
+          className="rail-btn"
+          aria-label="Prompts"
+          aria-current={props.view === 'prompts' ? 'page' : undefined}
+          title="Prompts"
+          onClick={() => props.onView('prompts')}
+        >
+          <Icon name="prompt" size={18} />
+        </button>
         <button
           type="button"
           className="rail-btn"

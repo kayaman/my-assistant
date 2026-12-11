@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../../core/brand.dart';
 import '../../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -182,7 +183,7 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
     final theme = Theme.of(context);
     final share = widget.share;
     return Scaffold(
-      appBar: AppBar(title: const Text('Save to Notes')),
+      appBar: AppBar(title: const Text('Save to $brand')),
       body: _writable.isEmpty
           ? const Center(
               child: Padding(
@@ -247,8 +248,8 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
                   Text(
                     key: const Key('share-skipped'),
                     share.skipped == 1
-                        ? '1 shared file was left out: Notes only reads files handed over through the share sheet.'
-                        : '${share.skipped} shared files were left out: Notes only reads files handed over through the share sheet.',
+                        ? '1 shared file was left out: $brand only reads files handed over through the share sheet.'
+                        : '${share.skipped} shared files were left out: $brand only reads files handed over through the share sheet.',
                     style: TextStyle(color: theme.colorScheme.error),
                   ),
                 ],

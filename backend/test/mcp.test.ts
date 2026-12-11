@@ -141,11 +141,11 @@ describe('MCP over Streamable HTTP (stateless, JSON responses)', () => {
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toMatch(/application\/json/);
     const result = res.json.result as {
-      serverInfo: { name: string };
+      serverInfo: { name: string; title?: string };
       capabilities: { tools?: unknown };
       instructions: string;
     };
-    expect(result.serverInfo.name).toBe('notes');
+    expect(result.serverInfo).toMatchObject({ name: 'assistant', title: 'Assistant' });
     expect(result.capabilities.tools).toBeDefined();
     expect(result.instructions).toMatch(/expected_version/);
     expect(result.instructions).toMatch(/vault/i);

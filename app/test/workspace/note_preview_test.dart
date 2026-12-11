@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
+import 'package:notes_app/features/prompts/prompt_library.dart';
 import 'package:notes_app/providers.dart';
 import 'package:notes_app/workspace/note_preview.dart';
 
@@ -21,7 +22,7 @@ FileMeta file(String id, String name, String type, {String status = 'ready'}) =>
       createdBy: '',
     );
 
-Future<List<String>> pumpPreview(WidgetTester tester, String body, MockApi api) async {
+Future<List<String>> pumpPreview(WidgetTester tester, String body, MockApi api, {String folder = ''}) async {
   final tapped = <String>[];
   await tester.pumpWidget(ProviderScope(
     overrides: [apiProvider.overrideWithValue(api)],
@@ -30,6 +31,7 @@ Future<List<String>> pumpPreview(WidgetTester tester, String body, MockApi api) 
       home: Scaffold(
         body: NotePreview(
           vault: vault,
+          noteFolder: folder,
           body: body,
           isResolved: (raw) => raw.startsWith('Known'),
           onWikilink: tapped.add,
@@ -111,6 +113,29 @@ void main() {
     await tester.tap(find.textContaining('192.168.1.1').first);
     await tester.pump();
     expect(find.byType(Image), findsNothing);
+    await unmount(tester);
+  });
+
+  List<(String, bool)> chips(WidgetTester tester) => [
+    for (final c in tester.widgetList<PlaceholderChip>(find.byType(PlaceholderChip))) (c.name, c.builtin),
+  ];
+
+  testWidgets('a prompt shows its {{arguments}} as blanks and built-ins apart', (tester) async {
+    await pumpPreview(tester, 'Write to {{company}} on {{date:YYYY}} as {{ role }}.', api, folder: 'Prompts');
+    expect(chips(tester), [('{{company}}', false), ('{{date:YYYY}}', true), ('{{ role }}', false)]);
+    await unmount(tester);
+  });
+
+  testWidgets('other notes mark only the built-ins; code is left alone', (tester) async {
+    await pumpPreview(tester, '# {{title}}\nMet {{someone}} at {{time}}. `{{date}}`', api, folder: 'Journal');
+    expect(chips(tester), [('{{title}}', true), ('{{time}}', true)]);
+    expect(find.textContaining('{{someone}}'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('an empty [[]] or [[ ]] stays plain text', (tester) async {
+    await pumpPreview(tester, 'a [[]] b [[ ]] c', api);
+    expect(find.textContaining('[[]]'), findsOneWidget);
     await unmount(tester);
   });
 }

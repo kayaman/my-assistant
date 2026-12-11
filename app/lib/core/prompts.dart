@@ -2,7 +2,9 @@
 /// packages/core/src/prompts.ts; keep them in step.
 library;
 
+import '../api/models.dart';
 import 'notetext.dart';
+import 'paths.dart';
 
 /// The folder whose notes are prompts (any case).
 const promptsFolder = 'Prompts';
@@ -18,6 +20,10 @@ const newPromptBody =
     '\n'
     'Drop a file here to attach it: it travels with the prompt.\n';
 
+/// At most this many prompts are listed to Claude (the apps list them all).
+const maxPrompts = 100;
+const _maxDescription = 100;
+
 /// True for a note path inside the prompts folder.
 bool isPromptPath(String path) => path.toLowerCase().startsWith('${promptsFolder.toLowerCase()}/');
 
@@ -31,17 +37,39 @@ List<String> promptArgs(String text) {
   return out;
 }
 
-/// The prompt text of a note: its body without frontmatter, trimmed.
-String promptText(String noteBody) {
+/// A note's leading frontmatter lines (empty when it has none) and the text after them.
+({List<String> front, String body}) _split(String noteBody) {
   final lines = noteBody.split('\n');
   if (lines.isNotEmpty && lines.first.trimRight() == '---') {
     for (var i = 1; i < lines.length; i++) {
       final l = lines[i].trimRight();
-      if (l == '---' || l == '...') return lines.sublist(i + 1).join('\n').trim();
+      if (l == '---' || l == '...') {
+        return (front: lines.sublist(1, i), body: lines.sublist(i + 1).join('\n'));
+      }
     }
   }
-  return noteBody.trim();
+  return (front: const [], body: noteBody);
 }
+
+/// The scalar value of `key: value` in frontmatter lines (key any case), or null.
+String? _field(List<String> front, String key) {
+  final re = RegExp('^${RegExp.escape(key)}\\s*:\\s*(.*)\$', caseSensitive: false);
+  for (final line in front) {
+    final m = re.firstMatch(line);
+    if (m == null) continue;
+    var v = m.group(1)!.trim();
+    if (v.length >= 2 && (v[0] == '"' || v[0] == "'") && v.endsWith(v[0])) {
+      final single = v[0] == "'";
+      v = v.substring(1, v.length - 1).trim();
+      if (single) v = v.replaceAll("''", "'"); // YAML: '' stands for one '
+    }
+    return v.isEmpty ? null : v;
+  }
+  return null;
+}
+
+/// The prompt text of a note: its body without frontmatter, trimmed.
+String promptText(String noteBody) => _split(noteBody).body.trim();
 
 /// Attachment names the prompt embeds, each once, in order.
 List<String> promptFileNames(String text) => embedTargets(text);
@@ -67,4 +95,84 @@ String fillPrompt(
     out = out.replaceAllMapped(_embed, (m) => embed(m.group(1)!.split('|').first.trim()));
   }
   return applyTemplate(out, now: now, title: title);
+}
+
+enum PlaceholderKind { builtin, arg }
+
+/// `{{date}}`, `{{date:FMT}}`, `{{time}}`, `{{title}}` are built in; any other name is an
+/// argument.
+PlaceholderKind placeholderKind(String name) =>
+    _builtIns.contains(name.split(':').first.trim().toLowerCase()) ? PlaceholderKind.builtin : PlaceholderKind.arg;
+
+/// Frontmatter `description:`, else the first non-blank line without `#`, cut to 100
+/// characters.
+String promptDescription(String noteBody) {
+  final s = _split(noteBody);
+  final first = s.body.split('\n').firstWhere((l) => l.trim().isNotEmpty, orElse: () => '').trim();
+  final d = (_field(s.front, 'description') ?? first.replaceFirst(RegExp(r'^#+\s*'), '')).trim();
+  return d.length > _maxDescription ? '${d.substring(0, _maxDescription - 1)}…' : d;
+}
+
+/// One line of the prompt library.
+class PromptRow {
+  const PromptRow({
+    required this.id,
+    required this.path,
+    required this.title,
+    required this.folder,
+    required this.description,
+    required this.args,
+    required this.files,
+    required this.updatedAt,
+    required this.loaded,
+  });
+  final String id;
+  final String path;
+  final String title;
+
+  /// Sub-folder inside Prompts/ ('' at its top), e.g. `Jobs`.
+  final String folder;
+  final String description;
+  final List<String> args;
+  final List<String> files;
+  final String updatedAt;
+
+  /// False when the body is not available (offline, not yet downloaded): title only.
+  final bool loaded;
+}
+
+/// The library row of a prompt note; without its body, a title-only row.
+PromptRow promptRow(NoteMeta meta, String? body) {
+  final rest = meta.path.substring(promptsFolder.length + 1).split('/');
+  final folder = rest.sublist(0, rest.length - 1).join('/');
+  final text = body == null ? null : promptText(body);
+  return PromptRow(
+    id: meta.id,
+    path: meta.path,
+    title: titleFromPath(meta.path),
+    folder: folder,
+    description: body == null ? '' : promptDescription(body),
+    args: text == null ? const [] : promptArgs(text),
+    files: text == null ? const [] : promptFileNames(text),
+    updatedAt: meta.updatedAt,
+    loaded: body != null,
+  );
+}
+
+/// Rows whose title, folder, description or argument names contain every word of [query].
+List<PromptRow> filterPrompts(List<PromptRow> rows, String query) {
+  final words = query.toLowerCase().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+  if (words.isEmpty) return [...rows];
+  return [
+    for (final r in rows)
+      if (words.every([r.title, r.folder, r.description, ...r.args].join('\n').toLowerCase().contains)) r,
+  ];
+}
+
+/// The library's order. Port of sortPrompts in packages/core/src/prompts.ts: [pinned] is the
+/// vault's pinned note ids in pin order, [recent] the ids this device opened, most recent
+/// first. Both may name notes that are not prompts.
+List<PromptRow> sortPrompts(List<PromptRow> rows, {required List<String> pinned, required List<String> recent}) {
+  // TODO(owner): port the ordering rule from packages/core once it is written.
+  return [...rows];
 }

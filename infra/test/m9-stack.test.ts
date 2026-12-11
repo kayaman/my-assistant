@@ -1,19 +1,10 @@
-import { App } from 'aws-cdk-lib';
-import { Match, Template } from 'aws-cdk-lib/assertions';
+import { Match, type Template } from 'aws-cdk-lib/assertions';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { NotesStack } from '../lib/notes-stack';
+import { DOMAIN, synthStack } from './fixture';
 
 let t: Template;
 beforeAll(() => {
-  const app = new App({ context: { 'aws:cdk:bundling-stacks': [] } });
-  const stack = new NotesStack(app, 'Notes-test', {
-    env: { account: '111111111111', region: 'us-east-1' },
-    stage: 'dev',
-    domain: 'dev.notes.magj.dev',
-    authDomain: 'auth.dev.notes.magj.dev',
-    zoneName: 'magj.dev',
-  });
-  t = Template.fromStack(stack);
+  t = synthStack();
 }, 60_000); // synth is slow when the test files run in parallel
 
 // biome-ignore lint/suspicious/noExplicitAny: synthesized CloudFormation JSON
@@ -154,7 +145,7 @@ describe('PublicFn', () => {
 describe('ApiFn (M9)', () => {
   it('knows the public base URL and the job functions, and may invoke them', () => {
     const e = env('ApiFn');
-    expect(e.PUBLIC_BASE_URL).toBe('https://dev.notes.magj.dev');
+    expect(e.PUBLIC_BASE_URL).toBe(`https://${DOMAIN}`);
     const [exportId] = byLogicalId('AWS::Lambda::Function', 'ExportFn');
     const [importId] = byLogicalId('AWS::Lambda::Function', 'ImportFn');
     expect(e.EXPORT_FUNCTION_NAME).toEqual({ Ref: exportId });

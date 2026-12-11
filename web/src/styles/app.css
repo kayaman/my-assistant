@@ -616,6 +616,15 @@ kbd {
   padding-left: calc(var(--depth) * 0.9rem + 1.45rem);
   padding-right: 0.4rem;
 }
+/* A saved prompt: the prompt mark sits in the gutter, where the label of a note starts. */
+.tree-row.note.prompt {
+  gap: 0.3rem;
+  padding-left: calc(var(--depth) * 0.9rem + 0.3rem);
+}
+.tree-row.note.prompt > .icon {
+  flex: none;
+  color: var(--accent);
+}
 .tree-row.note.current {
   background: var(--accent-soft);
   color: var(--ink);

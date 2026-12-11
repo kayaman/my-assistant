@@ -3,6 +3,7 @@
 // first; elsewhere Google (the primary provider) leads.
 import 'package:flutter/material.dart';
 
+import '../core/brand.dart';
 import '../workspace/error_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -93,10 +94,10 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
               children: [
                 const BrandMark(),
                 const SizedBox(height: 24),
-                Text('Notes', style: theme.textTheme.headlineLarge),
+                Text(brand, style: theme.textTheme.headlineLarge),
                 const SizedBox(height: 8),
                 Text(
-                  'Your linked notes, on every device.',
+                  'Your prompts, ready to fill in and send to Claude, with their files and notes, on every device.',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodyLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                 ),
