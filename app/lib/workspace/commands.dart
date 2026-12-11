@@ -34,6 +34,7 @@ class CommandCtx {
     this.apple = false,
     this.newNote,
     this.newPrompt,
+    this.newSkill,
     this.newFromTemplate,
     this.newFolder,
     this.daily,
@@ -49,6 +50,7 @@ class CommandCtx {
     this.toggleKeptOffline,
     this.searchText,
     this.prompts,
+    this.skills,
     this.tasks,
     this.openTrash,
     this.shareVault,
@@ -98,6 +100,9 @@ class CommandCtx {
 
   /// A note in Prompts/ from the starter text.
   final VoidCallback? newPrompt;
+
+  /// A skill: asks for its name, then `Skills/<name>/SKILL.md` from the starter text.
+  final VoidCallback? newSkill;
   final VoidCallback? newFromTemplate;
   final VoidCallback? newFolder;
   final VoidCallback? daily;
@@ -121,6 +126,9 @@ class CommandCtx {
 
   /// The prompt library.
   final VoidCallback? prompts;
+
+  /// The Skills screen.
+  final VoidCallback? skills;
   final VoidCallback? tasks;
 
   /// The trash screen (not "move to trash").
@@ -258,6 +266,11 @@ final List<_Spec> _registry = [
       needs: (c) => c.newPrompt,
       when: (c) => c.canEdit,
       run: (c) => c.newPrompt?.call()),
+  _cmd('newSkill', 'New skill', CommandGroup.create,
+      keywords: ['create', 'add', 'claude', 'agent skill', 'SKILL.md'],
+      needs: (c) => c.newSkill,
+      when: (c) => c.canEdit,
+      run: (c) => c.newSkill?.call()),
   _cmd('newFromTemplate', 'New note from template…', CommandGroup.create,
       keywords: ['create', 'template'],
       needs: (c) => c.newFromTemplate,
@@ -355,6 +368,11 @@ final List<_Spec> _registry = [
       needs: (c) => c.prompts,
       when: (c) => c.inVault,
       run: (c) => c.prompts?.call()),
+  _cmd('skills', 'Skills', CommandGroup.vault,
+      keywords: ['claude', 'agent skills', 'SKILL.md', 'download for claude'],
+      needs: (c) => c.skills,
+      when: (c) => c.inVault,
+      run: (c) => c.skills?.call()),
   _cmd('tasks', 'Tasks', CommandGroup.vault,
       keywords: ['todo', 'checklist'],
       needs: (c) => c.tasks,

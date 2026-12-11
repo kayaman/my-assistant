@@ -572,6 +572,31 @@ a.btn {
   }
 }
 
+/* Skills (SkillLibrary.tsx): the prompt library's rows, with a download beside each and a
+   warning chip when Claude would refuse the skill's frontmatter. */
+.skill-row-li {
+  display: flex;
+  align-items: flex-start;
+}
+.skill-row-li > .prompt-row {
+  flex: 1;
+  min-width: 0;
+}
+.skill-download {
+  margin: 0.75rem 0.25rem 0 0;
+}
+.skill-download:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.skill-warning {
+  padding: 0 0.4rem;
+  border-radius: 4px;
+  color: var(--danger);
+  background: var(--danger-soft);
+  font-size: var(--fs-sm);
+}
+
 /* Saved prompts: "Use this prompt" above a note in Prompts/ (PromptPanel.tsx). */
 .prompt-panel {
   margin: 0 0 1.25rem;

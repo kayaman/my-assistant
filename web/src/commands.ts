@@ -23,6 +23,10 @@ export type CommandCallbacks = {
   newNote?: () => void;
   /** A note in Prompts/ from the starter text. */
   newPrompt?: () => void;
+  /** A skill: asks for its name, then Skills/<name>/SKILL.md from the starter text. */
+  newSkill?: () => void;
+  /** The Skills view. */
+  skills?: () => void;
   newFolder?: () => void;
   daily?: () => void;
   /** "Rename note…" (today's "Move or rename…" dialog). */
@@ -137,6 +141,15 @@ export const COMMANDS: readonly Command[] = [
     needs: 'newPrompt',
     when: canEdit,
     run: (c) => c.newPrompt?.(),
+  },
+  {
+    id: 'newSkill',
+    label: 'New skill',
+    group: 'Create',
+    keywords: ['create', 'add', 'claude', 'agent skill', 'SKILL.md'],
+    needs: 'newSkill',
+    when: canEdit,
+    run: (c) => c.newSkill?.(),
   },
   {
     id: 'newFolder',
@@ -287,6 +300,15 @@ export const COMMANDS: readonly Command[] = [
     needs: 'searchText',
     when: (c) => inVault(c) && !c.offline,
     run: (c) => c.searchText?.(),
+  },
+  {
+    id: 'skills',
+    label: 'Skills',
+    group: 'Vault',
+    keywords: ['claude', 'agent skills', 'SKILL.md', 'download for claude'],
+    needs: 'skills',
+    when: inVault,
+    run: (c) => c.skills?.(),
   },
   {
     id: 'shareVault',

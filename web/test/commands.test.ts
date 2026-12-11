@@ -24,6 +24,8 @@ function full(over: Partial<CommandContext> = {}): CommandContext {
     vaultCount: 2,
     newNote: cb(),
     newPrompt: cb(),
+    newSkill: cb(),
+    skills: cb(),
     newFolder: cb(),
     daily: cb(),
     rename: cb(),
@@ -58,6 +60,7 @@ describe('command registry', () => {
     expect(ids(full())).toEqual([
       'newNote',
       'newPrompt',
+      'newSkill',
       'newFolder',
       'daily',
       'rename',
@@ -74,6 +77,7 @@ describe('command registry', () => {
       'shareNote',
       'history',
       'searchText',
+      'skills',
       'shareVault',
       'exportVault',
       'importVault',
@@ -109,6 +113,7 @@ describe('command registry', () => {
     for (const id of [
       'newNote',
       'newPrompt',
+      'newSkill',
       'newFolder',
       'rename',
       'moveTo',
@@ -118,7 +123,7 @@ describe('command registry', () => {
       expect(v).not.toContain(id);
     }
     // Viewers can still pin, read history, export and open the daily note.
-    for (const id of ['pin', 'history', 'exportVault', 'daily', 'shareVault']) {
+    for (const id of ['pin', 'history', 'exportVault', 'daily', 'shareVault', 'skills']) {
       expect(v).toContain(id);
     }
     // A viewer can't publish, but sees the link of a published note.
