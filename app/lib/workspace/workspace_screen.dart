@@ -25,6 +25,7 @@ import '../features/files/files_screen.dart';
 import '../offline/attachment_sync.dart' show AttachmentState, folderSize;
 import '../features/links/backlinks_panel.dart';
 import '../features/links/tags_panel.dart';
+import '../features/prompts/prompt_library.dart';
 import '../features/search/search_screen.dart';
 import '../features/share/share_out.dart';
 import '../features/sharing/members_screen.dart';
@@ -62,7 +63,7 @@ const _minColumnWidth = 380.0;
 /// Recent notes shown above the tree.
 const _recentShown = 5;
 
-enum _VaultAction { files, members, tasks, trash, export, import }
+enum _VaultAction { prompts, files, members, tasks, trash, export, import }
 
 /// The page a published note is read at: `https://<domain>/p/<token>` (the API's domain).
 String publicNoteUrl(AppConfig config, String token) {
@@ -1251,6 +1252,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
           : null,
       onSelected: _onVaultAction,
       itemBuilder: (_) => [
+        item(_VaultAction.prompts, Icons.data_object, 'Prompts', offline: true),
         // M11b: Files works offline too (the files kept on this device).
         item(_VaultAction.files, Icons.attach_file, 'Files', offline: true),
         item(_VaultAction.members, Icons.group_outlined, 'Members'),
@@ -1266,6 +1268,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
 
   void _onVaultAction(_VaultAction a) {
     switch (a) {
+      case _VaultAction.prompts:
+        _openPrompts();
       case _VaultAction.files:
         _openFiles();
       case _VaultAction.members:
@@ -1427,6 +1431,22 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     );
   }
 
+  /// The prompt library: the page itself when no note is open, else a screen over the trail.
+  void _openPrompts() {
+    _closeDrawers();
+    if (_trail.isEmpty) return;
+    _present(
+      (_) => PromptLibraryScreen(
+        vault: _vault,
+        onOpen: _open,
+        onNewPrompt: _newPrompt,
+        onGoToNote: _openCommands,
+      ),
+    );
+  }
+
+  void _newPrompt() => unawaited(_newNote(promptsFolder));
+
   // SearchScreen pops itself, then calls onOpen.
   void _openSearch() => _present((_) => SearchScreen(vault: _vault, onOpen: _open));
 
@@ -1525,7 +1545,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       themeMode: ref.read(settingsProvider).themeMode,
       apple: isApplePlatform,
       newNote: () => _newNote(''),
-      newPrompt: () => _newNote(promptsFolder),
+      newPrompt: _newPrompt,
       newFromTemplate: _newFromTemplate,
       newFolder: () => _newFolder(''),
       daily: _openDaily,
@@ -1541,6 +1561,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       toggleKeptOffline: kept == null ? null : () => _keepOffline(folder, !kept),
       searchText: _openSearch,
       files: _openFiles,
+      prompts: _openPrompts,
       tasks: () => _onVaultAction(_VaultAction.tasks),
       openTrash: () => _onVaultAction(_VaultAction.trash),
       shareVault: () => _onVaultAction(_VaultAction.members),
@@ -1750,13 +1771,25 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         ),
         if (_canEdit && newNoteButton)
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-            child: FilledButton.tonalIcon(
-              key: const Key('new-note'),
-              style: FilledButton.styleFrom(alignment: Alignment.centerLeft),
-              onPressed: () => _newNote(''),
-              icon: const Icon(Icons.edit_note),
-              label: const Text('New note'),
+            padding: const EdgeInsets.fromLTRB(12, 8, 8, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    key: const Key('new-prompt'),
+                    style: FilledButton.styleFrom(alignment: Alignment.centerLeft),
+                    onPressed: _newPrompt,
+                    icon: const Icon(Icons.data_object),
+                    label: const Text('New prompt'),
+                  ),
+                ),
+                IconButton(
+                  key: const Key('new-note'),
+                  tooltip: 'New note',
+                  onPressed: () => _newNote(''),
+                  icon: const Icon(Icons.edit_note),
+                ),
+              ],
             ),
           )
         else
@@ -1788,20 +1821,17 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     );
   }
 
-  /// No column open: one line and one action.
-  Widget _emptyColumns() => EmptyState(
+  /// No column open: the vault's home, its prompt library. [newButton]: false on phones,
+  /// where the floating button is New prompt.
+  Widget _emptyColumns({bool newButton = true}) => KeyedSubtree(
     key: const Key('trail-empty'),
-    icon: Icons.view_week_outlined,
-    title: _vault.name,
-    message: _canEdit ? 'Pick a note, or create one.' : 'Pick a note to read.',
-    action: _canEdit
-        ? FilledButton.icon(
-            key: const Key('new-note-empty'),
-            onPressed: () => _newNote(''),
-            icon: const Icon(Icons.edit_note),
-            label: const Text('New note'),
-          )
-        : null,
+    child: PromptLibrary(
+      vault: _vault,
+      onOpen: _open,
+      onNewPrompt: _newPrompt,
+      onGoToNote: _openCommands,
+      newButton: newButton,
+    ),
   );
 
   /// Column [i] of [trail]: the editor when it is the active one, else the note read-only.
@@ -2064,6 +2094,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
                 }
               },
               onSearch: _openCommands,
+              onPrompts: _openPrompts,
+              promptsShown: trail.isEmpty,
               onDaily: _canEdit ? _openDaily : null,
               onTasks: online
                   ? () => _push((_) => TasksScreen(vault: _vault, onOpen: _open, onToggle: _toggleTask))
@@ -2133,7 +2165,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         ? IconButton(tooltip: 'Today’s note', icon: const Icon(Icons.today), onPressed: _openDaily)
         : null;
     return PopScope<Object?>(
-      // Back walks the trail: the previous column, then the tree, then out.
+      // Back walks the trail: the previous column, then the prompt library, then out.
       canPop: empty,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) unawaited(_back());
@@ -2155,9 +2187,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
                     )
                   : null)
             : null,
-        drawer: empty
-            ? null
-            : Drawer(
+        drawer: Drawer(
                 child: SafeArea(
                   child: _sidebar(
                     online,
@@ -2187,7 +2217,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
               ?banner,
               Expanded(
                 child: empty
-                    ? _sidebar(online, newNoteButton: false, showName: false)
+                    ? _emptyColumns(newButton: false)
                     : _column(trail, trail.active, compact: true, online: online),
               ),
             ],
@@ -2195,10 +2225,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         ),
         floatingActionButton: empty && _canEdit
             ? FloatingActionButton.extended(
-                key: const Key('new-note-fab'),
-                onPressed: () => _newNote(''),
-                icon: const Icon(Icons.edit_note),
-                label: const Text('New note'),
+                key: const Key('new-prompt-fab'),
+                onPressed: _newPrompt,
+                icon: const Icon(Icons.add),
+                label: const Text('New prompt'),
               )
             : null,
       ),

@@ -120,8 +120,10 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('phone: Back walks the trail, then returns to the folders', (tester) async {
+  testWidgets('phone: Back walks the trail, then returns to the prompt library', (tester) async {
     await pump(tester, size: const Size(390, 844));
+    await tester.tap(find.byTooltip('Open navigation menu')); // the tree is in the drawer
+    await tester.pumpAndSettle();
     await openNote(tester, 'Ideas');
     await readMode(tester);
     await tester.tap(find.text('the plan'));
@@ -134,6 +136,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(trail().ids, isEmpty);
     expect(find.byKey(const Key('trail-back')), findsNothing);
+    expect(find.byKey(const Key('trail-empty')), findsOneWidget);
     await unmount(tester);
   });
 
@@ -211,7 +214,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('close-column:1')));
     await tester.pumpAndSettle();
     expect(trail().isEmpty, isTrue);
-    expect(find.text('Pick a note, or create one.'), findsOneWidget);
+    expect(find.text('Write your first prompt'), findsOneWidget); // the vault's home: its prompts
     await unmount(tester);
   });
 

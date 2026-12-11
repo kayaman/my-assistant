@@ -122,7 +122,7 @@ void main() {
     await noteMenu(tester, 'n1', 'Move to trash');
     verify(() => api.saveNote('v1', 'n1', 3, 'edited')).called(1);
     verify(() => api.deleteNote('v1', 'n1', version: 4)).called(1);
-    expect(find.text('Pick a note, or create one.'), findsOneWidget);
+    expect(find.text('Write your first prompt'), findsOneWidget); // the vault's home: its prompts
     await unmount(tester);
   });
 

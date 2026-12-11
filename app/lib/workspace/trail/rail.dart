@@ -13,6 +13,8 @@ class TrailRail extends StatelessWidget {
     required this.foldersOpen,
     required this.onToggleFolders,
     required this.onSearch,
+    required this.onPrompts,
+    this.promptsShown = false,
     required this.onTasks,
     required this.onTrash,
     this.offlineHint = '',
@@ -29,6 +31,10 @@ class TrailRail extends StatelessWidget {
 
   /// Search / go to or do anything: the command palette (the search screen until then).
   final VoidCallback onSearch;
+
+  /// The prompt library; [promptsShown] while it is the page (no note open).
+  final VoidCallback onPrompts;
+  final bool promptsShown;
 
   /// Null while offline (with [offlineHint] in the tooltip).
   final VoidCallback? onTasks;
@@ -84,6 +90,13 @@ class TrailRail extends StatelessWidget {
                         selectedIcon: Icons.folder,
                         selected: foldersOpen,
                         onPressed: onToggleFolders,
+                      ),
+                      _RailButton(
+                        key: const Key('rail-prompts'),
+                        tooltip: 'Prompts',
+                        icon: Icons.data_object,
+                        selected: promptsShown,
+                        onPressed: onPrompts,
                       ),
                       _RailButton(tooltip: 'Search', icon: Icons.search, onPressed: onSearch),
                       if (onDaily != null)
