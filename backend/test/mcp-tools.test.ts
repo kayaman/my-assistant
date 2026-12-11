@@ -838,8 +838,10 @@ describe('move_folder', () => {
     expect(res.text).toMatch(/editor/i);
   });
 
-  it('the instructions introduce Assistant as a prompt library, prompts first', () => {
-    expect(INSTRUCTIONS).toMatch(/^Assistant \(ai-assisted\.dev\): the user's prompt library/);
+  it('the instructions introduce Assistant by its prompts and skills, prompts first', () => {
+    expect(INSTRUCTIONS).toMatch(
+      /^Assistant \(ai-assisted\.dev\): the user's saved prompts and skills/,
+    );
     expect(INSTRUCTIONS).toMatch(/save_prompt/);
     // Skills: use_skill when a request matches a skill's description.
     expect(INSTRUCTIONS).toMatch(/matches a skill's description, call use_skill/);

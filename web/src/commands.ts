@@ -304,7 +304,7 @@ export const COMMANDS: readonly Command[] = [
   {
     id: 'skills',
     label: 'Skills',
-    group: 'Vault',
+    group: 'Library',
     keywords: ['claude', 'agent skills', 'SKILL.md', 'download for claude'],
     needs: 'skills',
     when: inVault,
