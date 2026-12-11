@@ -1,7 +1,6 @@
-import { App } from 'aws-cdk-lib';
-import { Match, Template } from 'aws-cdk-lib/assertions';
+import { Match, type Template } from 'aws-cdk-lib/assertions';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { NotesStack } from '../lib/notes-stack';
+import { AUTH_DOMAIN, DOMAIN, synthStack } from './fixture';
 
 const CACHING_DISABLED = '4135ea2d-6df8-44a3-9df3-4b5a84be39ad';
 const ALL_VIEWER_EXCEPT_HOST = 'b689b0a8-53d0-40ab-baf2-68738e2966ac';
@@ -9,15 +8,7 @@ const ALL_VIEWER_EXCEPT_HOST = 'b689b0a8-53d0-40ab-baf2-68738e2966ac';
 let t: Template;
 beforeAll(() => {
   // Skip esbuild bundling in unit tests.
-  const app = new App({ context: { 'aws:cdk:bundling-stacks': [] } });
-  const stack = new NotesStack(app, 'Notes-test', {
-    env: { account: '111111111111', region: 'us-east-1' },
-    stage: 'dev',
-    domain: 'dev.notes.magj.dev',
-    authDomain: 'auth.dev.notes.magj.dev',
-    zoneName: 'magj.dev',
-  });
-  t = Template.fromStack(stack);
+  t = synthStack();
 }, 60_000);
 
 describe('NotesStack', () => {
@@ -77,7 +68,7 @@ describe('NotesStack', () => {
       AllowedOAuthFlows: ['code'],
       GenerateSecret: false,
       CallbackURLs: [
-        'https://dev.notes.magj.dev/callback',
+        `https://${DOMAIN}/callback`,
         'http://localhost:5173/callback',
         'notes://callback',
         'http://127.0.0.1:8765/callback',
@@ -109,22 +100,22 @@ describe('NotesStack', () => {
       expect.objectContaining({ EventType: 'viewer-request' }),
     ]);
     expect(cfg.CustomErrorResponses).toBeUndefined();
-    expect(cfg.Aliases).toEqual(['dev.notes.magj.dev']);
+    expect(cfg.Aliases).toEqual([DOMAIN]);
   });
 
   it('DNS: A + AAAA for the app domain, A for the auth domain after the app record', () => {
-    t.hasResourceProperties('AWS::Route53::RecordSet', { Name: 'dev.notes.magj.dev.', Type: 'A' });
+    t.hasResourceProperties('AWS::Route53::RecordSet', { Name: `${DOMAIN}.`, Type: 'A' });
     t.hasResourceProperties('AWS::Route53::RecordSet', {
-      Name: 'dev.notes.magj.dev.',
+      Name: `${DOMAIN}.`,
       Type: 'AAAA',
     });
     t.hasResourceProperties('AWS::Route53::RecordSet', {
-      Name: 'auth.dev.notes.magj.dev.',
+      Name: `${AUTH_DOMAIN}.`,
       Type: 'A',
     });
     const domain = Object.values(t.findResources('AWS::Cognito::UserPoolDomain'))[0]!;
     const appA = Object.entries(t.findResources('AWS::Route53::RecordSet')).find(
-      ([, r]) => r.Properties.Name === 'dev.notes.magj.dev.' && r.Properties.Type === 'A',
+      ([, r]) => r.Properties.Name === `${DOMAIN}.` && r.Properties.Type === 'A',
     )![0];
     expect(domain.DependsOn).toContain(appA);
   });
@@ -267,7 +258,7 @@ describe('NotesStack', () => {
       CorsConfiguration: {
         CorsRules: [
           Match.objectLike({
-            AllowedOrigins: ['https://dev.notes.magj.dev', 'http://localhost:5173'],
+            AllowedOrigins: [`https://${DOMAIN}`, 'http://localhost:5173'],
             AllowedMethods: Match.arrayEquals(['POST', 'GET']),
             AllowedHeaders: ['*'],
             ExposedHeaders: ['ETag'],

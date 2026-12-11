@@ -1,21 +1,17 @@
-import { App } from 'aws-cdk-lib';
-import { Template } from 'aws-cdk-lib/assertions';
+import type { Template } from 'aws-cdk-lib/assertions';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { NotesStack, type Stage } from '../lib/notes-stack';
+import type { Stage } from '../lib/notes-stack';
+import { DOMAIN, synthStack } from './fixture';
 
-const synth = (stage: Stage, apple = false) => {
-  const app = new App({ context: { 'aws:cdk:bundling-stacks': [] } });
-  const domain = stage === 'prod' ? 'notes.magj.dev' : 'dev.notes.magj.dev';
-  const stack = new NotesStack(app, `Notes-test-${stage}`, {
-    env: { account: '111111111111', region: 'us-east-1' },
-    stage,
-    domain,
-    authDomain: `auth.${domain}`,
-    zoneName: 'magj.dev',
-    apple,
-  });
-  return Template.fromStack(stack);
-};
+const PROD_DOMAIN = 'notes.example.test';
+
+const synth = (stage: Stage, apple = false) =>
+  synthStack(
+    stage === 'prod'
+      ? { stage, apple, domain: PROD_DOMAIN, authDomain: `auth.${PROD_DOMAIN}` }
+      : { stage, apple },
+    `Notes-test-${stage}`,
+  );
 
 let t: Template;
 beforeAll(() => {
@@ -26,7 +22,6 @@ beforeAll(() => {
 type Res = { Properties: Record<string, any>; DependsOn?: string[] };
 type Stmt = { Action: string | string[]; Resource: unknown; Effect: string };
 
-const DOMAIN = 'dev.notes.magj.dev';
 const RESOURCE = `https://${DOMAIN}/mcp`;
 const SCOPE = `${RESOURCE}/notes`;
 const MCP_ROUTES = [
@@ -89,11 +84,11 @@ describe('MCP auth (Cognito)', () => {
 
   it('the prod stage uses its own domain', () => {
     const prod = synth('prod');
-    expect(resourceServer(prod)[1].Properties.Identifier).toBe('https://notes.magj.dev/mcp');
+    expect(resourceServer(prod)[1].Properties.Identifier).toBe(`https://${PROD_DOMAIN}/mcp`);
     const scopes = mcpClient(prod)[1].Properties.AllowedOAuthScopes.map((s: unknown) =>
       scopeName(prod, s),
     );
-    expect(scopes).toContain('https://notes.magj.dev/mcp/notes');
+    expect(scopes).toContain(`https://${PROD_DOMAIN}/mcp/notes`);
   }, 60_000);
 
   // McpFn only uses sub: email/profile would just widen what an MCP token carries.

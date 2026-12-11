@@ -34,7 +34,8 @@ export interface NotesStackProps extends StackProps {
   stage: Stage;
   domain: string;
   authDomain: string;
-  zoneName: 'magj.dev';
+  /** The Route 53 zone `domain` and `authDomain` are in. */
+  zoneName: string;
   /** Offer Sign in with Apple (secret notes/{stage}/apple-oauth must exist). Default false. */
   apple?: boolean;
 }
