@@ -1,47 +1,57 @@
 /*
- * Notes, M13 "Trail": white rounded panes on a cool grey ground, one Cobalt accent.
- * Figtree for the interface and the note body; Bricolage Grotesque for titles, headings,
- * column numbers and spine labels.
+ * Assistant, "Blank": one sheet of paper, one blue ink, and a highlighter
+ * (docs/superpowers/specs/2026-12-11-assistant-look-design.md). Everything is printed in the
+ * ink; the highlighter marks only the blanks you fill in and the row you are on. 2px ink rules
+ * divide the sheet; nothing on it floats except menus, dialogs, the palette and toasts. One
+ * family, Archivo: wide and heavy for titles, the standard width for everything else.
  *
  * Light and dark are defined once: every colour token is a light-dark() pair, and the
  * scheme comes from color-scheme. data-theme="light" / "dark" (src/theme.ts) pins it; with
- * no data-theme (the "system" choice) it follows prefers-color-scheme. The accent arrives
- * as --accent-l / --accent-d; its tints are derived with color-mix().
+ * no data-theme (the "system" choice) it follows prefers-color-scheme. The pen arrives as
+ * --hl (src/theme.ts); the light scheme's swipes are mixed from it over white, the dark
+ * scheme's are fixed navy tints so text on them never depends on the pen.
  */
 :root {
   color-scheme: light dark;
 
-  /* Palette (spec "Look"). */
-  --bg: light-dark(#e9ecef, #0d0f12);
-  --pane: light-dark(#ffffff, #16191e);
-  --pane-2: light-dark(#f6f7f9, #1b1f25);
-  --ink: light-dark(#14181c, #eceff3);
-  --ink-2: light-dark(#3e4954, #b9c1cb);
-  --muted: light-dark(#5b6672, #8c96a2);
-  --rule: light-dark(#d5dae0, #2a3038);
-  --accent: light-dark(var(--accent-l, #2545d3), var(--accent-d, #8fa5ff));
-  --accent-ink: light-dark(#ffffff, #0d0f12);
-  --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--pane));
-  --accent-softer: color-mix(in srgb, var(--accent) 6%, transparent);
-  --ok: light-dark(#1f9d6b, #4fc08d);
-  --busy: light-dark(#a16a00, #e0b45e);
-  --danger: light-dark(#b4302a, #f08a80);
+  /* Palette (spec "Look (tokens)"). Same names and values as NotesTokens (app_theme.dart). */
+  --hl: #ff9a2e;
+  --hl-ink: #0b1446;
+  --bg: light-dark(#ffffff, #0b1446);
+  --pane: light-dark(#ffffff, #0b1446);
+  --pane-2: light-dark(#eef1ff, #131e5e);
+  --ink: light-dark(#1a2db8, #ffffff);
+  --ink-2: light-dark(#3447c4, #d5daf7);
+  --muted: light-dark(#4f5ab8, #a0aae0);
+  --rule: light-dark(#c9d0f5, #2b3888);
+  --line: var(--ink);
+  --accent: var(--ink);
+  --accent-ink: var(--pane);
+  --accent-soft: light-dark(color-mix(in srgb, var(--hl) 30%, #ffffff), #24338f);
+  --accent-softer: light-dark(color-mix(in srgb, var(--hl) 15%, #ffffff), #18246b);
+  --selection: light-dark(color-mix(in srgb, var(--hl) 55%, #ffffff), #3a4bb8);
+  --ok: light-dark(#0a7f3f, #6fe0a0);
+  --busy: light-dark(#8a5a00, #e0b45e);
+  --danger: light-dark(#c8102e, #ff8f8f);
   --danger-soft: color-mix(in srgb, var(--danger) 9%, transparent);
-  --selection: color-mix(in srgb, var(--accent) 22%, transparent);
   --code-bg: var(--pane-2);
   --code-keyword: light-dark(#7a3e74, #d6a2cf);
   --code-string: light-dark(#3f6e3a, #a8cf96);
   --code-number: light-dark(#9a5b16, #e2b072);
+  /* Behind a dialog or a drawer. */
+  --scrim: color-mix(in srgb, var(--hl-ink) 40%, transparent);
 
   /* Older names, kept so every stylesheet reads the new palette. */
   --paper: var(--pane);
   --panel: var(--pane-2);
   --panel-2: color-mix(in srgb, var(--pane-2) 86%, var(--ink));
 
-  /* Elevation: one shadow for floating things (preview card, palette, sheets, menus). */
-  --shadow-float: 0 12px 36px light-dark(rgb(15 25 60 / 0.16), rgb(0 0 0 / 0.5));
+  /* Elevation: panes lie flat on the sheet. Floating things (menus, the palette, dialogs,
+     sheets, the preview card, toasts) get a 2px ink outline and one soft shadow. */
+  --shadow-color: light-dark(rgb(26 45 184 / 0.2), rgb(0 0 0 / 0.6));
+  --shadow-float: 0 0 0 2px var(--ink), 0 14px 30px var(--shadow-color);
   --shadow: var(--shadow-float);
-  --shadow-pane: 0 1px 2px light-dark(rgb(15 25 60 / 0.06), rgb(0 0 0 / 0.35));
+  --shadow-pane: none;
 
   /* Space. */
   --sp-1: 4px;
@@ -53,16 +63,19 @@
   --sp-7: 32px;
   --sp-8: 44px;
 
-  /* Radius: inline chips; buttons, inputs and rows; columns, cards and spines; sheets and pills. */
-  --r-chip: 4px;
-  --r-ctl: 8px;
-  --r-pane: 12px;
-  --r-pill: 20px;
+  /* Radius: inline chips; buttons, inputs, rows and the phone's floating button; columns,
+     cards, spines and the prompt panel (square); pills. */
+  --r-chip: 2px;
+  --r-ctl: 3px;
+  --r-pane: 0px;
+  --r-pill: 3px;
 
-  /* Type. */
-  --font-ui: "Figtree Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* Type: one family. Titles are wide and heavy, row titles and heads a little wide. */
+  --font-ui: "Archivo Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-text: var(--font-ui);
-  --font-display: "Bricolage Grotesque Variable", "Figtree Variable", system-ui, sans-serif;
+  --font-display: var(--font-ui);
+  --wd-title: 125%;
+  --wd-head: 112%;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --fs-xs: 12px;
   --fs-sm: 13px;
@@ -131,9 +144,9 @@ input {
   background: var(--selection);
 }
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
-  border-radius: 4px;
+  border-radius: var(--r-ctl);
 }
 .sr-only {
   position: absolute;
@@ -151,7 +164,7 @@ input {
   background: var(--accent);
   color: var(--accent-ink);
   padding: 0.5rem 0.75rem;
-  border-radius: 6px;
+  border-radius: var(--r-ctl);
 }
 .skip-link:focus {
   top: 0.5rem;
@@ -162,7 +175,7 @@ kbd {
   color: var(--muted);
   border: 1px solid var(--rule);
   border-bottom-width: 2px;
-  border-radius: 4px;
+  border-radius: var(--r-chip);
   padding: 0 0.3rem;
   background: var(--paper);
 }
@@ -174,37 +187,38 @@ kbd {
   gap: 0.4rem;
   min-height: 2rem;
   padding: 0.3rem 0.8rem;
-  border: 1px solid var(--rule);
+  border: 1.5px solid var(--ink);
   border-radius: var(--r-ctl);
-  background: var(--paper);
+  background: var(--pane);
+  color: var(--ink);
   font-size: 0.875rem;
-  font-weight: 550;
+  font-weight: 650;
   cursor: pointer;
 }
 .btn:hover {
-  background: var(--panel);
+  background: var(--accent-soft);
 }
 .btn:disabled {
   opacity: 0.55;
   cursor: default;
 }
+/* The main action: ink, darkening toward the navy of ink over the highlighter. */
 .btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 550;
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--pane);
 }
 .btn-primary:hover {
-  background: color-mix(in srgb, var(--accent) 88%, var(--ink));
+  background: color-mix(in srgb, var(--ink) 78%, var(--hl-ink));
+  border-color: color-mix(in srgb, var(--ink) 78%, var(--hl-ink));
 }
 .btn-danger {
   background: var(--danger);
   border-color: var(--danger);
-  color: #fff;
-  font-weight: 550;
+  color: var(--pane);
 }
 .btn-danger:hover {
-  background: color-mix(in srgb, var(--danger) 88%, black);
+  background: color-mix(in srgb, var(--danger) 88%, var(--ink));
 }
 .btn-quiet {
   border-color: transparent;
@@ -212,7 +226,7 @@ kbd {
   color: var(--ink-2);
 }
 .btn-quiet:hover {
-  background: var(--panel-2);
+  background: var(--accent-soft);
   color: var(--ink);
 }
 .btn-small {
@@ -238,7 +252,7 @@ kbd {
   cursor: pointer;
 }
 .icon-btn:hover {
-  background: var(--panel-2);
+  background: var(--accent-soft);
   color: var(--ink);
 }
 .icon-btn[aria-expanded="true"] {
@@ -251,7 +265,7 @@ kbd {
   place-items: center;
   height: 100%;
   padding: 1.5rem;
-  background: var(--panel);
+  background: var(--pane);
 }
 .gate-card {
   width: min(26rem, 100%);
@@ -259,18 +273,16 @@ kbd {
 }
 .gate-mark {
   margin: 0;
-  font-family: var(--font-text);
   font-size: 3rem;
-  font-variation-settings: "opsz" 72;
-  letter-spacing: 0.08em;
-  color: var(--accent);
+  color: var(--ink);
 }
 .gate h1 {
   margin: 0.25rem 0 0.75rem;
-  font-family: var(--font-text);
-  font-weight: 500;
+  font-family: var(--font-display);
+  font-stretch: var(--wd-title);
+  font-weight: 800;
   font-size: 2.25rem;
-  font-variation-settings: "opsz" 72;
+  letter-spacing: -0.02em;
 }
 .gate-text {
   margin: 0 0 1.75rem;
@@ -323,7 +335,7 @@ kbd {
   gap: 0.4rem;
   flex: none;
   padding: 0.1rem 0.55rem;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   font-size: 0.75rem;
   color: var(--muted);
   white-space: nowrap;
@@ -401,8 +413,9 @@ kbd {
   margin-left: 0.25rem;
   border: 0;
   border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--pane);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
   font-size: 0.72rem;
   font-weight: 650;
   letter-spacing: 0.02em;
@@ -420,10 +433,10 @@ kbd {
   min-width: 13rem;
   max-width: 20rem;
   padding: 0.3rem;
-  border: 1px solid var(--rule);
-  border-radius: 8px;
-  background: var(--paper);
-  box-shadow: var(--shadow);
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: var(--pane);
+  box-shadow: var(--shadow-float);
 }
 .menu-start {
   left: 0;
@@ -451,7 +464,7 @@ kbd {
   width: 100%;
   padding: 0.4rem 0.6rem;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--r-chip);
   background: none;
   text-align: left;
   font-size: 0.875rem;
@@ -488,14 +501,15 @@ kbd {
   height: 0.7rem;
   margin-right: 0.45rem;
   border: 1.5px solid var(--muted);
-  border-radius: 3px;
+  border-radius: var(--r-chip);
   vertical-align: -0.05rem;
 }
+/* Ticked: an ink box with the tick cut out of it, so the tick is the sheet in either scheme. */
 .menu-item.checked > span::before {
-  border-color: var(--accent);
-  background:
-    var(--accent)
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+  border-color: var(--ink);
+  background: var(--ink);
+  mask:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='m'%3E%3Crect width='16' height='16' fill='%23fff'/%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/mask%3E%3Crect width='16' height='16' fill='%23fff' mask='url(%23m)'/%3E%3C/svg%3E")
     center / 100% no-repeat;
 }
 
@@ -504,8 +518,8 @@ kbd {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--panel);
-  border-right: 1px solid var(--rule);
+  background: var(--pane);
+  border-right: 2px solid var(--line);
   font-size: 0.875rem;
 }
 .sidebar-head {
@@ -527,15 +541,16 @@ kbd {
   height: 2.1rem;
   padding: 0 0.5rem;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-ctl);
   background: none;
-  font-weight: 600;
+  font-stretch: var(--wd-head);
+  font-weight: 700;
   font-size: 0.9rem;
   text-align: left;
   cursor: pointer;
 }
 .vault-switch:hover {
-  background: var(--panel-2);
+  background: var(--accent-soft);
 }
 .vault-switch .icon {
   margin-left: auto;
@@ -550,11 +565,13 @@ kbd {
 .role-pill {
   flex: none;
   padding: 0 0.4rem;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-radius: var(--r-chip);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--ink);
+  color: var(--ink);
+  font-stretch: 100%;
   font-size: 0.7rem;
-  font-weight: 500;
+  font-weight: 600;
 }
 .sidebar-actions {
   display: flex;
@@ -581,7 +598,7 @@ kbd {
   justify-content: space-between;
   margin: 0.25rem 0 0.5rem;
   padding: 0.15rem 0.15rem 0.15rem 0.6rem;
-  border-radius: 6px;
+  border-radius: var(--r-ctl);
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 0.82rem;
@@ -604,12 +621,12 @@ kbd {
   align-items: center;
   min-height: 1.85rem;
   padding-left: calc(var(--depth) * 0.9rem);
-  border-radius: 5px;
+  border-radius: var(--r-ctl);
   color: var(--ink-2);
   text-decoration: none;
 }
 .tree-row:hover {
-  background: var(--panel-2);
+  background: var(--accent-soft);
   color: var(--ink);
 }
 .tree-row.note {
@@ -625,11 +642,16 @@ kbd {
   flex: none;
   color: var(--accent);
 }
+/* The note you are on: the full highlighter, its icon and its menu button in ink over it. */
 .tree-row.note.current {
-  background: var(--accent-soft);
-  color: var(--ink);
-  font-weight: 550;
-  box-shadow: inset 2px 0 0 var(--accent);
+  background: var(--hl);
+  color: var(--hl-ink);
+  font-weight: 600;
+}
+.tree-row.note.current > .icon,
+.tree-row-li:has(> .tree-row.note.current) .row-more,
+.tree-row-li:has(> .tree-row.note.current) .row-more .icon-btn {
+  color: var(--hl-ink);
 }
 /* M11b: an attachment in the tree. */
 .tree-row.file {
@@ -733,7 +755,7 @@ kbd {
   margin: 0.35rem 0 0;
   padding: 0.45rem 0.6rem;
   border: 1.5px dashed var(--rule);
-  border-radius: 5px;
+  border-radius: var(--r-ctl);
   color: var(--muted);
   font-size: 0.85rem;
   text-align: center;
@@ -753,8 +775,8 @@ kbd {
 }
 .tree-skeleton i {
   height: 0.7rem;
-  border-radius: 4px;
-  background: var(--panel-2);
+  border-radius: var(--r-chip);
+  background: var(--pane-2);
 }
 .tree-skeleton i:nth-child(3) {
   width: 70%;
@@ -769,6 +791,7 @@ kbd {
 .tags h2 {
   margin: 0 0 0.25rem;
   font-size: inherit;
+  font-stretch: var(--wd-head);
 }
 .section-toggle {
   display: flex;
@@ -800,8 +823,8 @@ kbd {
 .tag {
   padding: 0.1rem 0.5rem;
   border: 1px solid var(--rule);
-  border-radius: 999px;
-  background: var(--paper);
+  border-radius: var(--r-pill);
+  background: var(--pane);
   color: var(--ink-2);
   font-size: 0.8rem;
   cursor: pointer;
@@ -833,7 +856,7 @@ kbd {
   max-width: var(--measure);
   margin: 4.5rem auto;
   height: 2.5rem;
-  border-radius: 6px;
+  border-radius: var(--r-ctl);
   background: linear-gradient(90deg, var(--panel) 0%, var(--panel-2) 50%, var(--panel) 100%);
   background-size: 200% 100%;
   animation: shimmer 1.2s linear infinite;
@@ -853,17 +876,17 @@ kbd {
   padding: 0;
   border: 0;
   background: none;
-  font-family: var(--font-text);
+  font-family: var(--font-display);
   font-size: clamp(2rem, 4vw, 2.6rem);
-  font-weight: 520;
-  font-variation-settings: "opsz" 72;
-  letter-spacing: -0.012em;
+  font-stretch: var(--wd-title);
+  font-weight: 800;
+  letter-spacing: -0.02em;
   line-height: 1.15;
   color: var(--ink);
 }
 .note-title:focus-visible {
   outline: none;
-  box-shadow: 0 2px 0 var(--accent);
+  box-shadow: 0 2px 0 var(--ink);
   border-radius: 0;
 }
 .note-title-static {
@@ -884,7 +907,7 @@ kbd {
   gap: 1rem;
   margin-bottom: 1rem;
   padding: 0.5rem 0.75rem;
-  border-radius: 6px;
+  border-radius: var(--r-ctl);
   background: var(--danger-soft);
   color: var(--danger);
   font-size: 0.875rem;
@@ -899,10 +922,9 @@ kbd {
 .empty h1,
 .pane-message h2 {
   margin: 0 0 0.5rem;
-  font-family: var(--font-text);
-  font-weight: 500;
+  font-family: var(--font-display);
+  font-weight: 800;
   font-size: 1.9rem;
-  font-variation-settings: "opsz" 60;
 }
 .empty p,
 .pane-message p {
@@ -934,12 +956,12 @@ kbd {
   display: flex;
   flex-direction: column;
   padding: 0.35rem 0.4rem;
-  border-radius: 5px;
+  border-radius: var(--r-ctl);
   color: var(--ink);
   text-decoration: none;
 }
 .panel-list a:hover {
-  background: var(--panel);
+  background: var(--accent-soft);
 }
 .panel-list a span {
   font-family: var(--font-text);
@@ -956,7 +978,7 @@ kbd {
   width: 100%;
   padding: 0.25rem 0.4rem 0.25rem calc(0.4rem + var(--level) * 0.85rem);
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--r-ctl);
   background: none;
   color: var(--ink-2);
   text-align: left;
@@ -964,7 +986,7 @@ kbd {
   cursor: pointer;
 }
 .outline button:hover {
-  background: var(--panel);
+  background: var(--accent-soft);
   color: var(--ink);
 }
 
@@ -973,14 +995,14 @@ kbd {
   width: min(28rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2rem);
   padding: 0;
-  border: 1px solid var(--rule);
-  border-radius: 10px;
-  background: var(--paper);
+  border: 0;
+  border-radius: var(--r-pane);
+  background: var(--pane);
   color: var(--ink);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-float);
 }
 .modal::backdrop {
-  background: rgb(14 24 28 / 0.38);
+  background: var(--scrim);
 }
 .modal-wide {
   width: min(60rem, calc(100vw - 2rem));
@@ -996,10 +1018,10 @@ kbd {
 }
 .modal-head h2 {
   margin: 0;
-  font-family: var(--font-text);
-  font-weight: 550;
+  font-family: var(--font-display);
+  font-stretch: var(--wd-head);
+  font-weight: 700;
   font-size: 1.35rem;
-  font-variation-settings: "opsz" 36;
 }
 .modal-text {
   margin: 0 0 1rem;
@@ -1042,18 +1064,20 @@ kbd {
   font-size: 0.85rem;
   color: var(--ink-2);
 }
+/* Inputs: no box, a 2px ink underline. */
 .field input {
   height: 2.4rem;
-  padding: 0 0.7rem;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  background: var(--paper);
+  padding: 0 0.2rem;
+  border: 0;
+  border-bottom: 2px solid var(--ink);
+  border-radius: 0;
+  background: transparent;
   font-size: 1rem;
   color: var(--ink);
 }
 .field input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 0;
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 .field input[aria-invalid="true"] {
   border-color: var(--danger);
@@ -1086,8 +1110,8 @@ kbd {
   overflow: auto;
   padding: 0.75rem 0.9rem;
   border: 1px solid var(--rule);
-  border-radius: 6px;
-  background: var(--panel);
+  border-radius: var(--r-pane);
+  background: var(--pane-2);
   font-family: var(--font-text);
   font-size: 1rem;
   line-height: 1.55;
@@ -1101,7 +1125,6 @@ kbd {
   max-height: 100dvh;
   margin: 0 0 0 auto;
   border-radius: 0;
-  border-width: 0 0 0 1px;
 }
 .modal-drawer[open] {
   animation: slide-in 180ms ease-out;
@@ -1136,13 +1159,13 @@ kbd {
   width: 100%;
   padding: 0.45rem 0.6rem;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-ctl);
   background: none;
   text-align: left;
   cursor: pointer;
 }
 .history-list button:hover {
-  background: var(--panel);
+  background: var(--accent-soft);
 }
 .history-list button.selected {
   background: var(--accent-soft);
@@ -1182,7 +1205,7 @@ kbd {
   height: 3.25rem;
   padding: 0 1.1rem;
   border: 0;
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 2px solid var(--ink);
   background: none;
   font-family: var(--font-text);
   font-size: 1.25rem;
@@ -1204,7 +1227,7 @@ kbd {
   justify-content: space-between;
   gap: 1rem;
   padding: 0.5rem 0.75rem;
-  border-radius: 6px;
+  border-radius: var(--r-ctl);
   cursor: pointer;
 }
 .palette-list [role="option"].active {
@@ -1249,15 +1272,15 @@ kbd {
   gap: 0.5rem;
   padding: 0.3rem 0.3rem 0.3rem 0.6rem;
   border: 1px dashed var(--busy);
-  border-radius: 8px;
-  background: var(--paper);
+  border-radius: var(--r-ctl);
+  background: var(--pane);
   font-size: 0.75rem;
   color: var(--busy);
 }
 .mock-panel button {
   border: 1px solid var(--rule);
-  border-radius: 5px;
-  background: var(--panel);
+  border-radius: var(--r-ctl);
+  background: var(--pane-2);
   padding: 0.2rem 0.5rem;
   font-size: 0.75rem;
   cursor: pointer;
@@ -1315,6 +1338,7 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   justify-content: space-between;
   align-items: center;
   padding: var(--sp-3) 0;
+  border-right: 2px solid var(--line);
 }
 .rail-top,
 .rail-bottom {
@@ -1325,11 +1349,7 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
 }
 .rail-brand {
   margin-bottom: var(--sp-3);
-  font-family: var(--font-display);
-  font-weight: 700;
-  font-size: 15px;
-  letter-spacing: -0.06em;
-  color: var(--accent);
+  color: var(--ink);
   user-select: none;
 }
 .rail-btn {
@@ -1338,19 +1358,22 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   width: 40px;
   height: 40px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--r-ctl);
   background: transparent;
   color: var(--ink-2);
   cursor: pointer;
 }
 .rail-btn:hover {
-  background: var(--pane);
+  background: var(--accent-soft);
   color: var(--ink);
 }
-.rail-btn[aria-expanded="true"],
+/* An open toggle is ink with no fill; the current place is an ink square. */
+.rail-btn[aria-expanded="true"] {
+  color: var(--ink);
+}
 .rail-btn[aria-current="page"] {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--ink);
+  color: var(--pane);
 }
 .rail-btn:disabled {
   opacity: 0.4;
@@ -1361,17 +1384,18 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   place-items: center;
   width: 32px;
   height: 32px;
-  border: 1px solid var(--rule);
+  border: 1.5px solid var(--ink);
   border-radius: var(--r-ctl);
   background: var(--pane);
   color: var(--ink);
   font-family: var(--font-display);
+  font-stretch: var(--wd-head);
   font-weight: 700;
   font-size: 14px;
   cursor: pointer;
 }
 .rail-vault:hover {
-  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 .rail .avatar {
   margin: 0;
@@ -1386,7 +1410,8 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   flex-direction: row;
   width: auto;
   padding: var(--sp-2) var(--sp-3);
-  border-top: 1px solid var(--rule);
+  border-top: 2px solid var(--line);
+  border-right: 0;
   background: var(--pane);
 }
 .rail-row .rail-top,
@@ -1418,7 +1443,7 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   background: transparent;
 }
 .sync-dot.sync-chip-btn:hover {
-  background: var(--pane);
+  background: var(--accent-soft);
   text-decoration: none;
 }
 
@@ -1429,17 +1454,16 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   flex-direction: column;
   width: var(--folders-w);
   min-height: 0;
-  padding: var(--sp-2) 0;
-  margin-right: var(--sp-2);
+  border-right: 2px solid var(--line);
 }
 .folders .sidebar,
 .folders-overlay .sidebar {
   flex: 1;
   min-height: 0;
   border: 0;
-  border-radius: var(--r-pane);
+  border-radius: 0;
   background: var(--pane);
-  box-shadow: var(--shadow-pane);
+  box-shadow: none;
 }
 .folders-overlay {
   position: fixed;
@@ -1449,7 +1473,7 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   z-index: 30;
   width: min(var(--folders-w), 86vw);
   margin: 0;
-  padding: var(--sp-2) 0;
+  padding: 0;
   animation: drawer-left var(--t-open) var(--ease);
 }
 .folders-overlay .sidebar {
@@ -1463,7 +1487,7 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   inset: 0;
   z-index: 25;
   border: 0;
-  background: rgb(8 12 20 / 0.32);
+  background: var(--scrim);
   animation: fade-in var(--t-open) linear;
 }
 @keyframes fade-in {
@@ -1504,7 +1528,6 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   flex: 1;
   min-width: 0;
   display: flex;
-  padding: var(--sp-2) var(--sp-2) var(--sp-2) 0;
 }
 .stage:focus {
   outline: none;
@@ -1513,7 +1536,6 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   flex: 1;
   min-width: 0;
   display: flex;
-  gap: var(--sp-2);
 }
 .column {
   position: relative;
@@ -1521,20 +1543,23 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  border: 1.5px solid transparent;
+  border: 0;
   border-radius: var(--r-pane);
   background: var(--pane);
-  box-shadow: var(--shadow-pane);
   animation: column-in var(--t-slide) var(--ease);
+}
+/* One sheet: a 2px ink rule between columns and spines. */
+.column + .column,
+.spine + .column,
+.column + .spine,
+.spine + .spine {
+  border-left: 2px solid var(--line);
 }
 .column:not(.active) {
   cursor: pointer;
 }
 .column:not(.active) .column-scroll {
   cursor: auto;
-}
-.column.active {
-  border-color: var(--accent);
 }
 @keyframes column-in {
   from {
@@ -1560,6 +1585,7 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   border-radius: var(--r-chip);
   background: none;
   font-family: var(--font-display);
+  font-stretch: var(--wd-head);
   font-weight: 700;
   font-size: 15px;
   color: var(--muted);
@@ -1568,11 +1594,13 @@ button.column-num {
   cursor: pointer;
 }
 button.column-num:hover {
-  background: var(--pane-2);
+  background: var(--accent-soft);
   color: var(--ink);
 }
+/* The active column: its number in an ink square (the rail's "current"). */
 .column.active .column-num {
-  color: var(--accent);
+  background: var(--ink);
+  color: var(--pane);
 }
 .column-path {
   flex: 1;
@@ -1608,12 +1636,12 @@ button.column-num:hover {
   cursor: pointer;
 }
 .tool-btn:hover {
-  background: var(--pane-2);
+  background: var(--accent-soft);
   color: var(--ink);
 }
 .tool-btn[aria-pressed="true"] {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--ink);
 }
 .column-close {
   color: var(--muted);
@@ -1670,7 +1698,8 @@ button.column-num:hover {
   transition: border-color var(--t-press) linear;
 }
 .backlink:hover {
-  border-color: var(--accent);
+  border-color: var(--ink);
+  background: var(--accent-soft);
 }
 .backlink small {
   color: var(--muted);
@@ -1687,7 +1716,7 @@ button.column-num:hover {
   gap: var(--sp-3);
   padding: var(--sp-4) 0;
   overflow: hidden;
-  border: 1px solid var(--rule);
+  border: 0;
   border-radius: var(--r-pane);
   background: var(--pane-2);
   color: var(--ink-2);
@@ -1699,6 +1728,7 @@ button.column-num:hover {
 }
 .spine-num {
   font-family: var(--font-display);
+  font-stretch: var(--wd-head);
   font-weight: 700;
   font-size: 15px;
   color: var(--muted);
@@ -1716,7 +1746,7 @@ button.column-num:hover {
 
 /* Focus mode: only the active column, centred at the reading measure. */
 .workspace.focus .stage {
-  padding: var(--sp-2);
+  padding: 0;
 }
 .trail-focus {
   justify-content: center;
@@ -1733,7 +1763,6 @@ button.column-num:hover {
   overflow-y: auto;
   border-radius: var(--r-pane);
   background: var(--pane);
-  box-shadow: var(--shadow-pane);
 }
 
 /* ---------- Note text ---------- */
@@ -1745,9 +1774,10 @@ button.column-num:hover {
 .note-title {
   font-family: var(--font-display) !important;
   font-size: var(--fs-title) !important;
-  font-weight: 700 !important;
+  font-stretch: var(--wd-title);
+  font-weight: 800 !important;
   font-variation-settings: normal !important;
-  letter-spacing: -0.025em !important;
+  letter-spacing: -0.02em !important;
   line-height: 1.1 !important;
 }
 
@@ -1757,22 +1787,23 @@ button.column-num:hover {
   padding: var(--sp-8) var(--sp-7);
   border-radius: var(--r-pane);
   background: var(--pane);
-  box-shadow: var(--shadow-pane);
 }
 .empty::before {
   content: "[[ ]]";
   display: block;
   margin-bottom: var(--sp-4);
   font-family: var(--font-display);
-  font-weight: 700;
+  font-stretch: var(--wd-title);
+  font-weight: 800;
   font-size: 28px;
   letter-spacing: -0.06em;
-  color: var(--accent);
+  color: var(--ink);
 }
 .empty h1,
 .pane-message h2 {
   font-family: var(--font-display) !important;
-  font-weight: 700 !important;
+  font-stretch: var(--wd-title);
+  font-weight: 800 !important;
   font-size: 28px !important;
   letter-spacing: -0.02em;
   font-variation-settings: normal !important;
@@ -1795,12 +1826,14 @@ button.column-num:hover {
   height: 52px;
   padding: 0 var(--sp-5) 0 var(--sp-4);
   border: 0;
-  border-radius: 26px;
-  background: var(--accent);
-  color: var(--accent-ink);
+  border-radius: var(--r-ctl);
+  background: var(--ink);
+  color: var(--pane);
   font-size: var(--fs-md);
   font-weight: 650;
-  box-shadow: var(--shadow-float);
+  box-shadow:
+    0 0 0 2px var(--pane),
+    0 8px 20px var(--shadow-color);
   cursor: pointer;
 }
 
@@ -1824,7 +1857,7 @@ button.column-num:hover {
   gap: var(--sp-2);
   max-width: min(34rem, calc(100vw - 2rem));
   padding: 6px 6px 6px 14px;
-  border-radius: 10px;
+  border-radius: var(--r-ctl);
   background: var(--ink);
   color: var(--pane);
   font-size: 14px;
@@ -1843,11 +1876,11 @@ button.column-num:hover {
   background: var(--ok);
 }
 .toast-error {
-  background: light-dark(#7d1f1a, #4a1714);
-  color: #fff;
+  background: var(--danger);
+  color: var(--pane);
 }
 .toast-error::before {
-  background: #ff8a80;
+  background: var(--pane);
 }
 .toast-text {
   min-width: 0;
@@ -1857,7 +1890,7 @@ button.column-num:hover {
   opacity: 0.8;
 }
 .toast .icon-btn:hover {
-  background: rgb(255 255 255 / 0.12);
+  background: color-mix(in srgb, currentColor 14%, transparent);
   opacity: 1;
 }
 .toast-action {
@@ -1865,7 +1898,7 @@ button.column-num:hover {
   border: 0;
   border-radius: var(--r-ctl);
   padding: 4px 10px;
-  background: rgb(255 255 255 / 0.12);
+  background: color-mix(in srgb, currentColor 14%, transparent);
   color: inherit;
   font-weight: 650;
   cursor: pointer;
@@ -1888,6 +1921,7 @@ button.column-num:hover {
   gap: var(--sp-1);
   height: var(--strip-h);
   padding: 0 6px;
+  border-bottom: 2px solid var(--line);
 }
 .strip-btn {
   width: 40px;
@@ -1911,6 +1945,7 @@ button.column-num:hover {
 }
 .strip-empty {
   font-family: var(--font-display);
+  font-stretch: var(--wd-head);
   font-weight: 700;
   font-size: var(--fs-lg);
   padding-left: var(--sp-1);
@@ -1937,9 +1972,10 @@ button.column-num:hover {
   flex: none;
   width: 24px;
   height: 24px;
-  border-radius: 50%;
+  border-radius: var(--r-chip);
   background: var(--pane-2);
   font-family: var(--font-display);
+  font-stretch: var(--wd-head);
   font-weight: 700;
   font-size: 12px;
 }
@@ -1948,15 +1984,15 @@ button.column-num:hover {
   text-overflow: ellipsis;
 }
 .pill.active {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--accent-ink);
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--pane);
 }
 .pill.active .pill-num {
-  background: color-mix(in srgb, var(--accent-ink) 22%, transparent);
+  background: color-mix(in srgb, var(--pane) 22%, transparent);
 }
 .workspace[data-layout="phone"] .stage {
-  padding: 0 6px 6px;
+  padding: 0;
 }
 .workspace[data-layout="phone"] .folders-overlay {
   left: 0;

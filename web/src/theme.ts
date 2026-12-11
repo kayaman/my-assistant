@@ -1,29 +1,51 @@
 /**
- * M9 appearance: light/dark/system, an accent preset and the editor text size. Stored per
+ * M9 appearance: light/dark/system, a highlighter pen and the editor text size. Stored per
  * device in localStorage under `notes.theme` (wiped with the rest of `notes.*` when the account
  * is deleted). The stylesheet keys its colour variables on `:root[data-theme]`, falling back to
- * prefers-color-scheme when the attribute is absent (system); the accent arrives as the
- * `--accent-l` / `--accent-d` custom properties and its tints are derived with color-mix().
+ * prefers-color-scheme when the attribute is absent (system). The ink is fixed; the pen arrives
+ * as the `--hl` custom property and the light scheme's swipes are mixed from it with color-mix().
  */
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type FontSize = 'S' | 'M' | 'L';
-export type Accent = { id: string; label: string; light: string; dark: string };
-export type ThemePrefs = { mode: ThemeMode; accent: string; fontSize: FontSize };
+export type PenId = 'orange' | 'yellow' | 'pink' | 'green';
+export type Pen = { id: PenId; label: string; color: string };
+export type ThemePrefs = { mode: ThemeMode; pen: PenId; fontSize: FontSize };
 
 /**
- * Shared with the Flutter app: same names, order and colours (`light`). `dark` is a lighter
- * tint of the same hue for use on the dark paper (web only).
+ * The highlighter: the fill behind the blanks you fill in and the row you are on, with `hl-ink`
+ * (#0B1446) on it. Shared with the Flutter app (`pens` in app_settings.dart): same names, order
+ * and colours. The first is the default.
  */
-export const ACCENTS: readonly Accent[] = [
-  // M13: Cobalt is the default; the earlier six stay so a stored choice is kept.
-  { id: 'cobalt', label: 'Cobalt', light: '#2545D3', dark: '#8FA5FF' },
-  { id: 'teal', label: 'Teal', light: '#1F5D77', dark: '#86BFD1' },
-  { id: 'blue', label: 'Blue', light: '#2563EB', dark: '#93B4F5' },
-  { id: 'green', label: 'Green', light: '#2F7D4F', dark: '#8FCCA5' },
-  { id: 'purple', label: 'Purple', light: '#7C3AED', dark: '#C4A5F7' },
-  { id: 'rose', label: 'Rose', light: '#BE185D', dark: '#F19BC4' },
-  { id: 'amber', label: 'Amber', light: '#B45309', dark: '#E8B27A' },
+export const PENS: readonly Pen[] = [
+  { id: 'orange', label: 'Orange', color: '#FF9A2E' },
+  { id: 'yellow', label: 'Yellow', color: '#FFEE33' },
+  { id: 'pink', label: 'Pink', color: '#FF9EC4' },
+  { id: 'green', label: 'Green', color: '#86E29B' },
 ];
+
+/** The old "Accent" presets' ids (before the highlighter); a stored `accent` is one of them. */
+export const LEGACY_ACCENTS = [
+  'cobalt',
+  'teal',
+  'blue',
+  'green',
+  'purple',
+  'rose',
+  'amber',
+] as const;
+
+/**
+ * The first pen for someone whose stored settings predate the highlighter: their `notes.theme`
+ * has an `accent` (one of {@link LEGACY_ACCENTS}, or junk) and no `pen`. loadTheme calls this
+ * only when `pen` is missing or unknown, so a pen chosen later always wins. Must return one of
+ * {@link PENS}' ids for any input, junk included.
+ */
+export function penFromLegacyAccent(id: string): PenId {
+  // TODO(Marco): decide how the old accents map to pens (Amber to Orange, Rose to Pink, Green to
+  // Green? everyone on Orange?) and write it here; the Dart port in app_settings.dart must match.
+  // This throw is a placeholder so the rest compiles; loadTheme falls back to the defaults.
+  throw new Error(`TODO(Marco): penFromLegacyAccent(${JSON.stringify(id)}) is not written yet`);
+}
 
 /** M13: Medium is the spec's 17 px body. */
 export const FONT_SIZES: Record<FontSize, { label: string; rem: string }> = {
@@ -32,24 +54,28 @@ export const FONT_SIZES: Record<FontSize, { label: string; rem: string }> = {
   L: { label: 'Large', rem: '1.25rem' },
 };
 
-/** The colour behind the columns (M13 `--bg`); the browser chrome (theme-color) matches it. */
-const PAPER = { light: '#E9ECEF', dark: '#0D0F12' } as const;
+/** The sheet (`--bg`); the browser chrome (theme-color) matches it. */
+export const PAPER = { light: '#FFFFFF', dark: '#0B1446' } as const;
 
 export const THEME_KEY = 'notes.theme';
-export const DEFAULT_THEME: ThemePrefs = { mode: 'system', accent: 'cobalt', fontSize: 'M' };
+export const DEFAULT_THEME: ThemePrefs = { mode: 'system', pen: 'orange', fontSize: 'M' };
+
+const isPen = (v: unknown): v is PenId => PENS.some((p) => p.id === v);
 
 type KV = Pick<Storage, 'getItem' | 'setItem'>;
 
 export function loadTheme(storage: KV | undefined): ThemePrefs {
   try {
     const raw = JSON.parse(storage?.getItem(THEME_KEY) ?? '{}') as Partial<
-      Record<keyof ThemePrefs, unknown>
+      Record<keyof ThemePrefs | 'accent', unknown>
     >;
     return {
       mode: raw.mode === 'light' || raw.mode === 'dark' ? raw.mode : DEFAULT_THEME.mode,
-      accent: ACCENTS.some((a) => a.id === raw.accent)
-        ? (raw.accent as string)
-        : DEFAULT_THEME.accent,
+      pen: isPen(raw.pen)
+        ? raw.pen
+        : typeof raw.accent === 'string'
+          ? penFromLegacyAccent(raw.accent)
+          : DEFAULT_THEME.pen,
       fontSize:
         raw.fontSize === 'S' || raw.fontSize === 'L' ? raw.fontSize : DEFAULT_THEME.fontSize,
     };
@@ -78,10 +104,9 @@ export type ThemeTarget = {
 };
 
 export function applyTheme(target: ThemeTarget, prefs: ThemePrefs): void {
-  const accent = ACCENTS.find((a) => a.id === prefs.accent) ?? (ACCENTS[0] as Accent);
+  const pen = PENS.find((p) => p.id === prefs.pen) ?? (PENS[0] as Pen);
   target.setAttr('data-theme', prefs.mode === 'system' ? undefined : prefs.mode);
-  target.setProp('--accent-l', accent.light);
-  target.setProp('--accent-d', accent.dark);
+  target.setProp('--hl', pen.color);
   target.setProp('--editor-font-size', FONT_SIZES[prefs.fontSize].rem);
   for (const meta of target.themeColorMetas()) {
     const media = meta.media ?? '';

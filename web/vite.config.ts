@@ -11,9 +11,9 @@ export const manifest: Partial<ManifestOptions> = {
   start_url: '/',
   scope: '/',
   display: 'standalone',
-  // M13: the colour behind the columns (light --bg); the page sets theme-color per scheme.
-  theme_color: '#E9ECEF',
-  background_color: '#E9ECEF',
+  // The sheet (light --bg); the page sets theme-color per scheme.
+  theme_color: '#FFFFFF',
+  background_color: '#FFFFFF',
   icons: [
     { src: 'icon.svg', sizes: 'any', type: 'image/svg+xml' },
     { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },
@@ -95,7 +95,7 @@ export default defineConfig({
         // App shell only: the entry chunk and CSS in assets/ and the latin font files; the
         // manifest icons and includeAssets are added by the plugin.
         // Lazily loaded chunks (code-block languages) live in assets/c/ and aren't precached.
-        globPatterns: ['index.html', 'assets/*.{js,css}', 'assets/*latin-opsz*.woff2'],
+        globPatterns: ['index.html', 'assets/*.{js,css}', 'assets/*latin-standard*.woff2'],
         globIgnores: ['**/*latin-ext*'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist,

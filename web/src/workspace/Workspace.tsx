@@ -1,4 +1,4 @@
-import printFont from '@fontsource-variable/figtree/files/figtree-latin-wght-normal.woff2?url';
+import printFont from '@fontsource-variable/archivo/files/archivo-latin-standard-normal.woff2?url';
 import type { FileMeta, Me, Note, NoteMeta, Trail, Tree } from '@notes/core';
 import {
   BRAND,

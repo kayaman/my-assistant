@@ -8,8 +8,8 @@
   flex: none;
   padding: 0.1rem 0.4rem;
   border: 1px solid var(--rule);
-  border-radius: var(--radius-1, 4px);
-  background: var(--pane-2, var(--panel));
+  border-radius: var(--r-chip);
+  background: var(--pane-2);
   color: var(--muted);
   font-family: var(--font-ui);
   font-size: 0.75rem;
@@ -37,8 +37,8 @@
 .shortcuts-note kbd {
   padding: 0.1rem 0.45rem;
   border: 1px solid var(--rule);
-  border-radius: var(--radius-1, 4px);
-  background: var(--pane-2, var(--panel));
+  border-radius: var(--r-chip);
+  background: var(--pane-2);
   font-family: var(--font-ui);
   font-size: 0.8rem;
   white-space: nowrap;
@@ -54,11 +54,11 @@
   z-index: 70;
   width: min(22rem, calc(100vw - 16px));
   padding: var(--space-4, 16px);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-3, 12px);
-  background: var(--pane, var(--paper));
+  border: 0;
+  border-radius: var(--r-pane);
+  background: var(--pane);
   color: var(--ink);
-  box-shadow: var(--shadow-float, var(--shadow));
+  box-shadow: var(--shadow-float);
   font-family: var(--font-ui);
   animation: link-card-in var(--motion-open, 200ms) ease-out;
 }
@@ -71,9 +71,10 @@
 .link-card-title,
 .peek-title {
   margin: 0 0 var(--space-2, 8px);
-  font-family: var(--font-display, inherit);
+  font-family: var(--font-display);
   font-size: 1.15rem;
-  font-weight: 650;
+  font-stretch: var(--wd-head);
+  font-weight: 700;
   line-height: 1.25;
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -99,8 +100,8 @@
 .link-card-loading span {
   display: block;
   height: 0.7rem;
-  border-radius: var(--radius-1, 4px);
-  background: var(--pane-2, var(--panel));
+  border-radius: var(--r-chip);
+  background: var(--pane-2);
 }
 .link-card-loading span:last-child {
   width: 60%;
@@ -133,14 +134,14 @@
   margin: 0 auto;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-4, 20px) var(--radius-4, 20px) 0 0;
-  background: var(--pane, var(--paper));
+  border-radius: 0;
+  background: var(--pane);
   color: var(--ink);
-  box-shadow: var(--shadow-float, var(--shadow));
+  box-shadow: var(--shadow-float);
   animation: peek-in var(--motion-open, 200ms) ease-out;
 }
 .peek-sheet::backdrop {
-  background: rgb(10 15 25 / 0.4);
+  background: var(--scrim);
 }
 @keyframes peek-in {
   from {

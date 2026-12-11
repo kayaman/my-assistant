@@ -32,35 +32,32 @@
   font-style: italic;
 }
 
-/* Headings (M13: Bricolage Grotesque); the line keeps its size whether or not the cursor is
-   on it, so nothing jumps while typing. */
+/* Headings (Archivo at its standard width); the line keeps its size whether or not the cursor
+   is on it, so nothing jumps while typing. */
 .editor-host .cm-lp-h {
   font-family: var(--font-display);
-  font-weight: 680;
+  font-weight: 650;
   line-height: 1.25;
   letter-spacing: -0.015em;
   color: var(--ink);
 }
 .editor-host .cm-lp-h1 {
   font-size: 1.75em;
-  font-variation-settings: "opsz" 60;
   padding-top: 0.6em;
 }
 .editor-host .cm-lp-h2 {
   font-size: 1.4em;
-  font-variation-settings: "opsz" 48;
   padding-top: 0.75em;
 }
 .editor-host .cm-lp-h3 {
   font-size: 1.18em;
-  font-variation-settings: "opsz" 30;
   padding-top: 0.6em;
 }
 .editor-host .cm-lp-h4,
 .editor-host .cm-lp-h5,
 .editor-host .cm-lp-h6 {
   font-size: 1em;
-  font-weight: 650;
+  font-weight: 600;
   padding-top: 0.5em;
 }
 .editor-host .cm-lp-h .cm-wikilink {
@@ -69,7 +66,7 @@
 
 .editor-host .cm-lp-code {
   padding: 0.08em 0.3em;
-  border-radius: 4px;
+  border-radius: var(--r-chip);
   background: var(--code-bg);
 }
 .editor-host .cm-lp-codeblock {
@@ -98,17 +95,16 @@
   text-underline-offset: 0.18em;
 }
 
-/* [[Wikilinks]]: an ink-tinted tab, distinct from external links. */
+/* [[Wikilinks]]: ink, with a highlighter stroke under the lower 42% of the line. */
 .editor-host .cm-wikilink {
-  padding: 0.02em 0.3em;
-  border-radius: 4px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--accent) 35%, transparent);
+  padding: 0 0.05em;
+  border-radius: 0;
+  background: linear-gradient(transparent 58%, color-mix(in srgb, var(--hl) 60%, transparent) 58%);
+  color: var(--ink);
   cursor: pointer;
 }
 .editor-host .cm-wikilink:hover {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  background: var(--accent-soft);
 }
 .editor-host .cm-wikilink-missing {
   padding: 0;
@@ -120,25 +116,26 @@
   text-underline-offset: 0.2em;
 }
 .editor-host .cm-wikilink-raw {
-  color: var(--accent);
+  color: var(--ink);
   background: var(--accent-softer);
-  border-radius: 3px;
+  border-radius: var(--r-chip);
 }
 
-/* {{Placeholders}}: an argument is a blank you fill in (dashed slot); a built-in fills
-   itself ({{date}}, {{title}}: quiet, solid). */
+/* {{Placeholders}}: an argument is a blank you fill in (the full highlighter); a built-in fills
+   itself ({{date}}, {{title}}: ink with an ink underline, no highlighter). */
 .editor-host .cm-lp-placeholder {
   padding: 0.02em 0.25em;
-  border-radius: 4px;
-  color: var(--accent);
-  background: var(--accent-softer);
-  outline: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
-  outline-offset: -1px;
+  border-radius: var(--r-chip);
+  color: var(--hl-ink);
+  background: var(--hl);
+  font-weight: 600;
 }
 .editor-host .cm-lp-placeholder-builtin {
-  color: var(--ink-2);
-  background: var(--pane-2);
-  outline: 1px solid var(--rule);
+  color: var(--ink);
+  background: transparent;
+  font-weight: 400;
+  border-radius: 0;
+  box-shadow: inset 0 -2px 0 var(--ink);
 }
 
 .editor-host .cm-lp-bullet {
@@ -153,18 +150,19 @@
   margin-right: 0.15em;
   vertical-align: -0.12em;
   border: 1.5px solid var(--muted);
-  border-radius: 3px;
+  border-radius: var(--r-chip);
   cursor: pointer;
 }
 .editor-host .cm-lp-task:hover {
-  border-color: var(--accent);
+  border-color: var(--ink);
 }
+/* Done: an ink box with the tick cut out of it (the sheet shows through, in either scheme). */
 .editor-host .cm-lp-task-done {
-  border-color: var(--accent);
-  background:
-    var(--accent)
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
-    center / 90% no-repeat;
+  border-color: var(--ink);
+  background: var(--ink);
+  mask:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='m'%3E%3Crect width='16' height='16' fill='%23fff'/%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/mask%3E%3Crect width='16' height='16' fill='%23fff' mask='url(%23m)'/%3E%3C/svg%3E")
+    center / 100% no-repeat;
 }
 .editor-host .cm-lp-task-text-done {
   color: var(--muted);
@@ -182,10 +180,10 @@
 
 /* Autocomplete and search panels */
 .cm-tooltip.cm-tooltip-autocomplete {
-  border: 1px solid var(--rule);
-  border-radius: 8px;
-  background: var(--paper);
-  box-shadow: var(--shadow);
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: var(--pane);
+  box-shadow: var(--shadow-float);
   overflow: hidden;
 }
 .cm-tooltip.cm-tooltip-autocomplete > ul {
@@ -209,10 +207,10 @@
 .cm-tooltip-autocomplete .cm-completionMatchedText {
   text-decoration: none;
   font-weight: 650;
-  color: var(--accent);
+  color: var(--ink);
 }
 .editor-host .cm-panels {
-  background: var(--panel);
+  background: var(--pane-2);
   color: var(--ink);
   border-color: var(--rule);
   font-family: var(--font-ui);
@@ -221,20 +219,26 @@
 .editor-host .cm-panels button {
   font-family: var(--font-ui);
 }
+/* Search matches: the pale swipe. */
 .editor-host .cm-searchMatch {
-  background: rgb(216 178 94 / 0.35);
+  background: var(--accent-softer);
+  box-shadow: inset 0 -2px 0 var(--accent-soft);
+}
+.editor-host .cm-searchMatch-selected {
+  background: var(--accent-soft);
 }
 .editor-host .cm-selectionMatch {
   background: var(--accent-softer);
 }
 
+/* #tags: a 1px rule outline. */
 .editor-host .cm-lp-tag {
-  padding: 0 0.25em;
-  border-radius: 999px;
-  color: var(--accent);
+  padding: 0 0.3em;
+  border-radius: var(--r-pill);
+  color: var(--ink);
   font-family: var(--font-ui);
   font-size: 0.78em;
-  background: var(--accent-softer);
-  box-shadow: inset 0 0 0 1px var(--accent-soft);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--rule);
   cursor: pointer;
 }
