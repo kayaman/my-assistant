@@ -270,6 +270,8 @@ describe('the prompt library', () => {
     const e = withPrompt();
     await render(e, '/v/v');
     expect(document.querySelector('.prompt-library h1')?.textContent).toBe('Prompts');
+    // In a pane that shrinks to the screen and scrolls, like the Prompts view.
+    expect(document.querySelector('.stage > .solo > .prompt-library')).not.toBeNull();
     const row = document.querySelector<HTMLButtonElement>('.prompt-row');
     expect(row?.querySelector('.prompt-row-desc')?.textContent).toBe(
       'Summarise {{topic}} for a busy reader.',

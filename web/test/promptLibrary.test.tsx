@@ -109,6 +109,15 @@ describe('PromptLibrary', () => {
     expect(host.querySelector('.view-head .btn-primary')).toBeNull();
   });
 
+  it('on phones the floating button is the one New prompt: none in the header', async () => {
+    await show({ newButton: false });
+    expect(host.querySelector('.view-head .btn-primary')).toBeNull();
+    await act(async () => root?.unmount());
+    host.remove();
+    await show({ newButton: false, rows: [] }); // the empty page still says what to do
+    expect(host.querySelector('.prompt-empty .btn-primary')?.textContent).toBe('New prompt');
+  });
+
   it('invites an editor to write the first prompt, and points to the notes', async () => {
     const p = await show({ rows: [] });
     expect(text(host.querySelector('.prompt-empty h2'))).toBe('Write your first prompt');

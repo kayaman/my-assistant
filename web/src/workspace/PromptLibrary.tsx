@@ -25,6 +25,8 @@ export type PromptLibraryProps = {
   onOpen: (noteId: string) => void;
   onNewPrompt: () => void;
   onGoToNote: () => void;
+  /** False on phones, where the floating button is New prompt: no second one in the header. */
+  newButton?: boolean;
 };
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -48,7 +50,7 @@ export function PromptLibrary(p: PromptLibraryProps) {
             onChange={(e) => setQuery(e.target.value)}
           />
         )}
-        {p.canEdit && total > 0 && (
+        {p.canEdit && total > 0 && p.newButton !== false && (
           <button type="button" className="btn btn-primary" onClick={p.onNewPrompt}>
             New prompt
           </button>

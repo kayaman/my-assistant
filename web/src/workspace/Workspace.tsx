@@ -1571,6 +1571,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       onOpen={(id) => openNote(id)}
       onNewPrompt={newPrompt}
       onGoToNote={() => setDialog({ kind: 'switcher' })}
+      newButton={!phone}
     />
   ) : null;
 
@@ -1709,8 +1710,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               )}
             />
           ) : treeQ.data ? (
-            // The vault's home (no note open) is its prompt library.
-            library
+            // The vault's home (no note open) is its prompt library, in the same scrolling
+            // pane as the Prompts view.
+            <div className="solo">{library}</div>
           ) : null}
         </main>
 

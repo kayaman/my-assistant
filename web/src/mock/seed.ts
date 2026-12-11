@@ -25,7 +25,15 @@ export const seed: SeedVault[] = [
     id: 'personal',
     name: 'Personal',
     role: 'owner',
-    folders: ['Journal', 'Projects', 'Projects/Notes app', 'Prompts', 'Reading', 'Templates'],
+    folders: [
+      'Journal',
+      'Projects',
+      'Projects/Notes app',
+      'Prompts',
+      'Prompts/Writing',
+      'Reading',
+      'Templates',
+    ],
     settings: { dailyTemplate: 'Templates/Daily.md' },
     pins: ['Projects/Notes app.md'],
     published: [['Projects/Notes app.md', 'demo-notes-app']],
@@ -56,7 +64,7 @@ A link to a note that doesn't exist yet looks dimmed: [[Someday maybe]]. Click i
       ],
       [
         'Projects/Notes app.md',
-        `A small Obsidian-like app at notes.magj.dev, cloud-only, with a web PWA and a Flutter client.
+        `A small Obsidian-like app at ai-assisted.dev, cloud-only, with a web PWA and a Flutter client.
 
 ## Milestones
 1. Auth and vaults
@@ -68,7 +76,7 @@ A link to a note that doesn't exist yet looks dimmed: [[Someday maybe]]. Click i
 - How should [[Conflict policy]] work when two devices save the same note?
 - Do we need _per-folder_ sharing, or are vaults enough?
 
-See also [[Start here]] and the [design doc](https://notes.magj.dev).
+See also [[Start here]] and the [design doc](https://ai-assisted.dev).
 
 #project #web`,
       ],
@@ -121,6 +129,21 @@ Options are listed in \`web/src/conflict.ts\`. Back to [[Notes app]].
         'Prompts/Cover letter.md',
         `Write a cover letter for the {{role}} role at {{company}}, dated {{date}}.
 Keep it under 250 words and follow ![[house-style.md]].`,
+      ],
+      [
+        'Prompts/Explain simply.md',
+        `---
+description: 'Try it: fill in a topic here, or ask Claude to “run prompt explain simply”.'
+---
+Explain {{topic}} to me as if I were new to it.
+
+Start with one sentence on what it is and why it matters, then the three ideas I need to understand it, then one concrete example. Keep it under 200 words.`,
+      ],
+      [
+        'Prompts/Writing/Reply to an email.md',
+        `Draft a reply to the email below. Tone: {{tone}}. Say yes or no to {{ask}} in the first sentence, then keep it short.
+
+{{email}}`,
       ],
       [
         'Reading/Reading list.md',
