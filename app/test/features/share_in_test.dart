@@ -35,8 +35,8 @@ const work = VaultSummary(id: 'v1', name: 'Work', role: Role.editor);
 const home = VaultSummary(id: 'v2', name: 'Home', role: Role.owner);
 const shared = VaultSummary(id: 'v3', name: 'Shared', role: Role.viewer);
 
-FileMeta fileMeta(String name) =>
-    FileMeta(id: 'f-$name', name: name, size: 3, contentType: 'image/png', status: 'ready', createdAt: '', createdBy: '');
+FileMeta fileMeta(String name, {String folder = 'Inbox'}) => FileMeta(
+    id: 'f-$name', name: name, folder: folder, size: 3, contentType: 'image/png', status: 'ready', createdAt: '', createdBy: '');
 
 Note created(String path, String body) =>
     Note(id: 'new', path: path, title: '', tags: const [], version: 1, updatedAt: '', updatedBy: '', body: body);
@@ -259,11 +259,13 @@ void main() {
       verify(() => api.createNote('v2', 'Inbox/Note 2.md', body: 'Note\n')).called(1);
     });
 
-    testWidgets('images upload as attachments (renamed on a clash) and are embedded', (tester) async {
-      when(() => api.listFiles('v2')).thenAnswer((_) async => [fileMeta('a.jpg')]);
-      when(() => api.uploadFile('v2', 'a 2.jpg', 'image/jpeg', 3, any())).thenAnswer((_) async => fileMeta('a 2.jpg'));
-      when(() => api.uploadFile('v2', 'b.png', 'image/png', 3, any())).thenThrow(PathTakenException(409, 'path_taken'));
-      when(() => api.uploadFile('v2', 'b 2.png', 'image/png', 3, any())).thenAnswer((_) async => fileMeta('b 2.png'));
+    testWidgets('images upload into Inbox/ (renamed on a clash there) and are embedded', (tester) async {
+      // A name at the top level or in another folder is no clash; one in Inbox/ is.
+      when(() => api.listFiles('v2'))
+          .thenAnswer((_) async => [fileMeta('a.jpg', folder: 'inbox'), fileMeta('b.png', folder: ''), fileMeta('b.png', folder: 'Trip')]);
+      when(() => api.uploadFile('v2', 'a 2.jpg', 'image/jpeg', 3, any(), folder: 'Inbox')).thenAnswer((_) async => fileMeta('a 2.jpg'));
+      when(() => api.uploadFile('v2', 'b.png', 'image/png', 3, any(), folder: 'Inbox')).thenThrow(PathTakenException(409, 'path_taken'));
+      when(() => api.uploadFile('v2', 'b 2.png', 'image/png', 3, any(), folder: 'Inbox')).thenAnswer((_) async => fileMeta('b 2.png'));
       when(() => api.createNote('v2', any(), body: any(named: 'body')))
           .thenAnswer((inv) async => created(inv.positionalArguments[1] as String, ''));
       await pump(
@@ -277,6 +279,29 @@ void main() {
       await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
       verify(() => api.createNote('v2', 'Inbox/Photos.md', body: '![[a 2.jpg]]\n![[b 2.png]]\n')).called(1);
+      verifyNever(() => api.uploadFile(any(), any(), any(), any(), any(), folder: ''));
+    });
+
+    testWidgets('a missing Inbox/ is created before the first image goes in', (tester) async {
+      when(() => api.listFiles('v2')).thenAnswer((_) async => const []);
+      var made = false;
+      when(() => api.createFolder('v2', 'Inbox')).thenAnswer((_) async {
+        made = true;
+        return 'Inbox';
+      });
+      when(() => api.uploadFile('v2', 'a.jpg', 'image/jpeg', 3, any(), folder: 'Inbox')).thenAnswer((_) async {
+        if (!made) throw NotFoundException(404, 'folder_not_found');
+        return fileMeta('a.jpg');
+      });
+      when(() => api.createNote('v2', any(), body: any(named: 'body')))
+          .thenAnswer((inv) async => created(inv.positionalArguments[1] as String, ''));
+      await pump(tester, const IncomingShare(images: [SharedFile(path: '/c/a.jpg', mimeType: 'image/jpeg')]));
+      await tester.enterText(find.byKey(const Key('share-title')), 'Photo');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      verify(() => api.createFolder('v2', 'Inbox')).called(1);
+      verify(() => api.uploadFile('v2', 'a.jpg', 'image/jpeg', 3, any(), folder: 'Inbox')).called(2);
+      verify(() => api.createNote('v2', 'Inbox/Photo.md', body: '![[a.jpg]]\n')).called(1);
     });
 
     testWidgets('a title with a slash is refused', (tester) async {

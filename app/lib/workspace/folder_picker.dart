@@ -1,5 +1,5 @@
-// M12: the "Move to folder…" picker shared by notes, folders (tree menus) and attachments
-// (Files screen). Port of web MoveToFolderDialog.
+// M12: the "Move to folder…" picker shared by notes and folders (tree
+// menus). Port of web MoveToFolderDialog.
 import 'package:flutter/material.dart';
 
 import '../core/paths.dart';

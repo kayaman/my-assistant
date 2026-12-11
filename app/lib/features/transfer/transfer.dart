@@ -16,7 +16,7 @@ import '../../api/models.dart';
 import '../../providers.dart';
 import '../download/download.dart' show folderZipName;
 import '../download/file_saver.dart';
-import '../files/files_screen.dart' show formatBytes, openUrlProvider;
+import '../files/file_utils.dart' show formatBytes, openUrlProvider;
 
 /// A zip chosen for import.
 class PickedZip {

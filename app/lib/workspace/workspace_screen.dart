@@ -21,7 +21,7 @@ import '../core/tree.dart';
 import '../features/download/download.dart' show embedsFiles;
 import '../features/download/note_download.dart';
 import '../features/files/attachment_open.dart' show canOpenAttachment, openAttachment;
-import '../features/files/files_screen.dart';
+import '../features/files/file_utils.dart';
 import '../offline/attachment_sync.dart' show AttachmentState, folderSize;
 import '../features/links/backlinks_panel.dart';
 import '../features/links/tags_panel.dart';
@@ -63,7 +63,7 @@ const _minColumnWidth = 380.0;
 /// Recent notes shown above the tree.
 const _recentShown = 5;
 
-enum _VaultAction { prompts, files, members, tasks, trash, export, import }
+enum _VaultAction { prompts, members, tasks, trash, export, import }
 
 /// The page a published note is read at: `https://<domain>/p/<token>` (the API's domain).
 String publicNoteUrl(AppConfig config, String token) {
@@ -767,7 +767,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     _toast(err ?? 'Moved “${meta.title}” to ${folderLabel(folder)}.');
   }
 
-  /// An attachment dropped on a folder (online only, like the Files screen's move).
+  /// An attachment dropped on a folder (online only).
   Future<void> _moveFileInto(TreeFile f, String folder) async {
     try {
       await _api.moveFile(_vault.id, f.id, folder);
@@ -1226,9 +1226,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     return toggleTaskInNote(_api, _vault.id, t);
   }
 
-  /// The vault's menu: files, members, tasks, trash, export and import.
+  /// The vault's menu: prompts, members, tasks, trash, export and import. Attachments live
+  /// in the tree (the folder menu uploads).
   Widget _vaultMenu(bool online, {bool rail = false}) {
-    // Everything here needs the server, except Files (M11b: the copies kept offline).
+    // Everything here needs the server, except Prompts.
     PopupMenuItem<_VaultAction> item(_VaultAction v, IconData icon, String label, {bool offline = false}) {
       final on = online || offline;
       return PopupMenuItem(
@@ -1253,8 +1254,6 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       onSelected: _onVaultAction,
       itemBuilder: (_) => [
         item(_VaultAction.prompts, Icons.data_object, 'Prompts', offline: true),
-        // M11b: Files works offline too (the files kept on this device).
-        item(_VaultAction.files, Icons.attach_file, 'Files', offline: true),
         item(_VaultAction.members, Icons.group_outlined, 'Members'),
         const PopupMenuDivider(),
         item(_VaultAction.tasks, Icons.checklist, 'Tasks'),
@@ -1270,8 +1269,6 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     switch (a) {
       case _VaultAction.prompts:
         _openPrompts();
-      case _VaultAction.files:
-        _openFiles();
       case _VaultAction.members:
         _push((_) => MembersScreen(vault: _vault));
       case _VaultAction.tasks:
@@ -1458,7 +1455,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     _openCommandSheet();
   }
 
-  /// An attachment tapped in the tree: like the Files screen (the device's copy first).
+  /// An attachment tapped in the tree: the device's copy first.
   Future<void> _openFile(TreeFile f) async {
     final meta = FileMeta.fromTree(f);
     if (!canOpenAttachment(ref, _vault.id, meta, online: _online)) {
@@ -1490,11 +1487,12 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     }
   }
 
-  /// Attachments; uploads go to the open note's folder (M11b).
-  void _openFiles() {
-    final id = _openId;
-    final path = id == null ? null : (_pane?.path ?? _metaOf(id)?.path);
-    _present((_) => FilesScreen(vault: _vault, folder: path == null ? '' : parentFolder(path)), side: true);
+  /// The folder menu's "Upload here…": pick a file and upload it into [folder].
+  Future<void> _uploadTo(String folder) async {
+    // The upload may outlive this screen; note previews still watch the files list.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final message = await pickAndUpload(container, _vault.id, folder);
+    if (message != null && mounted) _toast(message);
   }
 
   void _openHistory() {
@@ -1560,7 +1558,6 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       history: _openHistory,
       toggleKeptOffline: kept == null ? null : () => _keepOffline(folder, !kept),
       searchText: _openSearch,
-      files: _openFiles,
       prompts: _openPrompts,
       tasks: () => _onVaultAction(_VaultAction.tasks),
       openTrash: () => _onVaultAction(_VaultAction.trash),
@@ -1660,6 +1657,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
           onDeleteFolder: _deleteFolder,
           onMoveFolder: _pickFolderForFolder,
           onRenameFolder: _renameFolder,
+          onUploadTo: _uploadTo,
           // No dragging under a tag filter: the tree shows only part of each folder.
           onDrop: tag == null ? _onDrop : null,
           onDownloadFolder: (folder) => exportFolder(context, _vault, folder),

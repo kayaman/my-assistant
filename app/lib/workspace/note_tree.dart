@@ -1,5 +1,6 @@
 // The vault's folder/note tree (web/src/workspace/Sidebar.tsx). M12: notes, attachments
-// and folders can be long-pressed and dragged onto a folder or the vault root.
+// and folders can be long-pressed and dragged onto a folder or the vault root (attachments
+// onto a folder only: files live in folders). The folder menu uploads files into it.
 import 'dart:async';
 
 import 'package:flutter/gestures.dart' show kLongPressTimeout, kTouchSlop;
@@ -9,13 +10,13 @@ import '../api/models.dart';
 import '../core/prompts.dart';
 import '../core/paths.dart';
 import '../core/tree.dart';
-import '../features/files/files_screen.dart' show formatBytes, iconForAttachment;
+import '../features/files/file_utils.dart' show formatBytes, iconForAttachment;
 import '../offline/attachment_sync.dart' show AttachmentState;
 import '../providers.dart' show onlineOnlyHint;
 import 'note_actions.dart';
 import 'skeleton.dart';
 
-enum _FolderAction { newNote, newFolder, move, rename, delete, download, keepOffline }
+enum _FolderAction { newNote, newFolder, upload, move, rename, delete, download, keepOffline }
 
 /// What is dragged in the tree (M12).
 sealed class TreeDragItem {
@@ -47,8 +48,10 @@ class DraggedFolder extends TreeDragItem {
 }
 
 /// Whether [item] may be dropped into [folder] ('' = root): not where it is already (a
-/// no-op), and a folder never into itself or one of its subfolders.
+/// no-op), a folder never into itself or one of its subfolders, an attachment never at the
+/// root (files live in folders).
 bool canDropInto(TreeDragItem item, String folder) {
+  if (item is DraggedFile && folder.isEmpty) return false;
   if (pathKey(item.folder) == pathKey(folder)) return false;
   if (item is DraggedFolder && isUnderFolder(folder, item.path)) return false;
   return true;
@@ -75,6 +78,7 @@ class NoteTreeView extends StatefulWidget {
     this.onKeepOffline,
     this.onMoveFolder,
     this.onRenameFolder,
+    this.onUploadTo,
     this.onDrop,
     this.menuButtons = true,
     this.onNoteMenuAt,
@@ -102,6 +106,9 @@ class NoteTreeView extends StatefulWidget {
   /// M12: "Move to folder…" and "Rename folder…" in the folder menu (editor+, online).
   final void Function(String folder)? onMoveFolder;
   final void Function(String folder)? onRenameFolder;
+
+  /// "Upload here…" in the folder menu (editor+, online): pick a file, upload it there.
+  final void Function(String folder)? onUploadTo;
 
   /// M12: a note, attachment or folder was dropped onto [folder] ('' = root); only drops
   /// [canDropInto] allows. Null = no dragging. Folders and attachments drag only online.
@@ -135,8 +142,8 @@ class NoteTreeView extends StatefulWidget {
 }
 
 class _NoteTreeViewState extends State<NoteTreeView> {
-  /// Something is being dragged: the root drop zone shows.
-  bool _dragging = false;
+  /// What is being dragged: the root drop zone shows (not for an attachment).
+  TreeDragItem? _dragging;
 
   bool get _canDrag => widget.canEdit && widget.onDrop != null;
 
@@ -150,7 +157,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
       physics: const AlwaysScrollableScrollPhysics(),
       children: [
         ...widget.header,
-        if (_dragging) _rootTarget(),
+        if (_dragging != null && _dragging is! DraggedFile) _rootTarget(),
         if (widget.nodes.isEmpty)
           EmptyState(
             scroll: false,
@@ -235,10 +242,10 @@ class _NoteTreeViewState extends State<NoteTreeView> {
     if (!_canDrag || !enabled) return withMenu(child);
     return withMenu(LongPressDraggable<TreeDragItem>(
       data: item,
-      onDragStarted: () => setState(() => _dragging = true),
+      onDragStarted: () => setState(() => _dragging = item),
       onDragEnd: (_) {
         _suppressDrop = false;
-        if (mounted) setState(() => _dragging = false);
+        if (mounted) setState(() => _dragging = null);
       },
       feedback: Material(
         elevation: 4,
@@ -283,6 +290,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
   void _onFolderAction(String folder, _FolderAction a) => switch (a) {
     _FolderAction.newNote => widget.onNewNote(folder),
     _FolderAction.newFolder => widget.onNewFolder(folder),
+    _FolderAction.upload => widget.onUploadTo?.call(folder),
     _FolderAction.move => widget.onMoveFolder?.call(folder),
     _FolderAction.rename => widget.onRenameFolder?.call(folder),
     _FolderAction.delete => widget.onDeleteFolder(folder),
@@ -295,6 +303,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
       const PopupMenuItem(value: _FolderAction.newNote, child: Text('New note here')),
       // Folders are made and removed offline too (M11a).
       const PopupMenuItem(value: _FolderAction.newFolder, child: Text('New folder here')),
+      if (widget.onUploadTo != null) _onlineItem(_FolderAction.upload, 'Upload here…'),
       // A move or rename is one server job (M12): online only.
       if (widget.onMoveFolder != null) _onlineItem(_FolderAction.move, 'Move to folder…'),
       if (widget.onRenameFolder != null) _onlineItem(_FolderAction.rename, 'Rename folder…'),

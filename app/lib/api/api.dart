@@ -107,19 +107,20 @@ abstract interface class NotesApi {
   /// Presign, POST the bytes to S3 (multipart form: fields first, then 'file'), then
   /// /complete. [read] is opened once and streamed (files go up to [maxFileBytes], never
   /// held in memory); [size] must be its length. Rejects an empty file or one over
-  /// [maxFileBytes] before any request. M11b: into [folder] ('' = root); 404
-  /// folder_not_found ([NotFoundException]) when it doesn't exist.
+  /// [maxFileBytes] before any request. M11b: into [folder], never '' (no file sits at the
+  /// top level: 400 folder_required); 404 folder_not_found ([NotFoundException]) when it
+  /// doesn't exist (inFolder in features/files/file_utils.dart creates it and retries).
   Future<FileMeta> uploadFile(
     String vaultId,
     String name,
     String contentType,
     int size,
     Stream<List<int>> Function() read, {
-    String folder = '',
+    required String folder,
   });
 
-  /// M11b: PATCH files/{id} { folder } ('' = root). [PathTakenException] when that folder
-  /// has a file of that name; [NotFoundException] 'folder_not_found'.
+  /// M11b: PATCH files/{id} { folder } (never '': 400 folder_required). [PathTakenException]
+  /// when that folder has a file of that name; [NotFoundException] 'folder_not_found'.
   Future<FileMeta> moveFile(String vaultId, String fileId, String folder);
 
   /// Short-lived presigned GET.
