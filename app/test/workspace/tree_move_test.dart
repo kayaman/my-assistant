@@ -1,5 +1,5 @@
-// M12 in the tree: "Move to folder…" / "Rename folder…" / "Upload here…" in the folder menu
-// (online only), "Move to folder…" in the note menu, and drag-and-drop of notes, attachments
+// M12 in the tree: "Move to folder…" / "Rename folder…" / "Upload here…" / "Take a photo…"
+// in the folder menu (online only), "Move to folder…" in the note menu, and drag-and-drop of notes, attachments
 // and folders (attachments never to the vault root).
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -22,15 +22,17 @@ void main() {
   final moved = <String>[];
   final renamed = <String>[];
   final uploads = <String>[];
+  final photos = <String>[];
 
   setUp(() {
+    photos.clear();
     drops.clear();
     moved.clear();
     renamed.clear();
     uploads.clear();
   });
 
-  Future<void> pump(WidgetTester tester, {bool canEdit = true, bool online = true}) async {
+  Future<void> pump(WidgetTester tester, {bool canEdit = true, bool online = true, bool camera = true}) async {
     tester.view.physicalSize = const Size(600, 1600);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -50,6 +52,7 @@ void main() {
           onMoveFolder: moved.add,
           onRenameFolder: renamed.add,
           onUploadTo: uploads.add,
+          onTakePhoto: camera ? photos.add : null,
           onDrop: (item, folder) => drops.add((item, folder)),
           noteMenu: (_) => const SizedBox(),
         ),
@@ -108,6 +111,26 @@ void main() {
       expect(find.textContaining('Move to folder'), findsNothing);
       expect(find.textContaining('Rename folder'), findsNothing);
       expect(find.textContaining('Upload here'), findsNothing);
+      expect(find.textContaining('Take a photo'), findsNothing);
+    });
+
+    testWidgets('Take a photo… puts the picture in that folder; offline it is off and says why', (tester) async {
+      await pump(tester);
+      await openFolderMenu(tester, 'B');
+      await tester.tap(find.text('Take a photo…'));
+      await tester.pumpAndSettle();
+      expect(photos, ['B']);
+      await pump(tester, online: false);
+      await openFolderMenu(tester, 'B');
+      expect(menuItem(tester, 'Take a photo…').enabled, isFalse);
+      expect(find.text('Take a photo… (available when online)'), findsOneWidget);
+    });
+
+    testWidgets('no camera (desktop): no Take a photo…, Upload here… stays', (tester) async {
+      await pump(tester, camera: false);
+      await openFolderMenu(tester, 'B');
+      expect(find.textContaining('Take a photo'), findsNothing);
+      expect(find.text('Upload here…'), findsOneWidget);
     });
 
     testWidgets('Upload here… uploads into that folder; offline it is off and says why', (tester) async {

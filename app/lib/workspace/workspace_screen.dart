@@ -1488,12 +1488,15 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
   }
 
   /// The folder menu's "Upload here…": pick a file and upload it into [folder].
-  Future<void> _uploadTo(String folder) async {
+  Future<void> _uploadTo(String folder, {bool camera = false}) async {
     // The upload may outlive this screen; note previews still watch the files list.
     final container = ProviderScope.containerOf(context, listen: false);
-    final message = await pickAndUpload(container, _vault.id, folder);
+    final message = await pickAndUpload(container, _vault.id, folder, camera: camera);
     if (message != null && mounted) _toast(message);
   }
+
+  /// "Take a photo…": the camera's picture goes into [folder].
+  Future<void> _photoTo(String folder) => _uploadTo(folder, camera: true);
 
   void _openHistory() {
     final id = _openId;
@@ -1658,6 +1661,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
           onMoveFolder: _pickFolderForFolder,
           onRenameFolder: _renameFolder,
           onUploadTo: _uploadTo,
+          // The camera only on phones and tablets (no camera intent on desktop).
+          onTakePhoto: isDesktopPlatform ? null : _photoTo,
           // No dragging under a tag filter: the tree shows only part of each folder.
           onDrop: tag == null ? _onDrop : null,
           onDownloadFolder: (folder) => exportFolder(context, _vault, folder),

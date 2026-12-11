@@ -1,5 +1,6 @@
-// Attachment helpers and the folder menu's "Upload here…" (features/files/file_utils.dart):
-// uploads go into a folder, Files/ when there is none, and a missing folder is created.
+// Attachment helpers and the folder menu's "Upload here…" and "Take a photo…"
+// (features/files/file_utils.dart): uploads go into a folder, Files/ when there is none, and a
+// missing folder is created.
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -19,10 +20,11 @@ void main() {
   setUpAll(registerFallbacks);
   setUp(() => api = MockApi());
 
-  ProviderContainer container(PickedFile? picked) {
+  ProviderContainer container(PickedFile? picked, {PickedFile? photo}) {
     final c = ProviderContainer(overrides: [
       apiProvider.overrideWithValue(api),
       pickFileProvider.overrideWithValue(() async => picked),
+      takePhotoProvider.overrideWithValue(() async => photo),
     ]);
     addTearDown(c.dispose);
     return c;
@@ -41,6 +43,51 @@ void main() {
     expect(checkFileSize(maxFileBytes), isNull);
     expect(checkFileSize(maxFileBytes + 1), contains('up to 200 MB'));
     expect(checkFileSize(0), 'That file is empty.');
+  });
+
+  group('photoName', () {
+    final at = DateTime(2026, 12, 11, 15, 4, 5);
+
+    test('a .jpg whose name is already clean (no characters the folder tree refuses)', () {
+      final name = photoName(at);
+      expect(name, endsWith('.jpg'));
+      expect(cleanFileName(name), name);
+      expect(contentTypeFor(name), 'image/jpeg');
+    });
+
+    test('the date and time it was taken, with dots in the time (no colons: Windows)', () {
+      expect(photoName(at), 'Photo 2026-12-11 15.04.05.jpg');
+    });
+
+    test('two photos a second apart get different names; the same moment the same name', () {
+      expect(photoName(at), isNot(photoName(at.add(const Duration(seconds: 1)))));
+      expect(photoName(at), photoName(DateTime(2026, 12, 11, 15, 4, 5)));
+    });
+  });
+
+  group('Take a photo', () {
+    final shot = PickedFile(name: 'Photo.jpg', size: 3, read: () => Stream.value([1, 2, 3]));
+
+    test('the camera’s picture uploads into the folder', () async {
+      when(() => api.uploadFile('v1', 'Photo.jpg', 'image/jpeg', 3, any(), folder: 'Trip'))
+          .thenAnswer((_) async => stored('Photo.jpg', 'Trip'));
+      final c = container(null, photo: shot);
+      expect(await pickAndUpload(c, 'v1', 'Trip', camera: true), 'Uploaded “Photo.jpg” to Trip.');
+    });
+
+    test('the camera closed without a picture: nothing to say, nothing sent', () async {
+      expect(await pickAndUpload(container(pic), 'v1', 'Trip', camera: true), isNull);
+      verifyNever(() => api.uploadFile(any(), any(), any(), any(), any(), folder: any(named: 'folder')));
+    });
+
+    test('a camera that won’t open says so', () async {
+      final c = ProviderContainer(overrides: [
+        apiProvider.overrideWithValue(api),
+        takePhotoProvider.overrideWithValue(() async => throw Exception('no camera')),
+      ]);
+      addTearDown(c.dispose);
+      expect(await pickAndUpload(c, 'v1', 'Trip', camera: true), contains('open the camera'));
+    });
   });
 
   group('pickAndUpload', () {
