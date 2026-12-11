@@ -77,7 +77,7 @@ export function TrashList({
       </header>
       <p className="view-intro">
         Deleted notes and attachments stay here for 30 days, then they are deleted for good.
-        {!canEdit && ' You can view this vault, so the trash is read-only for you.'}
+        {!canEdit && ' You can view this library, so the trash is read-only for you.'}
       </p>
       {error ? (
         <p className="panel-note" role="alert">
@@ -206,8 +206,8 @@ export function TrashView({
           message={
             <p>
               {confirm.kind === 'empty'
-                ? 'Everything in the trash will be deleted for good, for everyone in this vault. This can’t be undone.'
-                : `“${confirm.name}” will be deleted for good, for everyone in this vault. This can’t be undone.`}
+                ? 'Everything in the trash will be deleted for good, for everyone in this library. This can’t be undone.'
+                : `“${confirm.name}” will be deleted for good, for everyone in this library. This can’t be undone.`}
             </p>
           }
           confirmLabel={confirm.kind === 'empty' ? 'Empty trash' : 'Delete forever'}

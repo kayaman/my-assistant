@@ -94,4 +94,13 @@ void main() {
       expect(pathKey('Café/Notes.MD'), 'café/notes.md');
     });
   });
+
+  group('uploadFolder', () {
+    test("is the note's folder; the top level and nothing open mean Files/", () {
+      expect(filesFolder, 'Files');
+      expect(uploadFolder('Trip/Day 1'), 'Trip/Day 1');
+      expect(uploadFolder(''), 'Files');
+      expect(uploadFolder(null), 'Files');
+    });
+  });
 }

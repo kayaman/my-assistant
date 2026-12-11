@@ -37,6 +37,7 @@ CommandCtx ctx({
     apple: apple,
     newNote: cb('newNote'),
     newPrompt: cb('newPrompt'),
+    newSkill: cb('newSkill'),
     newFromTemplate: cb('newFromTemplate'),
     newFolder: cb('newFolder'),
     daily: cb('daily'),
@@ -51,7 +52,7 @@ CommandCtx ctx({
     history: cb('history'),
     toggleKeptOffline: cb('toggleKeptOffline'),
     searchText: cb('searchText'),
-    files: cb('files'),
+    skills: cb('skills'),
     tasks: cb('tasks'),
     openTrash: cb('openTrash'),
     shareVault: cb('shareVault'),
@@ -78,8 +79,8 @@ const vaultServer = {'tasks', 'openTrash', 'shareVault', 'exportVault', 'importV
 void main() {
   test('an editor online with a note open gets every action', () {
     expect(ids(ctx()), containsAll([
-      'newNote', 'newPrompt', 'newFromTemplate', 'newFolder', 'daily', ...noteEdit, ...noteServer,
-      'share', 'download', 'keepOffline', 'searchText', 'files', ...vaultServer, 'switchVault',
+      'newNote', 'newPrompt', 'newSkill', 'newFromTemplate', 'newFolder', 'daily', ...noteEdit, ...noteServer,
+      'share', 'download', 'keepOffline', 'searchText', 'skills', ...vaultServer, 'switchVault',
       'theme:light', 'theme:dark', 'settings', 'shortcuts',
       'read', 'focus', 'openBeside', 'goToHeading', 'closeColumn',
     ]));
@@ -91,11 +92,11 @@ void main() {
 
   test('a viewer gets nothing that writes to the vault', () {
     final got = ids(ctx(role: Role.viewer));
-    for (final id in ['newNote', 'newPrompt', 'newFromTemplate', 'newFolder', 'daily', ...noteEdit, 'publish', 'importVault']) {
+    for (final id in ['newNote', 'newPrompt', 'newSkill', 'newFromTemplate', 'newFolder', 'daily', ...noteEdit, 'publish', 'importVault']) {
       expect(got, isNot(contains(id)), reason: id);
     }
     // Pins are per user; share, download and the vault screens stay.
-    expect(got, containsAll(['pin', 'share', 'download', 'history', 'tasks', 'exportVault', 'searchText']));
+    expect(got, containsAll(['pin', 'share', 'download', 'history', 'tasks', 'exportVault', 'searchText', 'skills']));
     // A published note: a viewer can still copy its link.
     expect(ids(ctx(role: Role.viewer, published: true)), contains('copyLink'));
   });
@@ -105,7 +106,7 @@ void main() {
     for (final id in [...noteServer, ...vaultServer]) {
       expect(got, isNot(contains(id)), reason: id);
     }
-    expect(got, containsAll(['newNote', 'newFolder', 'daily', ...noteEdit, 'share', 'download', 'files', 'searchText']));
+    expect(got, containsAll(['newNote', 'newSkill', 'newFolder', 'daily', ...noteEdit, 'share', 'download', 'skills', 'searchText']));
   });
 
   test('a note made offline has no server actions until it reaches the server', () {
@@ -130,7 +131,7 @@ void main() {
       'openBeside', 'goToHeading', 'closeColumn']) {
       expect(got, isNot(contains(id)), reason: id);
     }
-    expect(got, containsAll(['newNote', 'daily', 'searchText', 'files', 'settings']));
+    expect(got, containsAll(['newNote', 'daily', 'searchText', 'settings']));
   });
 
   test('no vault: only the app commands', () {

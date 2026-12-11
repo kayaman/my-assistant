@@ -74,11 +74,11 @@ describe('mock trash: files', () => {
   it('delete moves a file to the trash; restore renames on a collision', async () => {
     const v = await newVault('Files trash');
     const file = new File(['hi'], 'pic.png', { type: 'image/png' });
-    const a = await uploadFile(api, v, file, { transport });
+    const a = await uploadFile(api, v, file, { transport, folder: 'Files' });
     await api.deleteFile(v, a.id);
     expect((await api.listFiles(v)).files).toEqual([]);
     expect((await api.trash(v)).files.map((f) => f.name)).toEqual(['pic.png']);
-    await uploadFile(api, v, file, { transport });
+    await uploadFile(api, v, file, { transport, folder: 'Files' });
     expect((await api.restoreTrashedFile(v, a.id)).name).toBe('pic (restored).png');
     expect((await api.listFiles(v)).files.map((f) => f.name).sort()).toEqual([
       'pic (restored).png',

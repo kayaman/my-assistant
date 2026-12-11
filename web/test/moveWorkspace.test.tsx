@@ -275,7 +275,7 @@ describe('notes: Move to folder…', () => {
     await choose('');
     await submit();
     expect(engine.move).toHaveBeenCalledWith('v', 'n2', 3, 'Other.md');
-    expect(toast()).toContain('Moved “Other” to Vault root.');
+    expect(toast()).toContain('Moved “Other” to Library root.');
   });
 
   it('dragging a note onto a folder moves it through sync.move', async () => {
@@ -385,7 +385,7 @@ describe('folders: Move to folder… and Rename folder…', () => {
     [new NotFoundError(404, 'folder_not_found'), 'This folder no longer exists.'],
     [
       new ApiError(409, 'job_running'),
-      'Another folder is being moved in this vault. Try again when it’s done.',
+      'Another folder is being moved in this library. Try again when it’s done.',
     ],
     [new ApiError(400, 'invalid_path'), 'A folder can’t be moved into itself'],
   ])('a refused start stays in the dialog: %s', async (error, text) => {

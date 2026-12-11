@@ -94,7 +94,7 @@ export function uploadInto(
   ctx: UploadContextRef,
 ): void {
   if (view.state.readOnly) {
-    ctx.current.notify('This vault is read-only for you, so files can’t be attached.');
+    ctx.current.notify('This library is read-only for you, so files can’t be attached.');
     return;
   }
   for (const file of files) {

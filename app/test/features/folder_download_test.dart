@@ -9,7 +9,7 @@ import 'package:notes_app/api/api.dart';
 import 'package:notes_app/api/models.dart';
 import 'package:notes_app/core/tree.dart';
 import 'package:notes_app/features/download/file_saver.dart';
-import 'package:notes_app/features/files/files_screen.dart';
+import 'package:notes_app/features/files/file_utils.dart';
 import 'package:notes_app/features/transfer/transfer.dart';
 import 'package:notes_app/providers.dart';
 import 'package:notes_app/workspace/note_tree.dart';

@@ -491,7 +491,7 @@ void main() {
         request: const Duration(milliseconds: 100),
         upload: const Duration(seconds: 5),
       );
-      expect((await a.uploadFile('v1', 'a', 'x/y', 1, () => Stream.value([1]))).ready, isTrue);
+      expect((await a.uploadFile('v1', 'a', 'x/y', 1, () => Stream.value([1]), folder: 'Files')).ready, isTrue);
     });
 
     test('an S3 upload that never answers times out', () async {
@@ -502,7 +502,7 @@ void main() {
           'upload': {'url': 'https://s3.test/b', 'fields': <String, String>{}},
         }, 201));
       }), request: const Duration(seconds: 5));
-      await expectLater(a.uploadFile('v1', 'a', 'x/y', 1, () => Stream.value([1])), throwsA(isA<TimeoutException>()));
+      await expectLater(a.uploadFile('v1', 'a', 'x/y', 1, () => Stream.value([1]), folder: 'Files'), throwsA(isA<TimeoutException>()));
     });
 
     test('defaults: 30 s for API calls, 10 min for uploads', () {
@@ -535,13 +535,13 @@ void main() {
           },
         }, 201);
       });
-      final f = await a.uploadFile('v1', 'a.png', 'image/png', 3, () => Stream.value([1, 2, 3]));
+      final f = await a.uploadFile('v1', 'a.png', 'image/png', 3, () => Stream.value([1, 2, 3]), folder: 'Files');
       expect(f.ready, isTrue);
       expect(requests, hasLength(3));
 
       final create = requests[0] as http.Request;
       expect(create.url.path, '/api/vaults/v1/files');
-      expect(jsonDecode(create.body), {'name': 'a.png', 'size': 3, 'contentType': 'image/png'});
+      expect(jsonDecode(create.body), {'name': 'a.png', 'size': 3, 'contentType': 'image/png', 'folder': 'Files'});
 
       final s3 = requests[1] as http.Request;
       expect(s3.method, 'POST');
@@ -567,14 +567,14 @@ void main() {
           'upload': {'url': 'https://s3.test/b', 'fields': <String, String>{}},
         }, 201);
       });
-      await expectLater(a.uploadFile('v1', 'a.png', 'image/png', 1, () => Stream.value([1])), throwsA(isA<ApiException>()));
+      await expectLater(a.uploadFile('v1', 'a.png', 'image/png', 1, () => Stream.value([1]), folder: 'Files'), throwsA(isA<ApiException>()));
       expect(requests, hasLength(2));
     });
 
     test('upload: >maxFileBytes rejected before any request', () async {
       final a = api((r) async => http.Response('', 200));
       await expectLater(
-        a.uploadFile('v1', 'big', 'application/octet-stream', maxFileBytes + 1, () => const Stream.empty()),
+        a.uploadFile('v1', 'big', 'application/octet-stream', maxFileBytes + 1, () => const Stream.empty(), folder: 'Files'),
         throwsA(isA<ApiException>().having((e) => e.status, 's', 413).having((e) => e.code, 'c', 'too_large')),
       );
       expect(requests, isEmpty);
@@ -582,7 +582,7 @@ void main() {
 
     test('upload: 0 bytes rejected before any request', () async {
       final a = api((r) async => http.Response('', 200));
-      await expectLater(a.uploadFile('v1', 'e', 'text/plain', 0, () => const Stream.empty()), throwsA(isA<ApiException>()));
+      await expectLater(a.uploadFile('v1', 'e', 'text/plain', 0, () => const Stream.empty(), folder: 'Files'), throwsA(isA<ApiException>()));
       expect(requests, isEmpty);
     });
 

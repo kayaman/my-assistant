@@ -9,6 +9,7 @@ import {
   noteZip,
   printDocument,
   safeFileName,
+  skillZip,
   zipBody,
 } from '../src/download';
 
@@ -111,6 +112,34 @@ describe('note zip', () => {
     ]);
     expect(strFromU8(files['My_ note.md']!)).toBe('body ![[a.png]]');
     expect([...files['attachments/a.png']!]).toEqual([1, 2]);
+  });
+});
+
+describe('skill zip (Download for Claude)', () => {
+  it('is <dir>/SKILL.md plus the skill files under <dir>/, notes as text, files as bytes', async () => {
+    const notes: Record<string, string> = { s: '---\nname: pdf\n---\nGo.', r: 'Ref.' };
+    const zip = await skillZip({
+      dir: 'pdf: forms',
+      skillId: 's',
+      files: [
+        { path: 'forms/ref.md', kind: 'note', id: 'r' },
+        { path: 'logo.png', kind: 'file', id: 'f1', size: 2, contentType: 'image/png' },
+        { path: 'LOGO.png', kind: 'file', id: 'f2', size: 1, contentType: 'image/png' },
+        { path: 'skill.md', kind: 'file', id: 'f3', size: 1, contentType: 'text/markdown' },
+      ],
+      readNote: async (id) => notes[id] ?? '',
+      readFile: async (id) => new Uint8Array(id === 'f1' ? [1, 2] : [9]),
+    });
+    const files = unzipSync(zip);
+    // A path used twice (any case, SKILL.md included) is kept once, the first one winning.
+    expect(Object.keys(files).sort()).toEqual([
+      'pdf_ forms/SKILL.md',
+      'pdf_ forms/forms/ref.md',
+      'pdf_ forms/logo.png',
+    ]);
+    expect(strFromU8(files['pdf_ forms/SKILL.md']!)).toBe('---\nname: pdf\n---\nGo.');
+    expect(strFromU8(files['pdf_ forms/forms/ref.md']!)).toBe('Ref.');
+    expect([...files['pdf_ forms/logo.png']!]).toEqual([1, 2]);
   });
 });
 

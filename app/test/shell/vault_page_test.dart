@@ -65,7 +65,7 @@ void main() {
   Future<void> allVaults(WidgetTester tester) async {
     await tester.tap(find.byTooltip('Account'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('All vaults'));
+    await tester.tap(find.text('All libraries'));
     await tester.pumpAndSettle();
   }
 
@@ -84,12 +84,12 @@ void main() {
     await tester.tap(find.text('Stay'));
     await tester.pumpAndSettle();
     expect(find.text('x'), findsOneWidget);
-    expect(find.text('Vaults'), findsNothing);
+    expect(find.text('Libraries'), findsNothing);
 
     await allVaults(tester);
     await tester.tap(find.text('Discard'));
     await tester.pumpAndSettle();
-    expect(find.text('Vaults'), findsOneWidget);
+    expect(find.text('Libraries'), findsOneWidget);
     await unmount(tester);
   });
 
@@ -109,7 +109,7 @@ void main() {
     await allVaults(tester);
     await tester.tap(find.text('Discard'));
     await tester.pumpAndSettle();
-    expect(find.text('Vaults'), findsOneWidget);
+    expect(find.text('Libraries'), findsOneWidget);
     await unmount(tester);
   });
 
@@ -121,7 +121,7 @@ void main() {
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('Appearance'), findsOneWidget);
-    expect(find.text('Vault settings'), findsOneWidget);
+    expect(find.text('Library settings'), findsOneWidget);
     await unmount(tester);
   });
 
@@ -134,6 +134,6 @@ void main() {
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('Appearance'), findsOneWidget);
-    expect(find.text('Vault settings'), findsNothing);
+    expect(find.text('Library settings'), findsNothing);
   });
 }

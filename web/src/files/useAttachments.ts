@@ -1,6 +1,14 @@
 import type { Extension } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
-import { type FileMeta, type FilesRes, resolveEmbed, type TreeFile } from '@notes/core';
+import {
+  FILES_FOLDER,
+  type FileMeta,
+  type FilesRes,
+  pathKey,
+  resolveEmbed,
+  type TreeFile,
+  uploadFolder,
+} from '@notes/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
@@ -11,7 +19,7 @@ import { OFFLINE_HINT } from '../offline/ui';
 import type { FolderPin } from '../workspace/Sidebar';
 import { fileUploads, type UploadContext, uploadInto } from './editorUpload';
 import { folderLabel, inlineType, mergeFiles } from './fileList';
-import { formatBytes, uploadFile } from './upload';
+import { formatBytes, inFolder, uploadFile } from './upload';
 import { UrlCache } from './urlCache';
 import './files.css';
 
@@ -30,8 +38,9 @@ const treeFileOf = ({ id, name, folder, size, contentType }: FileMeta): TreeFile
 /**
  * Everything the workspace needs for attachments in one hook: the vault's file list (M11b:
  * the tree's files, kept offline, plus unfinished uploads), the editor extensions (embeds +
- * paste/drop upload into the open note's folder), "Attach file", open, move and delete, and
- * which files this device keeps offline ("Keep attachments offline" per folder).
+ * paste/drop upload into the open note's folder, or Files/ for a note at the top level),
+ * "Attach file", the folder menu's "Upload here…", open, move and delete, and which files
+ * this device keeps offline ("Keep attachments offline" per folder).
  */
 export function useAttachments({
   vaultId,
@@ -51,7 +60,7 @@ export function useAttachments({
   engine?: SyncEngine | null;
   /** M11b: the tree's files (undefined: a pre-M11b tree; the list is used). */
   treeFiles?: TreeFile[];
-  /** M11b: the open note's folder: embeds resolve from it, uploads land in it. */
+  /** M11b: the open note's folder: embeds resolve from it, uploads land in it ('' = Files/). */
   noteFolder?: string;
 }) {
   const qc = useQueryClient();
@@ -142,7 +151,7 @@ export function useAttachments({
 
   /** The file's bytes, as a File to hand to the share sheet: the copy kept here, else S3. */
   async function asFile(file: FileMeta): Promise<File> {
-    if (!vaultId) throw new Error('No vault is open.');
+    if (!vaultId) throw new Error('No library is open.');
     const kept =
       engine && held.has(file.id)
         ? await engine.localFile(vaultId, file.id).catch(() => undefined)
@@ -165,19 +174,25 @@ export function useAttachments({
     void engine?.applyFiles(vaultId, fn);
   }
 
-  /** Upload one file into the open note's folder, then refresh so the new embed resolves. */
-  async function upload(file: File, name: string, onProgress: (f: number) => void) {
-    if (!vaultId) throw new Error('No vault is open.');
+  /**
+   * Upload one file into `folder` (default: the open note's folder, or Files/ when that is
+   * the top level or nothing is open), then refresh so a new embed resolves.
+   */
+  async function upload(
+    file: File,
+    name: string,
+    onProgress: (f: number) => void,
+    folder = uploadFolder(folderRef.current),
+  ) {
+    if (!vaultId) throw new Error('No library is open.');
     if (offlineRef.current) throw new Error('Uploads aren’t available offline.');
-    const stored = await uploadFile(api, vaultId, file, {
-      name,
-      onProgress,
-      folder: folderRef.current,
-    });
+    const stored = await uploadFile(api, vaultId, file, { name, onProgress, folder });
     changed(
       (fs) => [...fs.filter((f) => f.id !== stored.id), treeFileOf(stored)],
       (fs) => [...fs.filter((f) => f.id !== stored.id), stored],
     );
+    // A folder the upload created (Files/) joins the tree.
+    void qc.invalidateQueries({ queryKey: ['tree', vaultId] });
     return stored;
   }
 
@@ -218,6 +233,36 @@ export function useAttachments({
     input.click();
   }
 
+  /** The folder menu's "Upload here…": pick files and upload them into `folder`. */
+  function uploadTo(folder: string) {
+    if (!vaultId || !canEdit || offline) return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.addEventListener('change', () => {
+      const picked = [...(input.files ?? [])];
+      if (picked.length) void uploadAll(picked, folder);
+    });
+    input.click();
+  }
+
+  async function uploadAll(picked: File[], folder: string) {
+    const where = folderLabel(folder);
+    let done = 0;
+    for (const file of picked) {
+      try {
+        await upload(file, file.name, () => {}, folder);
+        done++;
+      } catch (e) {
+        notify(
+          `“${file.name || 'File'}” wasn’t uploaded. ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    }
+    if (done === 1 && picked.length === 1) notify(`Uploaded “${picked[0]?.name}” to ${where}.`);
+    else if (done > 0) notify(`Uploaded ${done} of ${picked.length} files to ${where}.`);
+  }
+
   async function remove(file: FileMeta) {
     if (!vaultId) return;
     await api.deleteFile(vaultId, file.id);
@@ -236,10 +281,17 @@ export function useAttachments({
     );
   }
 
-  /** M11b: move to another folder ('' = root). Throws PathTakenError / NotFoundError. */
+  /**
+   * M11b: move to another folder, never the top level; Files/ (the picker's choice when the
+   * vault has no folder) is created if missing. Throws PathTakenError / NotFoundError.
+   */
   async function move(file: FileMeta, folder: string): Promise<FileMeta> {
-    if (!vaultId) throw new Error('No vault is open.');
-    const meta = await api.moveFile(vaultId, file.id, folder);
+    if (!vaultId) throw new Error('No library is open.');
+    const write = () => api.moveFile(vaultId, file.id, folder);
+    const meta =
+      pathKey(folder) === pathKey(FILES_FOLDER)
+        ? await inFolder(api, vaultId, folder, write)
+        : await write();
     changed(
       (fs) => fs.map((f) => (f.id === meta.id ? treeFileOf(meta) : f)),
       (fs) => fs.map((f) => (f.id === meta.id ? meta : f)),
@@ -252,7 +304,7 @@ export function useAttachments({
     if (!engine || !vaultId) return;
     const next = togglePin(pinned, folder);
     const adding = next.length > pinned.length;
-    const where = folder ? `“${folder}”` : 'this vault';
+    const where = folder ? `“${folder}”` : 'this library';
     if (adding) {
       const storage = typeof navigator === 'undefined' ? undefined : navigator.storage;
       const estimate = await storage?.estimate?.().catch(() => undefined);
@@ -297,6 +349,7 @@ export function useAttachments({
     filesError: offline ? null : filesQ.error,
     extensions,
     attach,
+    uploadTo,
     open,
     asFile,
     remove,

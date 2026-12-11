@@ -458,11 +458,11 @@ void main() {
     }
     await tester.tapAt(const Offset(5, 5));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Vault menu'));
+    await tester.tap(find.byTooltip('Library menu'));
     await tester.pumpAndSettle();
     expect(find.text('Tasks'), findsOneWidget);
     expect(find.text('Trash'), findsOneWidget);
-    expect(find.text('Export vault'), findsOneWidget);
+    expect(find.text('Export library'), findsOneWidget);
     expect(find.text('Import zip…'), findsNothing);
     await tester.tapAt(const Offset(5, 5));
     await tester.pumpAndSettle();

@@ -60,7 +60,7 @@ describe('folders of files', () => {
     ).toEqual(['', 'Art', 'Trip']);
   });
   it('labels the root', () => {
-    expect(folderLabel('')).toBe('Vault root');
+    expect(folderLabel('')).toBe('Library root');
     expect(folderLabel('Trip/Day 1')).toBe('Trip/Day 1');
   });
   it('a note’s folder from its path', () => {
@@ -76,7 +76,7 @@ describe('move errors', () => {
       '“Trip” already has a file named “a.png”.',
     );
     expect(moveErrorText(new PathTakenError(409, 'path_taken'), 'a.png', '')).toBe(
-      'The vault root already has a file named “a.png”.',
+      'The library root already has a file named “a.png”.',
     );
     expect(moveErrorText(new NotFoundError(404, 'folder_not_found'), 'a.png', 'Trip')).toBe(
       'The folder “Trip” no longer exists.',

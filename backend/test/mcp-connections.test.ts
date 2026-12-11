@@ -30,7 +30,7 @@ const conn = (id: string, sub = 'u1') => w.table.get(`USER#${sub}`, `MCPCONN#${i
 
 describe('MCP connection approval', () => {
   it('an unknown connection becomes pending and tools explain how to approve it', async () => {
-    const res = await callAs('jti-new', 'list_vaults', {});
+    const res = await callAs('jti-new', 'list_libraries', {});
     expect(res.isError).toBe(true);
     expect(res.text).toMatch(/approv/i);
     expect(res.text).toMatch(/Settings → Claude connections/);
@@ -38,9 +38,9 @@ describe('MCP connection approval', () => {
   });
 
   it('a pending connection keeps being refused and is not duplicated', async () => {
-    await callAs('jti-p', 'list_vaults', {});
+    await callAs('jti-p', 'list_libraries', {});
     now = new Date(T0.getTime() + 10 * MIN);
-    const res = await callAs('jti-p', 'list_vaults', {});
+    const res = await callAs('jti-p', 'list_libraries', {});
     expect(res.isError).toBe(true);
     expect(res.text).toMatch(/waiting for your approval/);
     expect(conns()).toHaveLength(1);
@@ -48,42 +48,42 @@ describe('MCP connection approval', () => {
   });
 
   it('a refused call runs nothing (no note is created)', async () => {
-    const res = await callAs('jti-w', 'create_note', { vault: 'v1', path: 'x.md', body: 'hi' });
+    const res = await callAs('jti-w', 'create_note', { library: 'v1', path: 'x.md', body: 'hi' });
     expect(res.isError).toBe(true);
     expect(w.table.all().filter((i) => String(i.SK).startsWith('NOTE#'))).toHaveLength(0);
   });
 
   it('an approved connection works and records lastUsedAt at most every 5 minutes', async () => {
-    await callAs('jti-a', 'list_vaults', {});
+    await callAs('jti-a', 'list_libraries', {});
     await repo.approve('u1', 'jti-a', T0);
-    const res = await callAs('jti-a', 'list_vaults', {});
+    const res = await callAs('jti-a', 'list_libraries', {});
     expect(res.isError).toBe(false);
-    expect(JSON.parse(res.text).vaults[0].id).toBe('v1');
+    expect(JSON.parse(res.text).libraries[0].id).toBe('v1');
     expect(conn('jti-a')?.lastUsedAt).toBe(T0.toISOString());
     now = new Date(T0.getTime() + 2 * MIN);
-    await callAs('jti-a', 'list_vaults', {});
+    await callAs('jti-a', 'list_libraries', {});
     expect(conn('jti-a')?.lastUsedAt).toBe(T0.toISOString());
     now = new Date(T0.getTime() + 6 * MIN);
-    await callAs('jti-a', 'list_vaults', {});
+    await callAs('jti-a', 'list_libraries', {});
     expect(conn('jti-a')?.lastUsedAt).toBe(now.toISOString());
   });
 
   it('a lastUsedAt write failure does not fail the tool', async () => {
-    await callAs('jti-f', 'list_vaults', {});
+    await callAs('jti-f', 'list_libraries', {});
     await repo.approve('u1', 'jti-f', T0);
     w.table.failWhen = (cmd, input) =>
       cmd === 'Update' && String(input.UpdateExpression).includes('lastUsedAt')
         ? new Error('boom')
         : undefined;
-    const res = await callAs('jti-f', 'list_vaults', {});
+    const res = await callAs('jti-f', 'list_libraries', {});
     expect(res.isError).toBe(false);
   });
 
   it('a revoked connection is refused with re-connect instructions', async () => {
-    await callAs('jti-r', 'list_vaults', {});
+    await callAs('jti-r', 'list_libraries', {});
     await repo.approve('u1', 'jti-r', T0);
     await repo.revoke('u1', 'jti-r', T0);
-    const res = await callAs('jti-r', 'list_vaults', {});
+    const res = await callAs('jti-r', 'list_libraries', {});
     expect(res.isError).toBe(true);
     expect(res.text).toMatch(/revoked/);
     expect(res.text).toMatch(/re-add the connector/);
@@ -91,15 +91,15 @@ describe('MCP connection approval', () => {
   });
 
   it('a token without origin_jti cannot be verified; nothing is stored', async () => {
-    const res = await callAs(null, 'list_vaults', {});
+    const res = await callAs(null, 'list_libraries', {});
     expect(res.isError).toBe(true);
     expect(res.text).toMatch(/can't be verified/);
     expect(conns()).toHaveLength(0);
   });
 
   it('more than 10 pending connections are refused without storing another', async () => {
-    for (let i = 0; i < 10; i++) await callAs(`jti-${i}`, 'list_vaults', {});
-    const res = await callAs('jti-10', 'list_vaults', {});
+    for (let i = 0; i < 10; i++) await callAs(`jti-${i}`, 'list_libraries', {});
+    const res = await callAs('jti-10', 'list_libraries', {});
     expect(res.isError).toBe(true);
     expect(res.text).toMatch(/too many connections are waiting for approval/);
     expect(res.text).toMatch(/revoke the ones you don't recognise/);
@@ -107,27 +107,27 @@ describe('MCP connection approval', () => {
   });
 
   it('an expired pending connection is re-armed by its next call', async () => {
-    await callAs('jti-e', 'list_vaults', {});
+    await callAs('jti-e', 'list_libraries', {});
     now = new Date(T0.getTime() + 25 * 60 * MIN);
-    const res = await callAs('jti-e', 'list_vaults', {});
+    const res = await callAs('jti-e', 'list_libraries', {});
     expect(res.isError).toBe(true);
     expect(conn('jti-e')?.createdAt).toBe(now.toISOString());
     await repo.approve('u1', 'jti-e', now);
-    expect((await callAs('jti-e', 'list_vaults', {})).isError).toBe(false);
+    expect((await callAs('jti-e', 'list_libraries', {})).isError).toBe(false);
   });
 
   it('a deleted account gets the account_deleted text and no pending connection', async () => {
     w.table.put({ PK: 'USER#u1', SK: 'DELETED', at: 'x' });
-    const res = await callAs('jti-d', 'list_vaults', {});
+    const res = await callAs('jti-d', 'list_libraries', {});
     expect(res.isError).toBe(true);
     expect(res.text).toMatch(/account has been deleted/);
     expect(conns()).toHaveLength(0);
   });
 
   it('connections are per user', async () => {
-    await callAs('shared', 'list_vaults', {}, 'u1');
+    await callAs('shared', 'list_libraries', {}, 'u1');
     await repo.approve('u1', 'shared', T0);
-    const res = await callAs('shared', 'list_vaults', {}, 'u2');
+    const res = await callAs('shared', 'list_libraries', {}, 'u2');
     expect(res.isError).toBe(true);
     expect(conn('shared', 'u2')?.status).toBe('pending');
   });
@@ -153,7 +153,7 @@ describe('MCP connection approval', () => {
   });
 
   it("the harness's tool() runs as an approved connection", async () => {
-    const res = await tool('list_vaults', {});
+    const res = await tool('list_libraries', {});
     expect(res.isError).toBe(false);
     expect(conn('conn-u1')?.status).toBe('approved');
   });

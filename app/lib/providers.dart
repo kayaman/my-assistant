@@ -156,7 +156,7 @@ class TreeNotifier extends AsyncNotifier<Tree> {
   }
 }
 
-/// A vault's attachments, shared by the Files screen and note embeds (`![[name]]`), so an
+/// A vault's attachments, shared by the tree, uploads and note embeds (`![[name]]`), so an
 /// upload or delete refreshes both; invalidate after either.
 final filesProvider = FutureProvider.autoDispose.family<List<FileMeta>, String>(
   (ref, vaultId) => ref.watch(apiProvider).listFiles(vaultId),

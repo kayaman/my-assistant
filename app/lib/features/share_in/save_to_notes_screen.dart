@@ -14,7 +14,7 @@ import '../../core/notetext.dart';
 import '../../core/paths.dart';
 import '../../providers.dart';
 import '../../settings/app_settings.dart';
-import '../files/files_screen.dart' show checkFileSize, cleanFileName, contentTypeFor;
+import '../files/file_utils.dart' show checkFileSize, cleanFileName, contentTypeFor, inFolder;
 import 'incoming_share.dart';
 
 const inboxFolder = 'Inbox';
@@ -105,8 +105,13 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
       final name = numberedFileName(base, n);
       if (takenNames.contains(name.toLowerCase())) continue;
       try {
-        // At the vault root: its embeds resolve from any folder (and the inbox may not exist).
-        final meta = await api.uploadFile(vaultId, name, type, bytes.length, () => Stream.value(bytes));
+        // Into Inbox/ beside the note (created if missing): files never sit at the top level.
+        final meta = await inFolder(
+          api,
+          vaultId,
+          inboxFolder,
+          () => api.uploadFile(vaultId, name, type, bytes.length, () => Stream.value(bytes), folder: inboxFolder),
+        );
         takenNames.add(meta.name.toLowerCase());
         return meta.name;
       } on PathTakenException {
@@ -141,7 +146,7 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
       if (widget.share.images.isNotEmpty) {
         final taken = {
           for (final f in await api.listFiles(vaultId))
-            if (f.folder.isEmpty) f.name.toLowerCase(),
+            if (pathKey(f.folder) == pathKey(inboxFolder)) f.name.toLowerCase(),
         };
         for (final img in widget.share.images) {
           names.add(await _upload(api, vaultId, img, taken));
@@ -188,7 +193,7 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
           ? const Center(
               child: Padding(
                 padding: EdgeInsets.all(24),
-                child: Text('You have no vault you can write to. Create one first, or ask for editor access.',
+                child: Text('You have no library you can write to. Create one first, or ask for editor access.',
                     textAlign: TextAlign.center),
               ),
             )
@@ -198,7 +203,7 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
                 DropdownButtonFormField<String>(
                   key: const Key('share-vault'),
                   initialValue: _vaultId,
-                  decoration: const InputDecoration(labelText: 'Vault'),
+                  decoration: const InputDecoration(labelText: 'Library'),
                   items: [for (final v in _writable) DropdownMenuItem(value: v.id, child: Text(v.name))],
                   onChanged: _busy ? null : (id) => setState(() => _vaultId = id),
                 ),

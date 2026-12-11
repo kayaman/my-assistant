@@ -124,7 +124,7 @@ describe('PromptLibrary', () => {
     const buttons = [...host.querySelectorAll<HTMLButtonElement>('.prompt-empty button')];
     expect(buttons.map((b) => b.textContent)).toEqual(['New prompt', 'Go to a note']);
     expect(text(host.querySelector('.prompt-empty .prompt-notes'))).toContain(
-      '7 notes in this vault',
+      '7 notes in this library',
     );
     await act(async () => buttons[1]?.click());
     expect(p.onGoToNote).toHaveBeenCalled();

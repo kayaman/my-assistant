@@ -1,9 +1,10 @@
 /**
  * Attachment upload: POST /files (presigned S3 POST) -> multipart POST straight to S3 ->
  * POST /complete. Name collisions retry as "name (1).ext", "name (2).ext", ...
+ * Every file lives in a folder (no file at the top level); a missing one is created first.
  */
 import { type FileMeta, MAX_FILE_BYTES } from '@notes/core';
-import { type Api, PathTakenError } from '../api';
+import { type Api, ApiError, PathTakenError } from '../api';
 
 export const MAX_FILE_NAME = 200;
 const MAX_SUFFIX = 50;
@@ -117,17 +118,37 @@ export function setUploadTransport(t: UploadTransport): void {
 }
 export const getUploadTransport = (): UploadTransport => defaultTransport;
 
+/**
+ * Runs `write`, which puts a file into `folder`; when the server answers that the folder
+ * doesn't exist (404 folder_not_found), creates it and runs `write` once more. So the first
+ * upload into Files/ (uploadFolder() in core) creates that folder.
+ */
+export async function inFolder<T>(
+  api: Pick<Api, 'createFolder'>,
+  vaultId: string,
+  folder: string,
+  write: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await write();
+  } catch (e) {
+    if (!(e instanceof ApiError && e.code === 'folder_not_found')) throw e;
+  }
+  await api.createFolder(vaultId, { path: folder });
+  return write();
+}
+
 export async function uploadFile(
   api: Api,
   vaultId: string,
   file: File,
   opts: {
     name?: string;
-    /** M11b: the folder to upload into ('' or missing = vault root). */
-    folder?: string;
+    /** The folder to upload into (created if missing); never '' (no file at the top level). */
+    folder: string;
     transport?: UploadTransport;
     onProgress?: (f: number) => void;
-  } = {},
+  },
 ): Promise<FileMeta> {
   const tooBig = checkFileSize(file);
   if (tooBig) throw new Error(tooBig);
@@ -138,12 +159,14 @@ export async function uploadFile(
   for (let n = 0; ; n++) {
     let created: Awaited<ReturnType<Api['createFile']>>;
     try {
-      created = await api.createFile(vaultId, {
-        name: withSuffix(base, n),
-        size: file.size,
-        contentType,
-        ...(opts.folder ? { folder: opts.folder } : {}),
-      });
+      created = await inFolder(api, vaultId, opts.folder, () =>
+        api.createFile(vaultId, {
+          name: withSuffix(base, n),
+          size: file.size,
+          contentType,
+          folder: opts.folder,
+        }),
+      );
     } catch (e) {
       if (e instanceof PathTakenError && n < MAX_SUFFIX) continue;
       throw e;

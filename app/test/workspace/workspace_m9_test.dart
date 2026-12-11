@@ -269,7 +269,7 @@ void main() {
     await tester.tap(find.text('Ideas').first);
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('note-editor')), '# Ideas\n- [ ] first\n- [x] second\nmore');
-    await tester.tap(find.byTooltip('Vault menu'));
+    await tester.tap(find.byTooltip('Library menu'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Tasks'));
     await tester.pumpAndSettle();

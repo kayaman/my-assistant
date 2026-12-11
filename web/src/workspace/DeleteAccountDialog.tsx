@@ -84,7 +84,7 @@ export function DeleteAccountForm({
         {owned.length > 0 ? (
           <>
             <p>
-              These vaults you own will be deleted for everyone who has access, with all their
+              These libraries you own will be deleted for everyone who has access, with all their
               notes, history and files:
             </p>
             <ul>
@@ -94,11 +94,11 @@ export function DeleteAccountForm({
             </ul>
           </>
         ) : (
-          <p>You don’t own any vaults, so none will be deleted.</p>
+          <p>You don’t own any libraries, so none will be deleted.</p>
         )}
         {left.length > 0 && (
           <>
-            <p>You’ll be removed from these shared vaults; they stay with their owners:</p>
+            <p>You’ll be removed from these shared libraries; they stay with their owners:</p>
             <ul>
               {left.map((v) => (
                 <li key={v.id}>{v.name}</li>

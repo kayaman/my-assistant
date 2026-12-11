@@ -197,6 +197,20 @@ describe('ImportFn: happy path', () => {
     expect(jobItem()?.stats).toEqual({ notes: 1, files: 0, skipped: 8, renamed: 0 });
   });
 
+  it('top-level entries go into Files/ (created): no file sits at the top level', async () => {
+    zipBytes = await makeZip([
+      ['n.md', '![[cat.png]]'],
+      ['cat.png', 'CAT'],
+    ]);
+    expect(await run()).toBe('done');
+    expect(files()).toEqual({
+      'Files/cat.png': { status: 'ready', type: 'image/png', bytes: 'CAT' },
+    });
+    expect(table.get('VAULT#v1', 'FOLDER#files')).toMatchObject({ path: 'Files' });
+    // The only cat.png in the vault: the embed still finds it.
+    expect(notes()['n.md']).toBe('![[cat.png]]');
+  });
+
   it('backslash paths are normalized', async () => {
     zipBytes = patchName(await makeZip([['a_b/c.md', 'c']]), 'a_b/c.md', 'a\\b\\c.md');
     expect(await run()).toBe('done');
@@ -242,7 +256,7 @@ describe('ImportFn: conflicts', () => {
   });
 
   it('a taken attachment name is renamed in its folder and the embeds follow it', async () => {
-    existingFile('cat.png');
+    existingFile('cat.png', 'Files');
     zipBytes = await makeZip([
       ['n.md', 'a ![[cat.png]] b ![[Cat.png|200]] c ![[/cat.png#x]] d [[cat.png]] e ![[dog.png]]'],
       ['cat.png', 'NEWCAT'],
@@ -250,11 +264,11 @@ describe('ImportFn: conflicts', () => {
     ]);
     expect(await run()).toBe('done');
     expect(imported()).toEqual({
-      'cat (imported).png': { status: 'ready', type: 'image/png', bytes: 'NEWCAT' },
-      'dog.png': { status: 'ready', type: 'image/png', bytes: 'DOG' },
+      'Files/cat (imported).png': { status: 'ready', type: 'image/png', bytes: 'NEWCAT' },
+      'Files/dog.png': { status: 'ready', type: 'image/png', bytes: 'DOG' },
     });
     expect(notes()['n.md']).toBe(
-      'a ![[cat (imported).png]] b ![[cat (imported).png|200]] c ![[cat (imported).png#x]] d [[cat.png]] e ![[dog.png]]',
+      'a ![[Files/cat (imported).png]] b ![[Files/cat (imported).png|200]] c ![[Files/cat (imported).png#x]] d [[cat.png]] e ![[dog.png]]',
     );
     expect(jobItem()?.stats).toEqual({ notes: 1, files: 2, skipped: 0, renamed: 1 });
   });
@@ -299,7 +313,7 @@ describe('ImportFn: conflicts', () => {
     expect(Object.keys(files()).sort()).toEqual(['a/x.png', 'b/x.png']);
   });
 
-  it("top-level attachments/ goes to the root; embeds of 'attachments/<name>' follow", async () => {
+  it("top-level attachments/ goes to Files/; embeds of 'attachments/<name>' follow", async () => {
     zipBytes = await makeZip([
       ['Trip/a.md', '![[pic.png]] ![[attachments/pic.png]] ![[Attachments/sub/deep.png]]'],
       ['attachments/pic.png', 'PIC'],
@@ -308,15 +322,15 @@ describe('ImportFn: conflicts', () => {
     ]);
     expect(await run()).toBe('done');
     expect(files()).toEqual({
-      'pic.png': { status: 'ready', type: 'image/png', bytes: 'PIC' },
+      'Files/pic.png': { status: 'ready', type: 'image/png', bytes: 'PIC' },
       'sub/deep.png': { status: 'ready', type: 'image/png', bytes: 'DEEP' },
       'Trip/attachments/local.png': { status: 'ready', type: 'image/png', bytes: 'LOCAL' },
     });
     expect(table.get('VAULT#v1', 'FOLDER#attachments')).toBeUndefined();
-    expect(notes()['Trip/a.md']).toBe('![[pic.png]] ![[pic.png]] ![[sub/deep.png]]');
+    expect(notes()['Trip/a.md']).toBe('![[pic.png]] ![[Files/pic.png]] ![[sub/deep.png]]');
   });
 
-  it('a vault export round-trips: folder files and root files under attachments/', async () => {
+  it('a vault export round-trips: folder files, and root files under attachments/ into Files/', async () => {
     zipBytes = await makeZip([
       ['Trip/plan.md', '![[photo.jpg]] ![[logo.png]]'],
       ['Trip/photo.jpg', 'TRIP'],
@@ -324,7 +338,11 @@ describe('ImportFn: conflicts', () => {
       ['attachments/logo.png', 'LOGO'],
     ]);
     expect(await run()).toBe('done');
-    expect(Object.keys(files()).sort()).toEqual(['Trip/photo.jpg', 'logo.png', 'photo.jpg']);
+    expect(Object.keys(files()).sort()).toEqual([
+      'Files/logo.png',
+      'Files/photo.jpg',
+      'Trip/photo.jpg',
+    ]);
     expect(notes()['Trip/plan.md']).toBe('![[photo.jpg]] ![[logo.png]]');
     expect(jobItem()?.stats).toEqual({ notes: 1, files: 3, skipped: 0, renamed: 0 });
   });

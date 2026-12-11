@@ -4,6 +4,7 @@
  * out blob: URLs for what was "uploaded".
  */
 import {
+  FILES_FOLDER,
   type FileMeta,
   isUnderFolder,
   MAX_FILE_BYTES,
@@ -57,8 +58,9 @@ const taken = (vaultId: string, folder: string, name: string, except?: string) =
   );
 
 /**
- * The folder a request names, spelled as the vault has it; '' for the root, undefined when
- * it doesn't exist (or isn't a valid path).
+ * The folder a request names, spelled as the vault has it; '' for the root (missing too),
+ * undefined when it doesn't exist (or isn't a valid path). Writes refuse '' with 400
+ * folder_required: no file sits at the top level.
  */
 function resolveFolder(raw: unknown, folders: FolderLookup): string | undefined {
   if (raw === undefined || raw === null) return '';
@@ -164,12 +166,21 @@ export const fileTrash = {
       deletedBy: t.deletedBy,
       expiresAt: t.expiresAt,
     })),
-  /** Back into its folder, or the root when that folder is gone (M11b). */
-  restore(vaultId: string, id: string, folders: FolderLookup): FileMeta | undefined {
+  /**
+   * Back into its folder, or FILES_FOLDER (made by `mkdir`, which returns it as stored) when
+   * that folder is gone or the file was trashed from the top level.
+   */
+  restore(
+    vaultId: string,
+    id: string,
+    folders: FolderLookup,
+    mkdir: (path: string) => string,
+  ): FileMeta | undefined {
     const t = trashOf(vaultId).get(id);
     if (!t) return undefined;
     const files = filesOf(vaultId);
-    const folder = folderOf(t.meta) ? (folders(folderOf(t.meta)) ?? '') : '';
+    const folder =
+      (folderOf(t.meta) ? folders(folderOf(t.meta)) : undefined) ?? mkdir(FILES_FOLDER);
     let n = 0;
     while (taken(vaultId, folder, restoredName(t.meta.name, n))) n++;
     trashOf(vaultId).delete(id);
@@ -256,6 +267,7 @@ export async function handleFiles(
     }
     if (size > MAX_FILE_BYTES) return err(413, 'too_large');
     const folder = resolveFolder(body.folder, folders);
+    if (folder === '') return err(400, 'folder_required');
     if (folder === undefined) return err(404, 'folder_not_found');
     if (taken(vaultId, folder, name)) return err(409, 'path_taken');
     const meta: FileMeta = {
@@ -290,6 +302,7 @@ export async function handleFiles(
   if (!sub && method === 'PATCH') {
     // M11b: move to another folder.
     const folder = resolveFolder(body.folder ?? '', folders);
+    if (folder === '') return err(400, 'folder_required');
     if (folder === undefined) return err(404, 'folder_not_found');
     if (taken(vaultId, folder, f.meta.name, id)) return err(409, 'path_taken');
     f.meta = { ...f.meta, folder };

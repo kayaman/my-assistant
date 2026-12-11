@@ -7,8 +7,18 @@ import {
   folderContents,
   isPromptPath,
   NEW_PROMPT_BODY,
+  NEW_SKILL_BODY,
+  NEW_SKILL_DESCRIPTION,
   PROMPTS_FOLDER,
+  pathKey,
   roleAtLeast,
+  SKILL_FILE,
+  SKILLS_FOLDER,
+  skillDirOf,
+  skillFiles,
+  skillFolderDir,
+  skillName,
+  skillNote,
   titleFromPath,
   trailActivate,
   trailClose,
@@ -22,7 +32,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, PathTakenError } from '../api';
 import type { AutosaveStatus } from '../autosave';
 import { bodyFromTemplate, planDaily } from '../daily';
-import { downloadItems, downloadMarkdown, downloadZip, printNote } from '../download';
+import {
+  downloadItems,
+  downloadMarkdown,
+  downloadSkillZip,
+  downloadZip,
+  printNote,
+} from '../download';
 import type { LinkContext } from '../editor/livePreview';
 import { folderLabel, moveErrorText, noteFolderOf } from '../files/fileList';
 import { fileMenuItems } from '../files/fileMenu';
@@ -76,6 +92,7 @@ import { QuickSwitcher } from './QuickSwitcher';
 import { SettingsDialog } from './SettingsDialog';
 import { INBOX, ShareTargetForm } from './ShareTarget';
 import { Sidebar, vaultMenuItems } from './Sidebar';
+import { SkillLibraryView } from './SkillLibrary';
 import { TasksView } from './TasksView';
 import { ExportDialog, ImportDialog } from './TransferDialog';
 import { TrashView } from './TrashView';
@@ -108,6 +125,7 @@ type Dialog =
   | { kind: 'newVault' }
   | { kind: 'renameVault' }
   | { kind: 'newFolder'; parent: string }
+  | { kind: 'newSkill' }
   | { kind: 'deleteFolder'; path: string }
   | { kind: 'move' }
   /** M12 "Move to folder…" for a note, an attachment (M11b) or a folder. */
@@ -785,7 +803,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         return;
       }
       if (!canEdit) {
-        setToast('There’s no daily note for today, and this vault is read-only for you.');
+        setToast('There’s no daily note for today, and this library is read-only for you.');
         return;
       }
       const tpl = plan.templatePath
@@ -964,7 +982,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     const how: Placement = from >= 0 ? { from, ...opts } : opts;
     if (hit) openNote(hit.id, how);
     else if (canEdit) void createNoteAt(newNotePathFor(raw), '', false, how).catch(alertError);
-    else setToast('That note doesn’t exist, and this vault is read-only for you.');
+    else setToast('That note doesn’t exist, and this library is read-only for you.');
   };
   const showTag = (t: string) => {
     setTagFilter(t);
@@ -1075,6 +1093,30 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const noteFolder = noteFolderOf(path);
   /** A new prompt: beside the open one when it is a prompt, else at the top of Prompts/. */
   const newPrompt = () => newNote(isPromptPath(`${noteFolder}/x`) ? noteFolder : PROMPTS_FOLDER);
+  /** A new skill: asks for its name, then Skills/<name>/SKILL.md from the starter text. */
+  const newSkill = () => setDialog({ kind: 'newSkill' });
+  /** "Download for Claude (.zip)" of the skill in folder `Skills/<dir>` (or of `dir`). */
+  const downloadSkill = (dirOrFolder: string) => {
+    const tree = treeQ.data;
+    if (!vaultId || !tree) return;
+    const key = pathKey(skillFolderDir(dirOrFolder) ?? dirOrFolder);
+    const skill = tree.notes.find((n) => {
+      const d = skillDirOf(n.path);
+      return d !== undefined && pathKey(d) === key;
+    });
+    const dir = skill && skillDirOf(skill.path);
+    if (!skill || !dir) {
+      errorToast(`There is no ${SKILL_FILE} in that folder.`);
+      return;
+    }
+    void downloadSkillZip({
+      dir,
+      skillId: skill.id,
+      files: skillFiles(dir, tree),
+      readNote: (id) => loadBody(vaultId, id),
+      fileUrl: signedUrl,
+    }).catch((e) => errorToast(`Couldn’t download the skill. ${errText(e)}`));
+  };
   const noteActions = noteId
     ? [
         ...(canEdit
@@ -1215,6 +1257,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       vaultCount: me.vaults.length,
       newNote: () => newNote(noteFolder),
       newPrompt,
+      newSkill,
+      skills: () => goView('skills'),
       newFolder: () => setDialog({ kind: 'newFolder', parent: noteFolder }),
       daily: () => void dailyRef.current(),
       rename: () => setDialog({ kind: 'move' }),
@@ -1351,6 +1395,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       onDaily={() => void openDaily()}
       onExport={() => setDialog({ kind: 'export' })}
       onDownloadFolder={(folder) => setDialog({ kind: 'export', folder })}
+      onDownloadSkill={downloadSkill}
       onOpenFile={(t) => {
         const f = files.files?.find((x) => x.id === t.id);
         if (f) void files.open(f, false);
@@ -1381,6 +1426,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       pinFor={files.pinFor}
       onMoveItem={(item) => setDialog({ kind: 'moveTo', item })}
       onRenameFolder={(p) => setDialog({ kind: 'renameFolder', path: p })}
+      onUploadTo={canEdit ? files.uploadTo : undefined}
       onDropItem={(item, folder) =>
         void moveItemTo(item, folder)
           .then((err) => err && errorToast(err))
@@ -1659,9 +1705,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             />
           ) : me.vaults.length === 0 ? (
             <EmptyState
-              title="Create your first vault"
-              text="A vault holds your notes and folders. You can share it with others later."
-              action="New vault"
+              title="Create your first library"
+              text="A library holds your notes and folders. You can share it with others later."
+              action="New library"
               onAction={() => setDialog({ kind: 'newVault' })}
             />
           ) : !vaultId ? null : view === 'trash' ? (
@@ -1677,6 +1723,22 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             </div>
           ) : view === 'prompts' ? (
             <div className="solo">{library}</div>
+          ) : view === 'skills' ? (
+            <div className="solo">
+              {treeQ.data ? (
+                <SkillLibraryView
+                  vaultId={vaultId}
+                  vaultName={vault?.name ?? ''}
+                  tree={treeQ.data}
+                  engine={engine}
+                  canEdit={canEdit}
+                  offline={offline}
+                  onOpen={(id) => openNote(id)}
+                  onNewSkill={newSkill}
+                  onDownload={(r) => downloadSkill(r.dir)}
+                />
+              ) : null}
+            </div>
           ) : view === 'tasks' ? (
             <div className="solo">
               <TasksView
@@ -1761,9 +1823,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'newVault' && (
           <PromptDialog
-            title="New vault"
-            label="Vault name"
-            submitLabel="Create vault"
+            title="New library"
+            label="Library name"
+            submitLabel="Create library"
             onClose={close}
             onSubmit={async (name) => {
               const v = await api.createVault({ name });
@@ -1776,8 +1838,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'renameVault' && vault && (
           <PromptDialog
-            title="Rename vault"
-            label="Vault name"
+            title="Rename library"
+            label="Library name"
             initial={vault.name}
             submitLabel="Rename"
             onClose={close}
@@ -1785,6 +1847,29 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               const v = await api.renameVault(vault.id, { name });
               qc.setQueryData<Me>(['me'], (m) =>
                 m ? { ...m, vaults: m.vaults.map((x) => (x.id === v.id ? v : x)) } : m,
+              );
+              close();
+              return undefined;
+            }}
+          />
+        )}
+        {dialog?.kind === 'newSkill' && vaultId && (
+          <PromptDialog
+            title="New skill"
+            label="Skill name"
+            hint="Lowercase letters, digits and hyphens, like cover-letters: Claude knows the skill by it."
+            submitLabel="Create skill"
+            onClose={close}
+            onSubmit={async (typed) => {
+              const name = skillName(typed);
+              if (!name) return 'Use letters or digits in the name.';
+              const taken = (treeQ.data?.folders ?? []).some(
+                (f) => pathKey(f) === pathKey(`${SKILLS_FOLDER}/${name}`),
+              );
+              if (taken) return `There is already a skill folder “${name}”.`;
+              await createNoteAt(
+                `${SKILLS_FOLDER}/${name}/${SKILL_FILE}`,
+                skillNote(name, NEW_SKILL_DESCRIPTION, NEW_SKILL_BODY),
               );
               close();
               return undefined;
@@ -1866,7 +1951,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         {dialog?.kind === 'move' && path && (
           <PromptDialog
             title="Move or rename note"
-            label="Path in the vault"
+            label="Path in the library"
             initial={path.replace(/\.md$/, '')}
             hint="Change the folder part to move it, like Archive/2026/Plan."
             submitLabel="Move"
@@ -2023,7 +2108,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             notes={notes}
             offline={offline}
             onSaveVault={async (settings) => {
-              if (!vault) return 'No vault is open.';
+              if (!vault) return 'No library is open.';
               try {
                 const v = await api.renameVault(vault.id, { settings });
                 qc.setQueryData<Me>(['me'], (m) =>

@@ -148,7 +148,7 @@ describe('MCP over Streamable HTTP (stateless, JSON responses)', () => {
     expect(result.serverInfo).toMatchObject({ name: 'assistant', title: 'Assistant' });
     expect(result.capabilities.tools).toBeDefined();
     expect(result.instructions).toMatch(/expected_version/);
-    expect(result.instructions).toMatch(/vault/i);
+    expect(result.instructions).toMatch(/library/i);
   });
 
   for (const base64 of [false, true]) {

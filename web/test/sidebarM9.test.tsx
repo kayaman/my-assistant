@@ -175,7 +175,7 @@ describe('sidebar: keep attachments offline (M11b)', () => {
     ).toMatchObject({ checked: true, disabled: true, hint: 'Kept with “Trip”' });
     expect(pinItem({ state: { pinned: true, via: '' }, size: 5, onToggle: noop })).toMatchObject({
       disabled: true,
-      hint: 'Kept with the whole vault',
+      hint: 'Kept with the whole library',
     });
     expect(pinItem({ state: { pinned: true }, size: 0, onToggle: noop }, 'vault')).toMatchObject({
       label: 'Keep all attachments offline',

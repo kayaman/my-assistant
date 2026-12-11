@@ -120,14 +120,14 @@ export function VaultSettingsForm({
         setMsg(err ? { error: err } : { ok: 'Saved.' });
       }}
     >
-      <h3 id="set-vault">“{vault.name}” vault</h3>
-      <p className="field-hint">These apply to everyone in this vault.</p>
+      <h3 id="set-vault">“{vault.name}” library</h3>
+      <p className="field-hint">These apply to everyone in this library.</p>
       <label className="field" htmlFor={ids.folder}>
         <span>Daily notes folder</span>
         <input
           id={ids.folder}
           value={s.dailyFolder}
-          placeholder="Vault root"
+          placeholder="Library root"
           autoComplete="off"
           onChange={(e) => set({ dailyFolder: e.target.value })}
         />
@@ -151,7 +151,7 @@ export function VaultSettingsForm({
         <input
           id={ids.tplFolder}
           value={s.templatesFolder}
-          placeholder="Vault root"
+          placeholder="Library root"
           autoComplete="off"
           onChange={(e) => set({ templatesFolder: e.target.value })}
         />
@@ -196,7 +196,7 @@ export function VaultSettingsForm({
           disabled={busy || offline}
           title={offline ? OFFLINE_HINT : undefined}
         >
-          Save vault settings
+          Save library settings
         </button>
       </div>
     </form>
