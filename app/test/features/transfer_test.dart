@@ -116,6 +116,6 @@ void main() {
   });
 
   test('a job already running gets a plain explanation', () {
-    expect(jobErrorText('job_running'), 'An export or import is already in progress in this vault. Try again in a few minutes.');
+    expect(jobErrorText('job_running'), 'An export or import is already in progress in this library. Try again in a few minutes.');
   });
 }

@@ -67,7 +67,7 @@ void main() {
     expect(find.byKey(const Key('prompt-field-company')), findsOneWidget);
     expect(find.byKey(const Key('prompt-field-role')), findsOneWidget);
     expect(find.text('cv.pdf'), findsOneWidget);
-    expect(find.text('gone.png (not in this vault)'), findsOneWidget);
+    expect(find.text('gone.png (not in this library)'), findsOneWidget);
     expect(find.text('0 of 2 filled, 2 files'), findsOneWidget);
   });
 

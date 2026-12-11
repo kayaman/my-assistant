@@ -160,7 +160,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
                 ? null
                 : widget.canEdit
                 ? 'Your notes and folders show up here.'
-                : 'Notes added to this vault show up here.',
+                : 'Notes added to this library show up here.',
             action: widget.canEdit && !widget.expandAll
                 ? FilledButton.tonalIcon(
                     key: const Key('new-note-tree-empty'),
@@ -203,7 +203,7 @@ class _NoteTreeViewState extends State<NoteTreeView> {
       key: Key('drop-root'),
       dense: true,
       leading: Icon(Icons.home_outlined, size: 20),
-      title: Text('Move to vault root'),
+      title: Text('Move to library root'),
     ),
   );
 

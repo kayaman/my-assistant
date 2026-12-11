@@ -347,7 +347,7 @@ class _Empty extends StatelessWidget {
           ),
           if (noteCount > 0) ...[
             const SizedBox(height: NotesTokens.space5),
-            Text('${_plural(noteCount, 'note')} in this vault.', style: theme.textTheme.bodySmall?.copyWith(color: t.muted)),
+            Text('${_plural(noteCount, 'note')} in this library.', style: theme.textTheme.bodySmall?.copyWith(color: t.muted)),
           ],
         ],
       ),

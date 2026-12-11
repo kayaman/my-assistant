@@ -130,7 +130,7 @@ void main() {
     await pump(tester);
     await moveTo(tester, 'b.png', 'Work');
     expect(find.text('Work already has a file named “b.png”.'), findsOneWidget);
-    await moveTo(tester, 'b.png', 'Vault root');
+    await moveTo(tester, 'b.png', 'Library root');
     expect(find.text('That folder no longer exists.'), findsOneWidget);
   });
 

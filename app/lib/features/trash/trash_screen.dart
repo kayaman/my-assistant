@@ -137,7 +137,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     final ok = await showConfirmDialog(
       context,
       title: 'Empty the trash?',
-      message: 'Everything in the trash will be deleted for good, for everyone in this vault.',
+      message: 'Everything in the trash will be deleted for good, for everyone in this library.',
       confirmLabel: 'Empty trash',
       danger: true,
     );

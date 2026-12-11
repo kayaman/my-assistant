@@ -315,7 +315,7 @@ void main() {
     expect(button('Search').onPressed, isNotNull);
     expect(button('Tasks').onPressed, isNull); // the rail says why
     // M11b: Files opens offline (the attachments kept on this device).
-    await tester.tap(find.byTooltip('Vault menu'));
+    await tester.tap(find.byTooltip('Library menu'));
     await tester.pumpAndSettle();
     expect(menuItem(tester, 'Files').enabled, isTrue);
     expect(menuItem(tester, 'Members').enabled, isFalse);
@@ -332,9 +332,9 @@ void main() {
     expect(tester.widget<PopupMenuItem<String>>(find.byKey(const Key('new-folder'))).enabled, isTrue);
     await closeMenu(tester);
 
-    await tester.tap(find.byTooltip('Vault menu'));
+    await tester.tap(find.byTooltip('Library menu'));
     await tester.pumpAndSettle();
-    for (final label in ['Tasks', 'Trash', 'Export vault', 'Import zip…']) {
+    for (final label in ['Tasks', 'Trash', 'Export library', 'Import zip…']) {
       expect(menuItem(tester, label).enabled, isFalse, reason: label);
     }
     await closeMenu(tester);

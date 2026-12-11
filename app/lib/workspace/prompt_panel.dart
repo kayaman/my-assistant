@@ -214,7 +214,7 @@ class _PromptPanelState extends ConsumerState<PromptPanel> {
                     Chip(
                       avatar: Icon(a.file == null ? Icons.link_off : Icons.attach_file, size: 16),
                       label: Text(
-                        a.file == null ? '${a.name} (not in this vault)' : a.name,
+                        a.file == null ? '${a.name} (not in this library)' : a.name,
                         style: a.file == null
                             ? TextStyle(color: scheme.error, decoration: TextDecoration.lineThrough)
                             : null,

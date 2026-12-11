@@ -50,7 +50,7 @@ String? checkImportSize(int size) {
 String jobErrorText(String? code) => switch (code) {
       'invalid_archive' => 'That file isn’t a zip the server can read.',
       'import_too_large' => 'That zip is too large to import.',
-      'job_running' => 'An export or import is already in progress in this vault. Try again in a few minutes.',
+      'job_running' => 'An export or import is already in progress in this library. Try again in a few minutes.',
       null || '' => 'The job failed.',
       final c => 'The job failed ($c).',
     };

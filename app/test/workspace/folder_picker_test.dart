@@ -41,7 +41,7 @@ void main() {
     await open(tester, ['b', 'A', 'A/x']);
     expect(find.text('Move “X” to'), findsOneWidget);
     expect(shown(tester), ['', 'A', 'A/x', 'b']);
-    expect(find.text('Vault root'), findsOneWidget);
+    expect(find.text('Library root'), findsOneWidget);
     await tester.tap(find.text('A/x'));
     await tester.pumpAndSettle();
     expect(picked, 'A/x');
