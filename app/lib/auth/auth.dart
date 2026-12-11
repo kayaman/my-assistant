@@ -9,10 +9,10 @@
 class AppConfig {
   const AppConfig({required this.apiBase, required this.authDomain, required this.clientId, this.appleEnabled = false});
 
-  /// e.g. https://notes.magj.dev  (API lives under /api)
+  /// e.g. https://ai-assisted.dev  (API lives under /api)
   final String apiBase;
 
-  /// e.g. auth.notes.magj.dev
+  /// e.g. auth.ai-assisted.dev
   final String authDomain;
   final String clientId;
 
@@ -21,8 +21,8 @@ class AppConfig {
   final bool appleEnabled;
 
   static const fromEnvironment = AppConfig(
-    apiBase: String.fromEnvironment('API_BASE', defaultValue: 'https://notes.magj.dev'),
-    authDomain: String.fromEnvironment('AUTH_DOMAIN', defaultValue: 'auth.notes.magj.dev'),
+    apiBase: String.fromEnvironment('API_BASE', defaultValue: 'https://ai-assisted.dev'),
+    authDomain: String.fromEnvironment('AUTH_DOMAIN', defaultValue: 'auth.ai-assisted.dev'),
     // Public client id (no secret), not sensitive. Default: prod.
     clientId: String.fromEnvironment('CLIENT_ID', defaultValue: '5mfpaf9h9stuhvnviuga3vstv2'),
     appleEnabled: bool.fromEnvironment('APPLE_ENABLED'),

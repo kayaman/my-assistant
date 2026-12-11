@@ -17,7 +17,11 @@ export const HOSTS: Record<Stage, Hosts> = {
     zoneName: 'ai-assisted.dev',
     legacy: { domain: 'dev.notes.magj.dev', zoneName: 'magj.dev' },
   },
-  prod: { domain: 'notes.magj.dev', zoneName: 'magj.dev' },
+  prod: {
+    domain: 'ai-assisted.dev',
+    zoneName: 'ai-assisted.dev',
+    legacy: { domain: 'notes.magj.dev', zoneName: 'magj.dev' },
+  },
 };
 
 /** The stack's address props for a stage. */

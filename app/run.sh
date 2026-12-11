@@ -14,8 +14,8 @@ case "$env" in
     CLIENT_ID=1sv5jobhq9763svjh14niicru
     ;;
   prod)
-    API_BASE=https://notes.magj.dev
-    AUTH_DOMAIN=auth.notes.magj.dev
+    API_BASE=https://ai-assisted.dev
+    AUTH_DOMAIN=auth.ai-assisted.dev
     CLIENT_ID=5mfpaf9h9stuhvnviuga3vstv2
     ;;
   *)
