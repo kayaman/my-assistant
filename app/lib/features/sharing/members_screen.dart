@@ -24,17 +24,17 @@ String sharingError(Object e) {
   if (e is ApiException) {
     switch (e.code) {
       case 'already_member':
-        return 'That person already has access to this vault or has a pending invite.';
+        return 'That person already has access to this library or has a pending invite.';
       case 'owner_immutable':
-        return 'The vault owner’s access can’t be changed or removed.';
+        return 'The library owner’s access can’t be changed or removed.';
       case 'invalid_email':
         return 'That doesn’t look like an email address.';
       case 'member_not_found':
         return 'That person no longer has access. The list has been refreshed.';
       case 'busy':
-        return 'The vault is busy right now. Please try again.';
+        return 'The library is busy right now. Please try again.';
     }
-    if (e.status == 403) return 'Only the vault owner can manage who has access.';
+    if (e.status == 403) return 'Only the library owner can manage who has access.';
     return friendlyError(e);
   }
   return friendlyError(e);
@@ -81,7 +81,7 @@ class MembersScreen extends ConsumerWidget {
       context,
       m.status == 'invited'
           ? 'Invited ${m.email}. They’ll get access the first time they sign in.'
-          : '${m.name ?? m.email} can now open this vault.',
+          : '${m.name ?? m.email} can now open this library.',
     );
   }
 
@@ -118,9 +118,9 @@ class MembersScreen extends ConsumerWidget {
   Future<void> _leave(BuildContext context, WidgetRef ref, String myId) async {
     final ok = await _confirm(
       context,
-      'Leave vault?',
+      'Leave library?',
       'You’ll lose access to “${vault.name}”. To come back, the owner has to invite you again.',
-      'Leave vault',
+      'Leave library',
     );
     if (!ok || !context.mounted) return;
     // Who can open which vault changes even if this screen is gone by the time it's done.
@@ -182,7 +182,7 @@ class MembersScreen extends ConsumerWidget {
                   style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
                   onPressed: () => _leave(context, ref, myId),
                   icon: const Icon(Icons.logout),
-                  label: const Text('Leave vault'),
+                  label: const Text('Leave library'),
                 ),
               ),
           ],

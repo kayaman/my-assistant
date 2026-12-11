@@ -220,7 +220,7 @@ describe('sidebar drag and drop', () => {
     expect(document.querySelector('.tree-root-drop')).toBeNull();
     await fire(noteRow('Plan'), 'dragstart');
     const zone = document.querySelector('.tree-root-drop');
-    expect(zone?.textContent).toBe('Move to the vault root');
+    expect(zone?.textContent).toBe('Move to the library root');
     expect(await fire(zone, 'dragover')).toBe(true);
     await fire(zone, 'drop');
     expect(p.onDropItem).toHaveBeenCalledWith(

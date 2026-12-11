@@ -136,7 +136,7 @@ describe('prompts/get', () => {
     expect(result.messages).toHaveLength(1);
     expect(result.messages[0]?.role).toBe('user');
     const text = result.messages[0]?.content.text ?? '';
-    expect(text).toContain('Saved prompt "apply" from vault "V" (Prompts/apply.md)');
+    expect(text).toContain('Saved prompt "apply" from library "V" (Prompts/apply.md)');
     expect(text).toContain(
       'Write a cover letter for Acme as [role: not given, ask the user], dated 2026-12-08.',
     );
@@ -174,7 +174,7 @@ describe('list_prompts / run_prompt tools', () => {
       }),
       expect.objectContaining({ name: 'standup', vault: 'Work', path: 'Prompts/standup.md' }),
     ]);
-    const one = await tool('list_prompts', { vault: 'Work' });
+    const one = await tool('list_prompts', { library: 'Work' });
     expect(one.json.prompts.map((p: { name: string }) => p.name)).toEqual(['standup']);
   });
 
@@ -196,7 +196,7 @@ describe('list_prompts / run_prompt tools', () => {
     expect(res.isError).toBe(true);
     expect(res.text).toMatch(/v-apply/);
     expect(res.text).toMatch(/work-apply/);
-    const pick = await tool('run_prompt', { name: 'apply', vault: 'Work' });
+    const pick = await tool('run_prompt', { name: 'apply', library: 'Work' });
     expect(pick.text).toContain('b');
   });
 

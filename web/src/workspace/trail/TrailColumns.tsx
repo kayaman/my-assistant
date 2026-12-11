@@ -124,7 +124,7 @@ function Column({
           </button>
         )}
         <span className="column-path" title={folder ? `${folder}/${title}` : title}>
-          {folder || 'Vault root'}
+          {folder || 'Library root'}
         </span>
         <span className="column-tools">{active && activeTools}</span>
         <button

@@ -193,7 +193,7 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
           ? const Center(
               child: Padding(
                 padding: EdgeInsets.all(24),
-                child: Text('You have no vault you can write to. Create one first, or ask for editor access.',
+                child: Text('You have no library you can write to. Create one first, or ask for editor access.',
                     textAlign: TextAlign.center),
               ),
             )
@@ -203,7 +203,7 @@ class _SaveToNotesScreenState extends ConsumerState<SaveToNotesScreen> {
                 DropdownButtonFormField<String>(
                   key: const Key('share-vault'),
                   initialValue: _vaultId,
-                  decoration: const InputDecoration(labelText: 'Vault'),
+                  decoration: const InputDecoration(labelText: 'Library'),
                   items: [for (final v in _writable) DropdownMenuItem(value: v.id, child: Text(v.name))],
                   onChanged: _busy ? null : (id) => setState(() => _vaultId = id),
                 ),

@@ -56,7 +56,7 @@ export const seed: SeedVault[] = [
     notes: [
       [
         'Start here.md',
-        `This vault runs on the **mock API**: everything lives in memory and resets on reload.
+        `This library runs on the **mock API**: everything lives in memory and resets on reload.
 
 Links between notes use double brackets, like [[Notes app]] or [[Reading/Reading list|my reading list]].
 A link to a note that doesn't exist yet looks dimmed: [[Someday maybe]]. Click it to create it.
@@ -74,14 +74,14 @@ A link to a note that doesn't exist yet looks dimmed: [[Someday maybe]]. Click i
         `A small Obsidian-like app at ai-assisted.dev, cloud-only, with a web PWA and a Flutter client.
 
 ## Milestones
-1. Auth and vaults
+1. Auth and libraries
 2. Notes API
 3. Web workspace, the one you are looking at
 4. Links, backlinks and search
 
 ## Open questions
 - How should [[Conflict policy]] work when two devices save the same note?
-- Do we need _per-folder_ sharing, or are vaults enough?
+- Do we need _per-folder_ sharing, or are libraries enough?
 
 See also [[Start here]] and the [design doc](https://ai-assisted.dev).
 
@@ -209,5 +209,5 @@ Notes on the first one go in [[Typography]].
     role: 'viewer',
     notes: [['Recipes.md', 'Read-only for you: you are a **viewer** here.\n']],
   },
-  { id: 'empty', name: 'Empty vault', role: 'owner', notes: [] },
+  { id: 'empty', name: 'Empty library', role: 'owner', notes: [] },
 ];

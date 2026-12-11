@@ -68,7 +68,7 @@ export function ShareTargetForm({
       ) : editable.length === 0 ? (
         <>
           <p className="view-intro">
-            You need a vault you can edit to save this. Create one, or ask to be made an editor.
+            You need a library you can edit to save this. Create one, or ask to be made an editor.
           </p>
           <div className="modal-actions">
             <button type="button" className="btn" onClick={onCancel}>
@@ -91,7 +91,7 @@ export function ShareTargetForm({
           }}
         >
           <label className="field" htmlFor={ids.vault}>
-            <span>Vault</span>
+            <span>Library</span>
             <select id={ids.vault} value={vaultId} onChange={(e) => setVaultId(e.target.value)}>
               {editable.map((v) => (
                 <option key={v.id} value={v.id}>

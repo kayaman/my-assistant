@@ -8,7 +8,7 @@ import '../core/tree.dart';
 export '../core/tree.dart' show allFolders, sortFolders;
 
 /// How a folder is named in lists: its path, or "Vault root".
-String folderLabel(String folder) => folder.isEmpty ? 'Vault root' : folder;
+String folderLabel(String folder) => folder.isEmpty ? 'Library root' : folder;
 
 /// Lets the user pick a folder among [folders] (the root is always offered); null when
 /// dismissed. [excludeSubtreeOf]: a folder being moved, hidden with everything under it.

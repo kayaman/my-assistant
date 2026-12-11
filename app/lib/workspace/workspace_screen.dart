@@ -482,7 +482,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     final fromPath = _pathOfColumn(from);
     final hit = resolveNoteLink(raw, _notes, fromPath);
     if (hit != null) return _go((t) => trailFollow(t, from, hit.id));
-    if (!_canEdit) return _toast('That note doesn’t exist, and this vault is read-only for you.');
+    if (!_canEdit) return _toast('That note doesn’t exist, and this library is read-only for you.');
     try {
       final note = await _createNote(newNotePathFor(raw));
       _refreshTree();
@@ -719,7 +719,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     await showPromptDialog(
       context,
       title: 'Rename or move note',
-      label: 'Path in the vault',
+      label: 'Path in the library',
       initial: meta.path.replaceFirst(RegExp(r'\.md$', caseSensitive: false), ''),
       hint: 'Change the folder part to move it, like Archive/2026/Plan.',
       submitLabel: 'Save',
@@ -991,7 +991,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
           title: 'This note changed since you opened it',
           message:
               'A newer version (v${current.version}) exists. Move “${meta.title}” to the trash anyway? '
-              'It goes with the newer text, for everyone in this vault.',
+              'It goes with the newer text, for everyone in this library.',
           confirmLabel: 'Move to trash anyway',
           danger: true,
         );
@@ -1248,7 +1248,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     }
 
     return PopupMenuButton<_VaultAction>(
-      tooltip: 'Vault menu',
+      tooltip: 'Library menu',
       icon: Icon(rail ? Icons.more_horiz : Icons.more_vert),
       style: rail
           ? IconButton.styleFrom(fixedSize: const Size(44, 44), foregroundColor: NotesTokens.of(context).muted)
@@ -1262,7 +1262,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         item(_VaultAction.tasks, Icons.checklist, 'Tasks'),
         item(_VaultAction.trash, Icons.delete_outline, 'Trash'),
         const PopupMenuDivider(),
-        item(_VaultAction.export, Icons.download_outlined, 'Export vault'),
+        item(_VaultAction.export, Icons.download_outlined, 'Export library'),
         if (_canEdit) item(_VaultAction.import, Icons.upload_outlined, 'Import zip…'),
       ],
     );
@@ -1600,7 +1600,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     final sync = _sync;
     if (sync == null) return;
     final files = ref.read(treeProvider(_vault.id)).value?.files ?? const <TreeFile>[];
-    final where = folder.isEmpty ? 'this vault' : folder;
+    final where = folder.isEmpty ? 'this library' : folder;
     final size = formatBytes(folderSize(files, folder));
     try {
       await sync.setOfflineFolder(folder, on);
@@ -2372,8 +2372,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     (elsewhere > 0
         ? (
             Icons.cloud_upload_outlined,
-            '$elsewhere waiting in other vaults',
-            'Changes made offline in other vaults are sent in the background.',
+            '$elsewhere waiting in other libraries',
+            'Changes made offline in other libraries are sent in the background.',
           )
         : null);
 

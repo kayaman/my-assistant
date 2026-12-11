@@ -16,7 +16,7 @@ import type { ThemeMode } from './theme';
 
 export type Platform = 'mac' | 'other';
 
-export type CommandGroup = 'Create' | 'Note' | 'View' | 'Vault' | 'App';
+export type CommandGroup = 'Create' | 'Note' | 'View' | 'Library' | 'App';
 
 /** Callbacks the shell supplies. Each is optional: a command without its callback is hidden. */
 export type CommandCallbacks = {
@@ -294,7 +294,7 @@ export const COMMANDS: readonly Command[] = [
   {
     id: 'searchText',
     label: 'Search in notes',
-    group: 'Vault',
+    group: 'Library',
     shortcut: 'Mod-Shift-F',
     keywords: ['find', 'full text'],
     needs: 'searchText',
@@ -312,8 +312,8 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'shareVault',
-    label: 'Share vault…',
-    group: 'Vault',
+    label: 'Share library…',
+    group: 'Library',
     keywords: ['members', 'invite'],
     needs: 'shareVault',
     when: (c) => inVault(c) && !c.offline,
@@ -321,8 +321,8 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'exportVault',
-    label: 'Export vault (.zip)…',
-    group: 'Vault',
+    label: 'Export library (.zip)…',
+    group: 'Library',
     keywords: ['download', 'backup'],
     needs: 'exportVault',
     when: (c) => inVault(c) && !c.offline,
@@ -331,7 +331,7 @@ export const COMMANDS: readonly Command[] = [
   {
     id: 'importVault',
     label: 'Import a .zip…',
-    group: 'Vault',
+    group: 'Library',
     keywords: ['upload', 'obsidian'],
     needs: 'importVault',
     when: (c) => canEdit(c) && !c.offline,
@@ -339,8 +339,8 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'switchVault',
-    label: 'Switch vault…',
-    group: 'Vault',
+    label: 'Switch library…',
+    group: 'Library',
     needs: 'switchVault',
     when: (c) => (c.vaultCount ?? 0) > 1,
     run: (c) => c.switchVault?.(),

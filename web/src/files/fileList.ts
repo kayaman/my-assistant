@@ -37,7 +37,7 @@ export function fileFolders(files: readonly { folder: string }[]): string[] {
   );
 }
 
-export const folderLabel = (folder: string) => folder || 'Vault root';
+export const folderLabel = (folder: string) => folder || 'Library root';
 
 /** The folder of a note path ('' at the root). */
 export const noteFolderOf = (path: string | undefined) =>
@@ -46,7 +46,7 @@ export const noteFolderOf = (path: string | undefined) =>
 /** What a refused move (PATCH files/{id}) means for the user. */
 export function moveErrorText(e: unknown, name: string, folder: string): string {
   if (e instanceof PathTakenError) {
-    const where = folder ? `“${folder}”` : 'The vault root';
+    const where = folder ? `“${folder}”` : 'The library root';
     return `${where} already has a file named “${name}”.`;
   }
   if (e instanceof NotFoundError && e.code === 'folder_not_found') {

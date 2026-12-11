@@ -60,7 +60,7 @@ void main() {
   testWidgets('owner sees invite, role dropdowns and remove; owner row is locked', (tester) async {
     await pump(tester, ownerVault, 'u-own');
     expect(find.text('Invite'), findsOneWidget);
-    expect(find.text('Leave vault'), findsNothing);
+    expect(find.text('Leave library'), findsNothing);
     expect(find.byType(DropdownButton<Role>), findsNWidgets(3));
     expect(find.byTooltip('Remove Ed Editor'), findsOneWidget);
     expect(find.byTooltip('Remove new@x.com'), findsOneWidget);
@@ -97,16 +97,16 @@ void main() {
     expect(find.text('Invite'), findsNothing);
     expect(find.byType(DropdownButton<Role>), findsNothing);
     expect(find.byType(IconButton), findsNothing);
-    expect(find.text('Leave vault'), findsOneWidget);
+    expect(find.text('Leave library'), findsOneWidget);
   });
 
   testWidgets('leaving removes self, refreshes me and pops to the first route', (tester) async {
     when(() => api.removeMember('v1', 'u-vi')).thenAnswer((_) async {});
     await pump(tester, viewerVault, 'u-vi', pushed: true);
     final before = meCalls;
-    await tester.tap(find.text('Leave vault'));
+    await tester.tap(find.text('Leave library'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, 'Leave vault'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Leave library'));
     await tester.pumpAndSettle();
     verify(() => api.removeMember('v1', 'u-vi')).called(1);
     expect(find.byType(MembersScreen), findsNothing);

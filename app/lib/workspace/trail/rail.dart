@@ -110,7 +110,7 @@ class TrailRail extends StatelessWidget {
               ),
               ?syncDot,
               if (onSwitchVault != null)
-                _RailButton(tooltip: 'Switch vault', icon: Icons.swap_horiz, onPressed: onSwitchVault!),
+                _RailButton(tooltip: 'Switch library', icon: Icons.swap_horiz, onPressed: onSwitchVault!),
               ...trailing,
               const SizedBox(height: NotesTokens.space3),
             ],

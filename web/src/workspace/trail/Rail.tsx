@@ -133,7 +133,7 @@ export function Rail(props: Props) {
           onFailedFolders={props.onFailedFolders}
         />
         <Menu
-          label={`Vault: ${props.vault?.name ?? 'none'}`}
+          label={`Library: ${props.vault?.name ?? 'none'}`}
           buttonClassName="rail-vault"
           button={<span aria-hidden="true">{vaultLetter}</span>}
           items={props.vaultItems}

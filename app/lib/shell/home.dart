@@ -107,7 +107,7 @@ class _LoadError extends ConsumerWidget {
             children: [
               const Icon(Icons.cloud_off, size: 48),
               const SizedBox(height: 12),
-              const Text('Could not load your vaults.'),
+              const Text('Could not load your libraries.'),
               const SizedBox(height: 4),
               Text(detail, style: Theme.of(context).textTheme.bodySmall),
               const SizedBox(height: 16),

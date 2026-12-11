@@ -124,7 +124,7 @@ export function renderPrompt(p: PromptEntry, values: Record<string, string>, now
     title: p.title,
     missing: (name) => `[${name}: not given, ask the user]`,
   });
-  return `Saved prompt ${quoted(p.name)} from vault ${quoted(p.vaultName)} (${p.path}). Follow it now. [[links]] in it are notes in that vault; read them with read_note when needed.\n\n${text}`;
+  return `Saved prompt ${quoted(p.name)} from library ${quoted(p.vaultName)} (${p.path}). Follow it now. [[links]] in it are notes in that library; read them with read_note when needed.\n\n${text}`;
 }
 
 /** The filled-in prompt text, then the files it embeds (promptFiles.ts). */
@@ -154,13 +154,13 @@ export function pickPrompt(prompts: PromptEntry[], ref: string): PromptEntry {
     ps.map((p) => `${quoted(p.name)} (${p.vaultName}: ${p.path})`).join(', ');
   if (hits.length > 1) {
     throw new ToolError(
-      `Several prompts match ${quoted(ref)}: ${list(hits)}. Pass the exact name, or the vault.`,
+      `Several prompts match ${quoted(ref)}: ${list(hits)}. Pass the exact name, or the library.`,
     );
   }
   throw new ToolError(
     prompts.length
       ? `No prompt ${quoted(ref)}. Saved prompts: ${list(prompts)}.`
-      : `No saved prompts yet. A prompt is a note in the ${quoted(PROMPTS_FOLDER)} folder of a vault.`,
+      : `No saved prompts yet. A prompt is a note in the ${quoted(PROMPTS_FOLDER)} folder of a library.`,
   );
 }
 

@@ -86,7 +86,7 @@ class AccountMenu extends ConsumerWidget {
         if (onAllVaults != null)
           const PopupMenuItem(
             value: _Action.allVaults,
-            child: ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.folder_copy_outlined), title: Text('All vaults')),
+            child: ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.folder_copy_outlined), title: Text('All libraries')),
           ),
         const PopupMenuItem(
           value: _Action.settings,
