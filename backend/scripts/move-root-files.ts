@@ -33,13 +33,14 @@ if (!process.env.TABLE_NAME) {
     'aws',
     [
       'cloudformation',
-      'describe-stack-resources',
+      // list-stack-resources pages through every resource; describe-stack-resources stops at 100.
+      'list-stack-resources',
       '--region',
       process.env.AWS_REGION,
       '--stack-name',
       stack,
       '--query',
-      "StackResources[?ResourceType=='AWS::DynamoDB::Table'].PhysicalResourceId",
+      "StackResourceSummaries[?ResourceType=='AWS::DynamoDB::Table'].PhysicalResourceId",
       '--output',
       'text',
     ],

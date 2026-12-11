@@ -32,6 +32,8 @@ export const seed: SeedVault[] = [
       'Prompts',
       'Prompts/Writing',
       'Reading',
+      'Skills',
+      'Skills/meeting-notes',
       'Templates',
     ],
     settings: { dailyTemplate: 'Templates/Daily.md' },
@@ -54,7 +56,7 @@ export const seed: SeedVault[] = [
     notes: [
       [
         'Start here.md',
-        `This vault runs on the **mock API**: everything lives in memory and resets on reload.
+        `This library runs on the **mock API**: everything lives in memory and resets on reload.
 
 Links between notes use double brackets, like [[Notes app]] or [[Reading/Reading list|my reading list]].
 A link to a note that doesn't exist yet looks dimmed: [[Someday maybe]]. Click it to create it.
@@ -72,14 +74,14 @@ A link to a note that doesn't exist yet looks dimmed: [[Someday maybe]]. Click i
         `A small Obsidian-like app at ai-assisted.dev, cloud-only, with a web PWA and a Flutter client.
 
 ## Milestones
-1. Auth and vaults
+1. Auth and libraries
 2. Notes API
 3. Web workspace, the one you are looking at
 4. Links, backlinks and search
 
 ## Open questions
 - How should [[Conflict policy]] work when two devices save the same note?
-- Do we need _per-folder_ sharing, or are vaults enough?
+- Do we need _per-folder_ sharing, or are libraries enough?
 
 See also [[Start here]] and the [design doc](https://ai-assisted.dev).
 
@@ -151,6 +153,30 @@ Start with one sentence on what it is and why it matters, then the three ideas I
 {{email}}`,
       ],
       [
+        'Skills/meeting-notes/SKILL.md',
+        `---
+name: meeting-notes
+description: 'Turns rough meeting notes into a summary with decisions and actions. Use when the user pastes notes from a meeting.'
+---
+
+# Meeting notes
+
+1. Read the notes the user gives you.
+2. Write them up in the shape of template.md in this skill: a two-line summary, the decisions, then the actions with an owner each.
+3. Ask about any action that has no owner.`,
+      ],
+      [
+        'Skills/meeting-notes/template.md',
+        `## Summary
+Two lines on what was decided and why.
+
+## Decisions
+- 
+
+## Actions
+- [ ] Owner: action`,
+      ],
+      [
         'Reading/Reading list.md',
         `## Now
 - *The Elements of Typographic Style*, Robert Bringhurst
@@ -183,5 +209,5 @@ Notes on the first one go in [[Typography]].
     role: 'viewer',
     notes: [['Recipes.md', 'Read-only for you: you are a **viewer** here.\n']],
   },
-  { id: 'empty', name: 'Empty vault', role: 'owner', notes: [] },
+  { id: 'empty', name: 'Empty library', role: 'owner', notes: [] },
 ];

@@ -121,7 +121,7 @@ export function folderMoveErrorText(e: unknown, to: string): string {
     return 'A folder can’t be moved into itself, and folder names can’t use : * ? " < > | or start with a dot.';
   }
   if (e instanceof ApiError && e.code === 'job_running') {
-    return 'Another folder is being moved in this vault. Try again when it’s done.';
+    return 'Another folder is being moved in this library. Try again when it’s done.';
   }
   return `Couldn’t move the folder. ${e instanceof Error ? e.message : String(e)}`;
 }

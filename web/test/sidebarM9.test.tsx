@@ -73,11 +73,25 @@ describe('sidebar: pinned, recent and views', () => {
     expect(html).not.toContain('>Recent<');
   });
 
-  it('has entries for today’s note, tasks and the trash, marking the open view', () => {
-    const html = render({ view: 'trash' });
-    expect(html).toContain('Today’s note');
+  it('has entries for home, tasks and the trash, marking the open view', () => {
+    const html = render({ view: 'trash', onHome: noop });
+    expect(html).toContain('Home');
     expect(html).toContain('Tasks');
     expect(html).toMatch(/aria-current="page"[^>]*>[\s\S]*?Trash/);
+    expect(render({ atHome: true, onHome: noop })).toMatch(/aria-current="page"[^>]*>[\s\S]*?Home/);
+  });
+
+  it('hides the Prompts and Skills folders when asked, but not from a tag filter', () => {
+    const tree = {
+      folders: ['Prompts', 'Skills', 'Skills/x', 'Jobs'],
+      notes: [n('p', 'Prompts/Apply.md'), n('s', 'Skills/x/SKILL.md'), n('j', 'Jobs/A.md')],
+    };
+    const hidden = render({ tree, hideFeatureFolders: true });
+    expect(hidden).not.toContain('Folder Prompts');
+    expect(hidden).not.toContain('Folder Skills');
+    expect(hidden).toContain('Folder Jobs');
+    expect(hidden).toContain('>Notes</h2>');
+    expect(render({ tree })).toContain('Folder Prompts');
   });
 });
 
@@ -175,7 +189,7 @@ describe('sidebar: keep attachments offline (M11b)', () => {
     ).toMatchObject({ checked: true, disabled: true, hint: 'Kept with “Trip”' });
     expect(pinItem({ state: { pinned: true, via: '' }, size: 5, onToggle: noop })).toMatchObject({
       disabled: true,
-      hint: 'Kept with the whole vault',
+      hint: 'Kept with the whole library',
     });
     expect(pinItem({ state: { pinned: true }, size: 0, onToggle: noop }, 'vault')).toMatchObject({
       label: 'Keep all attachments offline',

@@ -15,6 +15,11 @@ describe('M9 routes', () => {
     expect(formatRoute({ vaultId: 'abc', view: 'prompts' })).toBe('/v/abc/prompts');
   });
 
+  it('parses and formats the skills of a vault', () => {
+    expect(parseRoute('/v/abc/skills')).toEqual({ vaultId: 'abc', view: 'skills' });
+    expect(formatRoute({ vaultId: 'abc', view: 'skills' })).toBe('/v/abc/skills');
+  });
+
   it('parses the share target, which has no vault yet', () => {
     expect(parseRoute('/share')).toEqual({ view: 'share' });
     expect(formatRoute({ view: 'share' })).toBe('/share');

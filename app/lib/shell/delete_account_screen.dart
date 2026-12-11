@@ -135,10 +135,10 @@ class _DeleteAccountScreenState extends ConsumerState<DeleteAccountScreen> {
               Text('This permanently deletes your account and cannot be undone.', style: theme.textTheme.titleMedium),
               const SizedBox(height: 12),
               if (owned.isEmpty)
-                const Text('You do not own any vaults.')
+                const Text('You do not own any libraries.')
               else ...[
                 const Text(
-                  'These vaults you own will be deleted for everyone, with all their notes, '
+                  'These libraries you own will be deleted for everyone, with all their notes, '
                   'history and files. Members lose access immediately:',
                 ),
                 for (final v in owned)
@@ -150,7 +150,7 @@ class _DeleteAccountScreenState extends ConsumerState<DeleteAccountScreen> {
               ],
               if (shared.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                const Text('You will leave these shared vaults. They stay with their owners:'),
+                const Text('You will leave these shared libraries. They stay with their owners:'),
                 for (final v in shared)
                   ListTile(
                     dense: true,

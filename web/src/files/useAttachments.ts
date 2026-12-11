@@ -151,7 +151,7 @@ export function useAttachments({
 
   /** The file's bytes, as a File to hand to the share sheet: the copy kept here, else S3. */
   async function asFile(file: FileMeta): Promise<File> {
-    if (!vaultId) throw new Error('No vault is open.');
+    if (!vaultId) throw new Error('No library is open.');
     const kept =
       engine && held.has(file.id)
         ? await engine.localFile(vaultId, file.id).catch(() => undefined)
@@ -184,7 +184,7 @@ export function useAttachments({
     onProgress: (f: number) => void,
     folder = uploadFolder(folderRef.current),
   ) {
-    if (!vaultId) throw new Error('No vault is open.');
+    if (!vaultId) throw new Error('No library is open.');
     if (offlineRef.current) throw new Error('Uploads aren’t available offline.');
     const stored = await uploadFile(api, vaultId, file, { name, onProgress, folder });
     changed(
@@ -288,7 +288,7 @@ export function useAttachments({
    * vault has no folder) is created if missing. Throws PathTakenError / NotFoundError.
    */
   async function move(file: FileMeta, folder: string): Promise<FileMeta> {
-    if (!vaultId) throw new Error('No vault is open.');
+    if (!vaultId) throw new Error('No library is open.');
     const write = () => api.moveFile(vaultId, file.id, folder);
     const meta =
       pathKey(folder) === pathKey(FILES_FOLDER)
@@ -306,7 +306,7 @@ export function useAttachments({
     if (!engine || !vaultId) return;
     const next = togglePin(pinned, folder);
     const adding = next.length > pinned.length;
-    const where = folder ? `“${folder}”` : 'this vault';
+    const where = folder ? `“${folder}”` : 'this library';
     if (adding) {
       const storage = typeof navigator === 'undefined' ? undefined : navigator.storage;
       const estimate = await storage?.estimate?.().catch(() => undefined);

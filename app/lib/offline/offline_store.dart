@@ -584,7 +584,7 @@ class _FileVault implements VaultStore {
 
   @override
   Future<String?> writeFile(String fileId, Stream<List<int>> bytes) async {
-    if (!_live || !_writing.add(fileId)) return null;
+    if (!_live || !_writing.add(fileId)) return _discard(bytes);
     File? tmp;
     try {
       // The download runs outside the vault's queue (it may take minutes); only the rename
@@ -592,7 +592,7 @@ class _FileVault implements VaultStore {
       await _owner._ensureRoot();
       final target = File(await _path('files/${_segment(fileId)}'));
       final part = tmp = File('${target.path}$_partial');
-      if (!_live) return null;
+      if (!_live) return await _discard(bytes);
       await part.parent.create(recursive: true);
       if (await part.exists()) await part.delete();
       await part.create(exclusive: true);
@@ -622,6 +622,14 @@ class _FileVault implements VaultStore {
         }
       }
     }
+  }
+
+  /// Gives up on a download that will not be kept: cancelling the stream releases whoever
+  /// produces it (an HTTP response, a controller waiting on close), which never listening
+  /// would leave hanging.
+  Future<String?> _discard(Stream<List<int>> bytes) async {
+    await bytes.listen(null).cancel();
+    return null;
   }
 
   @override

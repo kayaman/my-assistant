@@ -334,7 +334,7 @@ void main() {
         const SaveToNotesScreen(share: IncomingShare(text: 'x'), vaults: [shared]),
         overrides: [settingsStoreProvider.overrideWithValue(store)],
       );
-      expect(find.textContaining('no vault you can write to'), findsOneWidget);
+      expect(find.textContaining('no library you can write to'), findsOneWidget);
       expect(find.text('Save'), findsNothing);
     });
   });

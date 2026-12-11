@@ -1,6 +1,6 @@
 /**
- * M13 rail (56 px, left edge): brand, Folders, Prompts, Search (the palette), Tasks, Trash; at the
- * bottom the sync status, the vault switcher and the account menu. On a phone the same
+ * M13 rail (56 px, left edge): brand (goes Home), Folders, Prompts, Skills, Search (the palette),
+ * Tasks, Trash; at the bottom the sync status, Settings, the vault switcher and the account menu. On a phone the same
  * controls sit in a row at the bottom of the folder drawer (`row`).
  */
 import { BRAND, type Me, type VaultSummary } from '@notes/core';
@@ -20,6 +20,9 @@ type Props = {
   vault: VaultSummary | undefined;
   vaultItems: MenuItem[];
   view: View | undefined;
+  /** The library's home (no note, no view) is on screen. */
+  atHome?: boolean;
+  onHome: () => void;
   foldersOpen: boolean;
   sync: SyncStatus;
   movingFolder?: boolean;
@@ -66,9 +69,16 @@ export function Rail(props: Props) {
     <nav className={props.row ? 'rail rail-row' : 'rail'} aria-label="App">
       <div className="rail-top">
         {!props.row && (
-          <span className="rail-brand" aria-hidden="true" title={BRAND}>
+          <button
+            type="button"
+            className="rail-brand"
+            aria-label={`${BRAND}: Home`}
+            aria-current={props.atHome ? 'page' : undefined}
+            title="Home"
+            onClick={props.onHome}
+          >
             <BrandMark size={18} />
-          </span>
+          </button>
         )}
         {!props.row && (
           <button
@@ -91,6 +101,16 @@ export function Rail(props: Props) {
           onClick={() => props.onView('prompts')}
         >
           <Icon name="prompt" size={18} />
+        </button>
+        <button
+          type="button"
+          className="rail-btn"
+          aria-label="Skills"
+          aria-current={props.view === 'skills' ? 'page' : undefined}
+          title="Skills"
+          onClick={() => props.onView('skills')}
+        >
+          <Icon name="skill" size={18} />
         </button>
         <button
           type="button"
@@ -132,8 +152,17 @@ export function Rail(props: Props) {
           movingFolder={props.movingFolder}
           onFailedFolders={props.onFailedFolders}
         />
+        <button
+          type="button"
+          className="rail-btn"
+          aria-label="Settings"
+          title="Settings"
+          onClick={props.onSettings}
+        >
+          <Icon name="gear" size={18} />
+        </button>
         <Menu
-          label={`Vault: ${props.vault?.name ?? 'none'}`}
+          label={`Library: ${props.vault?.name ?? 'none'}`}
           buttonClassName="rail-vault"
           button={<span aria-hidden="true">{vaultLetter}</span>}
           items={props.vaultItems}

@@ -90,7 +90,7 @@ export function PromptLibrary(p: PromptLibraryProps) {
             )}
           </div>
           {p.noteCount > 0 && (
-            <p className="prompt-notes">{plural(p.noteCount, 'note')} in this vault.</p>
+            <p className="prompt-notes">{plural(p.noteCount, 'note')} in this library.</p>
           )}
         </div>
       ) : shown.length === 0 ? (

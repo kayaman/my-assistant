@@ -52,6 +52,11 @@ export interface NotesStackProps extends StackProps {
   authCustomDomain?: boolean;
   /** Offer Sign in with Apple (secret notes/{stage}/apple-oauth must exist). Default false. */
   apple?: boolean;
+  /**
+   * More redirect URIs for the MCP client: ChatGPT's per-app one
+   * (https://chatgpt.com/connector/oauth/<id>, shown when the app is created there).
+   */
+  mcpCallbacks?: string[];
 }
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
@@ -265,6 +270,9 @@ export class NotesStack extends Stack {
           `http://localhost:${CLAUDE_CODE_CALLBACK_PORT}/callback`,
           // Claude Code 2.1.229 sent the 127.0.0.1 form instead of localhost.
           `http://127.0.0.1:${CLAUDE_CODE_CALLBACK_PORT}/callback`,
+          // ChatGPT (developer mode apps): its fixed redirect, plus per-app ones from context.
+          'https://chatgpt.com/connector_platform_oauth_redirect',
+          ...(props.mcpCallbacks ?? []),
         ],
       },
       accessTokenValidity: Duration.hours(1),

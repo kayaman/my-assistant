@@ -23,7 +23,7 @@ String friendlyError(Object e) {
   if (e is DownloadFailed) return 'The download didn’t start. Try again.';
   if (e is AccountDeletedException) return 'This account was deleted. Sign in with another account.';
   if (e is UnauthorizedException) return 'You were signed out. Sign in again.';
-  if (e is ForbiddenException) return 'You don’t have permission to do that in this vault.';
+  if (e is ForbiddenException) return 'You don’t have permission to do that in this library.';
   if (e is PathTakenException) return 'That name is taken. Choose another name.';
   if (e is NotFoundException) {
     return switch (e.code) {
@@ -38,7 +38,7 @@ String friendlyError(Object e) {
 String _apiError(ApiException e) {
   switch (e.code) {
     case 'busy':
-      return 'The vault is busy right now. Try again in a moment.';
+      return 'The library is busy right now. Try again in a moment.';
     case 'too_large':
       return 'That file is too large to upload.';
     case 'import_too_large':
@@ -48,7 +48,7 @@ String _apiError(ApiException e) {
     case 'too_many_pins':
       return 'You have pinned as many notes as you can. Unpin one first.';
     case 'job_running':
-      return 'Another move or import is already running in this vault. Try again when it has finished.';
+      return 'Another move or import is already running in this library. Try again when it has finished.';
     case 'invalid_path' || 'invalid_name':
       return 'That isn’t a valid name. Choose another name.';
     case 'upload_failed' || 'upload_missing':

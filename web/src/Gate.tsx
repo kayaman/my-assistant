@@ -43,7 +43,7 @@ export function Gate({
         <h1>{BRAND}</h1>
         {view === 'loading' && (
           <p className="gate-text" aria-busy="true">
-            Opening your vaults…
+            Opening your libraries…
           </p>
         )}
         {view === 'signedOut' && (
@@ -61,7 +61,8 @@ export function Gate({
               Your account was deleted.
             </p>
             <p className="gate-note">
-              The vaults you owned are being removed. Signing in again starts a new, empty account.
+              The libraries you owned are being removed. Signing in again starts a new, empty
+              account.
             </p>
             {signInButtons}
           </>

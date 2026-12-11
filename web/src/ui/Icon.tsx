@@ -2,6 +2,9 @@ const paths = {
   chevron: 'M6 4l4 4-4 4',
   back: 'M13 8H3M7 4L3 8l4 4',
   plus: 'M8 3v10M3 8h10',
+  /** The skill mark: a four-pointed spark. */
+  skill: 'M8 2l1.4 4.6L14 8l-4.6 1.4L8 14l-1.4-4.6L2 8l4.6-1.4z',
+  download: 'M8 2.5v8M5 7.5l3 3 3-3M3 13.5h10',
   /** The prompt mark: a pair of braces, as in {{placeholders}}. */
   prompt:
     'M6 2.5c-1.4 0-2 .6-2 1.8v1.9c0 1.1-.5 1.6-1.5 1.8 1 .2 1.5.7 1.5 1.8v1.9c0 1.2.6 1.8 2 1.8M10 2.5c1.4 0 2 .6 2 1.8v1.9c0 1.1.5 1.6 1.5 1.8-1 .2-1.5.7-1.5 1.8v1.9c0 1.2-.6 1.8-2 1.8',
@@ -33,6 +36,7 @@ const paths = {
   folder: 'M2 4h4l1.5 1.5H14v7H2z',
   book: 'M2.5 3.5h4A1.5 1.5 0 018 5v8.5A1.5 1.5 0 006.5 12h-4zM13.5 3.5h-4A1.5 1.5 0 008 5v8.5A1.5 1.5 0 019.5 12h4z',
   focus: 'M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10',
+  home: 'M2.5 7.5L8 2.5l5.5 5M4 6.5v7h3v-4h2v4h3v-7',
   gear: 'M8 10a2 2 0 100-4 2 2 0 000 4zM8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4',
 } as const;
 

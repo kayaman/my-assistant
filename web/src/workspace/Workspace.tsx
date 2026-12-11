@@ -7,8 +7,18 @@ import {
   folderContents,
   isPromptPath,
   NEW_PROMPT_BODY,
+  NEW_SKILL_BODY,
+  NEW_SKILL_DESCRIPTION,
   PROMPTS_FOLDER,
+  pathKey,
   roleAtLeast,
+  SKILL_FILE,
+  SKILLS_FOLDER,
+  skillDirOf,
+  skillFiles,
+  skillFolderDir,
+  skillName,
+  skillNote,
   titleFromPath,
   trailActivate,
   trailClose,
@@ -22,7 +32,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, PathTakenError } from '../api';
 import type { AutosaveStatus } from '../autosave';
 import { bodyFromTemplate, planDaily } from '../daily';
-import { downloadItems, downloadMarkdown, downloadZip, printNote } from '../download';
+import {
+  downloadItems,
+  downloadMarkdown,
+  downloadSkillZip,
+  downloadZip,
+  printNote,
+} from '../download';
 import type { LinkContext } from '../editor/livePreview';
 import { folderLabel, moveErrorText, noteFolderOf } from '../files/fileList';
 import { fileMenuItems } from '../files/fileMenu';
@@ -43,7 +59,7 @@ import { useSyncEngine, useSyncStatus } from '../offline/useSync';
 import { outline } from '../outline';
 import { usePwa } from '../pwa';
 import { liveNotes, loadRecent, pushRecent, togglePin } from '../recent';
-import type { VaultView } from '../route';
+import type { VaultView, View } from '../route';
 import type { PaletteMode } from '../search/fullText';
 import {
   browserFileShareDeps,
@@ -62,10 +78,12 @@ import { Icon } from '../ui/Icon';
 import { Menu, type MenuItem } from '../ui/Menu';
 import { ConfirmDialog, PromptDialog } from '../ui/Modal';
 import { normalizeToast, pushToast, type Toast, type ToastItem, Toasts } from '../ui/Toasts';
+import { mcpConfig } from './ConnectClaude';
 import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { type FailedFolder, FailedFoldersDialog } from './FailedFoldersDialog';
 import { folderDeleteSummary, restoreFolderContents, trashFolder } from './folderDelete';
 import { HistoryDrawer } from './HistoryDrawer';
+import { HomeView } from './HomeView';
 import { InstallIosDialog } from './InstallIosDialog';
 import { MoveToFolderDialog } from './MoveToFolderDialog';
 import { type NoteController, NotePane } from './NotePane';
@@ -73,9 +91,10 @@ import { PromptLibraryView } from './PromptLibrary';
 import { PromptPanel } from './PromptPanel';
 import { PublishDialog, publicUrl } from './PublishDialog';
 import { QuickSwitcher } from './QuickSwitcher';
-import { SettingsDialog } from './SettingsDialog';
+import { SettingsDialog, type SettingsTab } from './SettingsDialog';
 import { INBOX, ShareTargetForm } from './ShareTarget';
 import { Sidebar, vaultMenuItems } from './Sidebar';
+import { SkillLibraryView } from './SkillLibrary';
 import { TasksView } from './TasksView';
 import { ExportDialog, ImportDialog } from './TransferDialog';
 import { TrashView } from './TrashView';
@@ -108,6 +127,7 @@ type Dialog =
   | { kind: 'newVault' }
   | { kind: 'renameVault' }
   | { kind: 'newFolder'; parent: string }
+  | { kind: 'newSkill' }
   | { kind: 'deleteFolder'; path: string }
   | { kind: 'move' }
   /** M12 "Move to folder…" for a note, an attachment (M11b) or a folder. */
@@ -126,7 +146,7 @@ type Dialog =
   | { kind: 'switcher'; mode?: PaletteMode; beside?: boolean }
   | { kind: 'share' }
   | { kind: 'deleteAccount' }
-  | { kind: 'settings' }
+  | { kind: 'settings'; tab?: SettingsTab }
   | { kind: 'installIos' }
   | { kind: 'fromTemplate'; template: NoteMeta }
   | { kind: 'publish' }
@@ -164,6 +184,17 @@ function local(): Storage | undefined {
 }
 
 /** The last segment of a folder path. */
+const VIEW_LABELS: Record<View, string> = {
+  prompts: 'Prompts',
+  skills: 'Skills',
+  tasks: 'Tasks',
+  trash: 'Trash',
+  share: 'Share',
+};
+
+/** What the first library is called unless the user types another name. */
+export const DEFAULT_LIBRARY_NAME = 'Assistant';
+
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 const errText = (e: unknown) =>
@@ -230,8 +261,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         : { ...emptyTrail };
   const trailRef = useRef(trail);
   trailRef.current = trail;
-  /** The prompt library is on screen: as the vault's home (no note open) or as its view. */
-  const libraryShown = view === 'prompts' || (!view && trail.ids.length === 0);
+  /** The library's home (its dashboard) is on screen: no view and no note open. */
+  const homeShown = !!vaultId && !view && trail.ids.length === 0;
   useEffect(() => {
     if (!vaultId || view) return;
     setTrailState((s) => {
@@ -332,7 +363,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     if (next.ids.length === 0) setFocus(false);
     applyTrail(next, { replace: true });
   };
-  /** Phones: Back goes to the previous column, then from the first to the prompt library. */
+  /** Phones: Back goes to the previous column, then from the first to the library's home. */
   const back = () => {
     const t = trailRef.current;
     if (t.active > 0) return activateColumn(t.active - 1);
@@ -785,7 +816,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         return;
       }
       if (!canEdit) {
-        setToast('There’s no daily note for today, and this vault is read-only for you.');
+        setToast('There’s no daily note for today, and this library is read-only for you.');
         return;
       }
       const tpl = plan.templatePath
@@ -964,7 +995,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     const how: Placement = from >= 0 ? { from, ...opts } : opts;
     if (hit) openNote(hit.id, how);
     else if (canEdit) void createNoteAt(newNotePathFor(raw), '', false, how).catch(alertError);
-    else setToast('That note doesn’t exist, and this vault is read-only for you.');
+    else setToast('That note doesn’t exist, and this library is read-only for you.');
   };
   const showTag = (t: string) => {
     setTagFilter(t);
@@ -1075,6 +1106,30 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const noteFolder = noteFolderOf(path);
   /** A new prompt: beside the open one when it is a prompt, else at the top of Prompts/. */
   const newPrompt = () => newNote(isPromptPath(`${noteFolder}/x`) ? noteFolder : PROMPTS_FOLDER);
+  /** A new skill: asks for its name, then Skills/<name>/SKILL.md from the starter text. */
+  const newSkill = () => setDialog({ kind: 'newSkill' });
+  /** "Download for Claude (.zip)" of the skill in folder `Skills/<dir>` (or of `dir`). */
+  const downloadSkill = (dirOrFolder: string) => {
+    const tree = treeQ.data;
+    if (!vaultId || !tree) return;
+    const key = pathKey(skillFolderDir(dirOrFolder) ?? dirOrFolder);
+    const skill = tree.notes.find((n) => {
+      const d = skillDirOf(n.path);
+      return d !== undefined && pathKey(d) === key;
+    });
+    const dir = skill && skillDirOf(skill.path);
+    if (!skill || !dir) {
+      errorToast(`There is no ${SKILL_FILE} in that folder.`);
+      return;
+    }
+    void downloadSkillZip({
+      dir,
+      skillId: skill.id,
+      files: skillFiles(dir, tree),
+      readNote: (id) => loadBody(vaultId, id),
+      fileUrl: signedUrl,
+    }).catch((e) => errorToast(`Couldn’t download the skill. ${errText(e)}`));
+  };
   const noteActions = noteId
     ? [
         ...(canEdit
@@ -1215,6 +1270,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       vaultCount: me.vaults.length,
       newNote: () => newNote(noteFolder),
       newPrompt,
+      newSkill,
+      skills: () => goView('skills'),
       newFolder: () => setDialog({ kind: 'newFolder', parent: noteFolder }),
       daily: () => void dailyRef.current(),
       rename: () => setDialog({ kind: 'move' }),
@@ -1347,10 +1404,15 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       onClose={() => setFolders(false)}
       pinned={pinnedNotes}
       recent={recentNotes}
-      view={libraryShown ? 'prompts' : view}
+      view={view}
+      atHome={homeShown}
+      onHome={goHome}
+      onNewSkill={newSkill}
+      hideFeatureFolders
       onDaily={() => void openDaily()}
       onExport={() => setDialog({ kind: 'export' })}
       onDownloadFolder={(folder) => setDialog({ kind: 'export', folder })}
+      onDownloadSkill={downloadSkill}
       onOpenFile={(t) => {
         const f = files.files?.find((x) => x.id === t.id);
         if (f) void files.open(f, false);
@@ -1395,6 +1457,15 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     ></Sidebar>
   );
 
+  /** The library's dashboard: the open columns close (the logo, the Home row). */
+  function goHome() {
+    if (!vaultId) return;
+    setFocus(false);
+    if (view) navigate({ vaultId });
+    else applyTrail({ ...emptyTrail });
+    if (layout !== 'desktop') setOverlay(false);
+  }
+
   function goView(v: VaultView) {
     if (!vaultId) return;
     setFocus(false);
@@ -1419,7 +1490,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         onImport: canEdit ? () => setDialog({ kind: 'import' }) : undefined,
         pinFor: files.pinFor,
       })}
-      view={libraryShown ? 'prompts' : view}
+      view={view}
+      atHome={homeShown}
+      onHome={goHome}
       foldersOpen={foldersOpen}
       sync={syncStatus}
       movingFolder={!!folderMove.moving}
@@ -1553,12 +1626,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     );
   };
 
-  const showFab =
-    phone &&
-    canEdit &&
-    (!view || view === 'prompts') &&
-    !!vaultId &&
-    (foldersOpen || trail.ids.length === 0 || view === 'prompts');
+  const showFab = phone && canEdit && view === 'prompts' && !!vaultId;
 
   const library = vaultId ? (
     <PromptLibraryView
@@ -1589,6 +1657,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         {phone ? (
           <TrailStrip
             trail={view ? { ...emptyTrail } : trail}
+            emptyLabel={view ? VIEW_LABELS[view] : 'Home'}
             title={(id) => info(id).title}
             menuOpen={foldersOpen}
             onMenu={() => setFolders(!foldersOpen)}
@@ -1661,9 +1730,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             />
           ) : me.vaults.length === 0 ? (
             <EmptyState
-              title="Create your first vault"
-              text="A vault holds your notes and folders. You can share it with others later."
-              action="New vault"
+              title="Create your first library"
+              text="A library holds your notes and folders. You can share it with others later."
+              action="New library"
               onAction={() => setDialog({ kind: 'newVault' })}
             />
           ) : !vaultId ? null : view === 'trash' ? (
@@ -1679,6 +1748,22 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             </div>
           ) : view === 'prompts' ? (
             <div className="solo">{library}</div>
+          ) : view === 'skills' ? (
+            <div className="solo">
+              {treeQ.data ? (
+                <SkillLibraryView
+                  vaultId={vaultId}
+                  vaultName={vault?.name ?? ''}
+                  tree={treeQ.data}
+                  engine={engine}
+                  canEdit={canEdit}
+                  offline={offline}
+                  onOpen={(id) => openNote(id)}
+                  onNewSkill={newSkill}
+                  onDownload={(r) => downloadSkill(r.dir)}
+                />
+              ) : null}
+            </div>
           ) : view === 'tasks' ? (
             <div className="solo">
               <TasksView
@@ -1712,9 +1797,29 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               )}
             />
           ) : treeQ.data ? (
-            // The vault's home (no note open) is its prompt library, in the same scrolling
-            // pane as the Prompts view.
-            <div className="solo">{library}</div>
+            // The vault's home (no note open): its dashboard.
+            <div className="solo">
+              <HomeView
+                vaultName={vault?.name ?? ''}
+                notes={notes}
+                pinned={pinnedNotes}
+                recent={recentNotes}
+                canEdit={canEdit}
+                offline={offline}
+                onConnect={
+                  mcpConfig(import.meta.env)
+                    ? () => setDialog({ kind: 'settings', tab: 'connect' })
+                    : undefined
+                }
+                onOpen={(id) => openNote(id)}
+                onNewNote={() => newNote('')}
+                onNewPrompt={newPrompt}
+                onNewSkill={newSkill}
+                onDaily={canEdit ? () => void openDaily() : undefined}
+                onSearch={() => setDialog({ kind: 'switcher' })}
+                onView={goView}
+              />
+            </div>
           ) : null}
         </main>
 
@@ -1763,9 +1868,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'newVault' && (
           <PromptDialog
-            title="New vault"
-            label="Vault name"
-            submitLabel="Create vault"
+            title="New library"
+            label="Library name"
+            initial={me.vaults.length === 0 ? DEFAULT_LIBRARY_NAME : undefined}
+            submitLabel="Create library"
             onClose={close}
             onSubmit={async (name) => {
               const v = await api.createVault({ name });
@@ -1778,8 +1884,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'renameVault' && vault && (
           <PromptDialog
-            title="Rename vault"
-            label="Vault name"
+            title="Rename library"
+            label="Library name"
             initial={vault.name}
             submitLabel="Rename"
             onClose={close}
@@ -1787,6 +1893,29 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               const v = await api.renameVault(vault.id, { name });
               qc.setQueryData<Me>(['me'], (m) =>
                 m ? { ...m, vaults: m.vaults.map((x) => (x.id === v.id ? v : x)) } : m,
+              );
+              close();
+              return undefined;
+            }}
+          />
+        )}
+        {dialog?.kind === 'newSkill' && vaultId && (
+          <PromptDialog
+            title="New skill"
+            label="Skill name"
+            hint="Lowercase letters, digits and hyphens, like cover-letters: Claude knows the skill by it."
+            submitLabel="Create skill"
+            onClose={close}
+            onSubmit={async (typed) => {
+              const name = skillName(typed);
+              if (!name) return 'Use letters or digits in the name.';
+              const taken = (treeQ.data?.folders ?? []).some(
+                (f) => pathKey(f) === pathKey(`${SKILLS_FOLDER}/${name}`),
+              );
+              if (taken) return `There is already a skill folder “${name}”.`;
+              await createNoteAt(
+                `${SKILLS_FOLDER}/${name}/${SKILL_FILE}`,
+                skillNote(name, NEW_SKILL_DESCRIPTION, NEW_SKILL_BODY),
               );
               close();
               return undefined;
@@ -1868,7 +1997,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         {dialog?.kind === 'move' && path && (
           <PromptDialog
             title="Move or rename note"
-            label="Path in the vault"
+            label="Path in the library"
             initial={path.replace(/\.md$/, '')}
             hint="Change the folder part to move it, like Archive/2026/Plan."
             submitLabel="Move"
@@ -2016,6 +2145,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         {dialog?.kind === 'installIos' && <InstallIosDialog onClose={close} />}
         {dialog?.kind === 'settings' && (
           <SettingsDialog
+            initialTab={dialog.tab}
             prefs={theme}
             onTheme={(next) => {
               setThemeState(next);
@@ -2025,12 +2155,15 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             notes={notes}
             offline={offline}
             onSaveVault={async (settings) => {
-              if (!vault) return 'No vault is open.';
+              if (!vault) return 'No library is open.';
               try {
                 const v = await api.renameVault(vault.id, { settings });
                 qc.setQueryData<Me>(['me'], (m) =>
                   m ? { ...m, vaults: m.vaults.map((x) => (x.id === v.id ? v : x)) } : m,
                 );
+                // Saved: the dialog closes and a toast says so.
+                close();
+                setToast({ text: `“${v.name}” settings saved.`, severity: 'success' });
                 return undefined;
               } catch (e) {
                 return `Couldn’t save. ${errText(e)}`;

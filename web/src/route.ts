@@ -1,16 +1,16 @@
 /** M9: a vault-wide view instead of a note, or the PWA share target (no vault yet). */
-export type View = 'prompts' | 'trash' | 'tasks' | 'share';
+export type View = 'prompts' | 'skills' | 'trash' | 'tasks' | 'share';
 /** The views of one vault (rail, sidebar). */
 export type VaultView = Exclude<View, 'share'>;
 export type Route = { vaultId?: string; noteId?: string; view?: View };
 
 /**
- * `/v/<vaultId>`, `/v/<vaultId>/n/<noteId>`, `/v/<vaultId>/prompts|trash|tasks` or `/share`;
- * anything else is the home route.
+ * `/v/<vaultId>`, `/v/<vaultId>/n/<noteId>`, `/v/<vaultId>/prompts|skills|trash|tasks` or
+ * `/share`; anything else is the home route.
  */
 export function parseRoute(pathname: string): Route {
   if (/^\/share\/?$/.test(pathname)) return { view: 'share' };
-  const m = pathname.match(/^\/v\/([^/]+)(?:\/n\/([^/]+)|\/(prompts|trash|tasks))?\/?$/);
+  const m = pathname.match(/^\/v\/([^/]+)(?:\/n\/([^/]+)|\/(prompts|skills|trash|tasks))?\/?$/);
   if (!m?.[1]) return {};
   const route: Route = { vaultId: decodeURIComponent(m[1]) };
   if (m[2]) route.noteId = decodeURIComponent(m[2]);

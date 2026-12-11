@@ -8,7 +8,7 @@ import '../core/tree.dart';
 export '../core/tree.dart' show allFolders, sortFolders;
 
 /// How a folder is named in lists: its path, or "Vault root".
-String folderLabel(String folder) => folder.isEmpty ? 'Vault root' : folder;
+String folderLabel(String folder) => folder.isEmpty ? 'Library root' : folder;
 
 /// Lets the user pick a folder among [folders] (the root is always offered); null when
 /// dismissed. [excludeSubtreeOf]: a folder being moved, hidden with everything under it.
@@ -19,11 +19,14 @@ Future<String?> showFolderPicker(
   required String title,
   String? excludeSubtreeOf,
   String? current,
+  bool root = true,
 }) {
+  // An attachment never goes to the vault root ([root] false): files live in folders.
   final byKey = <String, String>{'': ''};
   for (final f in folders) {
     byKey.putIfAbsent(pathKey(f), () => f);
   }
+  if (!root) byKey.remove('');
   final targets = [
     for (final d in sortFolders(byKey.values))
       if ((excludeSubtreeOf == null || !isUnderFolder(d, excludeSubtreeOf)) &&

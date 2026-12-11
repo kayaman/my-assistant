@@ -199,7 +199,7 @@ export async function promptFileBlocks(vaultId: string, picked: PromptFiles): Pr
     blocks.push(block);
     lines.push(line);
   }
-  for (const m of missing) lines.push(`- ${m}: embedded, but no such file in the vault`);
+  for (const m of missing) lines.push(`- ${m}: embedded, but no such file in the library`);
   if (leftOut) {
     lines.push(`- ${leftOut} more embedded file(s) left out (at most ${MAX_PROMPT_FILES})`);
   }
