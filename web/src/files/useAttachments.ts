@@ -246,7 +246,9 @@ export function useAttachments({
     input.click();
   }
 
+  /** Uploads `picked` into `folder`, one by one, and tells how it went (also files dropped on a folder row). */
   async function uploadAll(picked: File[], folder: string) {
+    if (!vaultId || !canEdit || offline) return;
     const where = folderLabel(folder);
     let done = 0;
     for (const file of picked) {
@@ -350,6 +352,7 @@ export function useAttachments({
     extensions,
     attach,
     uploadTo,
+    uploadFiles: uploadAll,
     open,
     asFile,
     remove,
