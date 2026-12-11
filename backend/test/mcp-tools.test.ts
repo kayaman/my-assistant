@@ -776,6 +776,35 @@ describe('move_folder', () => {
     expect(INSTRUCTIONS).not.toMatch(/\bin Notes\b/);
   });
 
+  it('the words that call Assistant: "prompt" and "assistant", in English and Portuguese', async () => {
+    for (const phrase of [
+      'prompt apply',
+      'assistant apply',
+      'roda o prompt apply',
+      'assistente apply',
+      'meus prompts',
+      'salva isso como prompt',
+    ]) {
+      expect(INSTRUCTIONS).toContain(phrase);
+    }
+    // Claude has its own "prompt" and is itself "the assistant": say which one is meant.
+    expect(INSTRUCTIONS).toMatch(/not your own instructions/);
+    expect(INSTRUCTIONS).toMatch(/this library, not you/);
+    // The trigger paragraph comes before the details of any tool.
+    expect(INSTRUCTIONS.indexOf('assistant apply')).toBeLessThan(
+      INSTRUCTIONS.indexOf('Attachments:'),
+    );
+
+    const { tools } = (await rpc('tools/list')).json.result as {
+      tools: { name: string; description: string }[];
+    };
+    const desc = (name: string) => tools.find((t) => t.name === name)?.description ?? '';
+    expect(desc('run_prompt')).toMatch(/prompt apply/);
+    expect(desc('run_prompt')).toMatch(/assistente apply/);
+    expect(desc('list_prompts')).toMatch(/meus prompts/);
+    expect(desc('save_prompt')).toMatch(/salva isso como prompt/);
+  });
+
   it('the instructions mention the move tools; delete and share are still impossible', () => {
     expect(INSTRUCTIONS).toMatch(/move_note/);
     expect(INSTRUCTIONS).toMatch(/move_folder/);
