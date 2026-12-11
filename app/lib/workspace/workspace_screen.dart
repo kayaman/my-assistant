@@ -7,7 +7,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api.dart';
@@ -20,13 +20,15 @@ import '../core/trail.dart';
 import '../core/tree.dart';
 import '../features/download/download.dart' show embedsFiles;
 import '../features/download/note_download.dart';
-import '../features/files/attachment_open.dart' show canOpenAttachment, openAttachment;
-import '../features/files/files_screen.dart';
+import '../features/files/attachment_open.dart' show canOpenAttachment, openAttachment, shareAttachment;
+import '../features/files/file_utils.dart';
 import '../offline/attachment_sync.dart' show AttachmentState, folderSize;
 import '../features/links/backlinks_panel.dart';
 import '../features/links/tags_panel.dart';
 import '../features/prompts/prompt_library.dart';
+import '../core/skills.dart';
 import '../features/search/search_screen.dart';
+import '../features/skills/skill_library.dart';
 import '../features/share/share_out.dart';
 import '../features/sharing/members_screen.dart';
 import '../features/tasks/tasks_screen.dart';
@@ -63,7 +65,7 @@ const _minColumnWidth = 380.0;
 /// Recent notes shown above the tree.
 const _recentShown = 5;
 
-enum _VaultAction { prompts, files, members, tasks, trash, export, import }
+enum _VaultAction { prompts, skills, members, tasks, trash, export, import }
 
 /// The page a published note is read at: `https://<domain>/p/<token>` (the API's domain).
 String publicNoteUrl(AppConfig config, String token) {
@@ -480,7 +482,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     final fromPath = _pathOfColumn(from);
     final hit = resolveNoteLink(raw, _notes, fromPath);
     if (hit != null) return _go((t) => trailFollow(t, from, hit.id));
-    if (!_canEdit) return _toast('That note doesn’t exist, and this vault is read-only for you.');
+    if (!_canEdit) return _toast('That note doesn’t exist, and this library is read-only for you.');
     try {
       final note = await _createNote(newNotePathFor(raw));
       _refreshTree();
@@ -717,7 +719,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     await showPromptDialog(
       context,
       title: 'Rename or move note',
-      label: 'Path in the vault',
+      label: 'Path in the library',
       initial: meta.path.replaceFirst(RegExp(r'\.md$', caseSensitive: false), ''),
       hint: 'Change the folder part to move it, like Archive/2026/Plan.',
       submitLabel: 'Save',
@@ -767,7 +769,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     _toast(err ?? 'Moved “${meta.title}” to ${folderLabel(folder)}.');
   }
 
-  /// An attachment dropped on a folder (online only, like the Files screen's move).
+  /// An attachment dropped on a folder (online only).
   Future<void> _moveFileInto(TreeFile f, String folder) async {
     try {
       await _api.moveFile(_vault.id, f.id, folder);
@@ -989,7 +991,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
           title: 'This note changed since you opened it',
           message:
               'A newer version (v${current.version}) exists. Move “${meta.title}” to the trash anyway? '
-              'It goes with the newer text, for everyone in this vault.',
+              'It goes with the newer text, for everyone in this library.',
           confirmLabel: 'Move to trash anyway',
           danger: true,
         );
@@ -1226,9 +1228,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     return toggleTaskInNote(_api, _vault.id, t);
   }
 
-  /// The vault's menu: files, members, tasks, trash, export and import.
+  /// The vault's menu: prompts, members, tasks, trash, export and import. Attachments live
+  /// in the tree (the folder menu uploads).
   Widget _vaultMenu(bool online, {bool rail = false}) {
-    // Everything here needs the server, except Files (M11b: the copies kept offline).
+    // Everything here needs the server, except Prompts.
     PopupMenuItem<_VaultAction> item(_VaultAction v, IconData icon, String label, {bool offline = false}) {
       final on = online || offline;
       return PopupMenuItem(
@@ -1245,7 +1248,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     }
 
     return PopupMenuButton<_VaultAction>(
-      tooltip: 'Vault menu',
+      tooltip: 'Library menu',
       icon: Icon(rail ? Icons.more_horiz : Icons.more_vert),
       style: rail
           ? IconButton.styleFrom(fixedSize: const Size(44, 44), foregroundColor: NotesTokens.of(context).muted)
@@ -1253,14 +1256,13 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       onSelected: _onVaultAction,
       itemBuilder: (_) => [
         item(_VaultAction.prompts, Icons.data_object, 'Prompts', offline: true),
-        // M11b: Files works offline too (the files kept on this device).
-        item(_VaultAction.files, Icons.attach_file, 'Files', offline: true),
+        item(_VaultAction.skills, Icons.auto_awesome_outlined, 'Skills', offline: true),
         item(_VaultAction.members, Icons.group_outlined, 'Members'),
         const PopupMenuDivider(),
         item(_VaultAction.tasks, Icons.checklist, 'Tasks'),
         item(_VaultAction.trash, Icons.delete_outline, 'Trash'),
         const PopupMenuDivider(),
-        item(_VaultAction.export, Icons.download_outlined, 'Export vault'),
+        item(_VaultAction.export, Icons.download_outlined, 'Export library'),
         if (_canEdit) item(_VaultAction.import, Icons.upload_outlined, 'Import zip…'),
       ],
     );
@@ -1270,8 +1272,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     switch (a) {
       case _VaultAction.prompts:
         _openPrompts();
-      case _VaultAction.files:
-        _openFiles();
+      case _VaultAction.skills:
+        _openSkills();
       case _VaultAction.members:
         _push((_) => MembersScreen(vault: _vault));
       case _VaultAction.tasks:
@@ -1448,6 +1450,48 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
 
   void _newPrompt() => unawaited(_newNote(promptsFolder));
 
+  /// The vault's skills, as a screen over whatever is open.
+  void _openSkills() {
+    _closeDrawers();
+    _present((_) => SkillLibraryScreen(vault: _vault, onOpen: _open, onNewSkill: _newSkill));
+  }
+
+  void _newSkill() => unawaited(_createSkill());
+
+  /// Asks for a skill's name (made a valid one) and creates `Skills/<name>/SKILL.md` from the
+  /// starter text, then opens it.
+  Future<void> _createSkill() async {
+    String? createdId;
+    await showPromptDialog(
+      context,
+      title: 'New skill',
+      label: 'Skill name',
+      hint: 'Lowercase letters, digits and hyphens, like cover-letters: Claude knows the skill by it.',
+      submitLabel: 'Create skill',
+      onSubmit: (raw) async {
+        final name = skillName(raw);
+        if (name.isEmpty) return 'Use letters or digits in the name.';
+        final folders = ref.read(treeProvider(_vault.id)).value?.folders ?? const [];
+        if (folders.any((f) => pathKey(f) == pathKey('$skillsFolder/$name'))) {
+          return 'There is already a skill folder “$name”.';
+        }
+        try {
+          final note = await _createNote(
+            '$skillsFolder/$name/$skillFile',
+            body: skillNote(name, newSkillDescription, newSkillBody),
+          );
+          _refreshTree();
+          createdId = note.id;
+          return null;
+        } on PathTakenException {
+          return 'There is already a skill “$name”.';
+        }
+      },
+    );
+    final id = createdId;
+    if (id != null && mounted) await _open(id);
+  }
+
   // SearchScreen pops itself, then calls onOpen.
   void _openSearch() => _present((_) => SearchScreen(vault: _vault, onOpen: _open));
 
@@ -1459,7 +1503,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     _openCommandSheet();
   }
 
-  /// An attachment tapped in the tree: like the Files screen (the device's copy first).
+  /// An attachment tapped in the tree: the device's copy first.
   Future<void> _openFile(TreeFile f) async {
     final meta = FileMeta.fromTree(f);
     if (!canOpenAttachment(ref, _vault.id, meta, online: _online)) {
@@ -1472,12 +1516,92 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     }
   }
 
+  /// An attachment row's menu (web fileMenuItems, plus Copy embed).
+  Future<void> _onFileAction(TreeFile f, FileAction a) async {
+    final meta = FileMeta.fromTree(f);
+    switch (a) {
+      case FileAction.open:
+        return _openFile(f);
+      case FileAction.download:
+        try {
+          await openAttachment(ref, _vault.id, meta, download: true);
+        } catch (e) {
+          _toast(couldnt('download “${f.name}”', e));
+        }
+      case FileAction.share:
+        try {
+          await shareAttachment(ref, _vault.id, meta);
+        } catch (e) {
+          _toast(couldnt('share “${f.name}”', e));
+        }
+      case FileAction.copyEmbed:
+        final embed = embedFor(f, _tree.files);
+        await Clipboard.setData(ClipboardData(text: embed));
+        _toast('Copied $embed');
+      case FileAction.move:
+        final folders = allFolders(_tree);
+        if (!folders.any((d) => d.isNotEmpty && pathKey(d) != pathKey(f.folder))) {
+          return _toast('There is no other folder to move “${f.name}” to.');
+        }
+        final to = await showFolderPicker(
+          context,
+          folders,
+          title: 'Move “${f.name}” to',
+          current: f.folder,
+          root: false,
+        );
+        if (to != null && mounted) await _moveFileInto(f, to);
+      case FileAction.trash:
+        await _trashFile(f);
+    }
+  }
+
+  /// Moves an attachment to the trash (restorable for 30 days); the snack bar offers Undo.
+  Future<void> _trashFile(TreeFile f) async {
+    final api = _api;
+    final vaultId = _vault.id;
+    void refresh() {
+      if (!mounted) return;
+      _refreshTree();
+      ref.invalidate(filesProvider(vaultId));
+    }
+
+    try {
+      await api.deleteFile(vaultId, f.id);
+    } catch (e) {
+      return _toast(couldnt('move “${f.name}” to the trash', e));
+    }
+    refresh();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Moved “${f.name}” to the trash.'),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () async {
+              try {
+                final restored = await api.restoreFile(vaultId, f.id);
+                if (restored.name != f.name || restored.folder != f.folder) {
+                  _toast('Restored as “${restored.path}”.');
+                }
+              } catch (e) {
+                _toast(couldnt('restore “${f.name}”', e));
+              }
+              refresh();
+            },
+          ),
+        ),
+      );
+  }
+
   /// "Keep attachments offline" for [folder] ('' = the whole vault) on this device.
   Future<void> _keepOffline(String folder, bool on) async {
     final sync = _sync;
     if (sync == null) return;
     final files = ref.read(treeProvider(_vault.id)).value?.files ?? const <TreeFile>[];
-    final where = folder.isEmpty ? 'this vault' : folder;
+    final where = folder.isEmpty ? 'this library' : folder;
     final size = formatBytes(folderSize(files, folder));
     try {
       await sync.setOfflineFolder(folder, on);
@@ -1491,11 +1615,12 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     }
   }
 
-  /// Attachments; uploads go to the open note's folder (M11b).
-  void _openFiles() {
-    final id = _openId;
-    final path = id == null ? null : (_pane?.path ?? _metaOf(id)?.path);
-    _present((_) => FilesScreen(vault: _vault, folder: path == null ? '' : parentFolder(path)), side: true);
+  /// The folder menu's "Upload here…": pick a file and upload it into [folder].
+  Future<void> _uploadTo(String folder) async {
+    // The upload may outlive this screen; note previews still watch the files list.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final message = await pickAndUpload(container, _vault.id, folder);
+    if (message != null && mounted) _toast(message);
   }
 
   void _openHistory() {
@@ -1547,6 +1672,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       apple: isApplePlatform,
       newNote: () => _newNote(''),
       newPrompt: _newPrompt,
+      newSkill: _newSkill,
       newFromTemplate: _newFromTemplate,
       newFolder: () => _newFolder(''),
       daily: _openDaily,
@@ -1561,8 +1687,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
       history: _openHistory,
       toggleKeptOffline: kept == null ? null : () => _keepOffline(folder, !kept),
       searchText: _openSearch,
-      files: _openFiles,
       prompts: _openPrompts,
+      skills: _openSkills,
       tasks: () => _onVaultAction(_VaultAction.tasks),
       openTrash: () => _onVaultAction(_VaultAction.trash),
       shareVault: () => _onVaultAction(_VaultAction.members),
@@ -1649,6 +1775,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
         return NoteTreeView(
           nodes: buildTree(value.folders, value.notes, tag: tag, files: value.files),
           onOpenFile: _openFile,
+          onFileAction: _onFileAction,
           attachments: attachments,
           folderSize: (folder) => folderSize(value.files, folder),
           onKeepOffline: _keepOffline,
@@ -1661,6 +1788,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
           onDeleteFolder: _deleteFolder,
           onMoveFolder: _pickFolderForFolder,
           onRenameFolder: _renameFolder,
+          onUploadTo: _uploadTo,
           // No dragging under a tag filter: the tree shows only part of each folder.
           onDrop: tag == null ? _onDrop : null,
           onDownloadFolder: (folder) => exportFolder(context, _vault, folder),
@@ -2236,8 +2364,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> implements Tr
     (elsewhere > 0
         ? (
             Icons.cloud_upload_outlined,
-            '$elsewhere waiting in other vaults',
-            'Changes made offline in other vaults are sent in the background.',
+            '$elsewhere waiting in other libraries',
+            'Changes made offline in other libraries are sent in the background.',
           )
         : null);
 

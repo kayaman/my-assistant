@@ -79,6 +79,12 @@ const withFile = (item: Record<string, unknown> | null, id = 'f1') =>
     .on(GetCommand, { Key: { PK: 'VAULT#v1', SK: `FILE#${id}` } })
     .resolves(item ? { Item: item } : {});
 
+/** The folder uploads below go to (no file sits at the top level). */
+const withFolder = () =>
+  ddb
+    .on(GetCommand, { Key: { PK: 'VAULT#v1', SK: 'FOLDER#files' } })
+    .resolves({ Item: { PK: 'VAULT#v1', SK: 'FOLDER#files', path: 'Files' } });
+
 const cancelled = (codes: string[]) =>
   new TransactionCanceledException({
     message: 'cancelled',
@@ -100,14 +106,16 @@ beforeEach(() => {
 describe('POST files (create)', () => {
   it('stores meta + name lock in one transaction and returns a presigned POST with the size condition', async () => {
     role('editor');
+    withFolder();
     ddb.on(TransactWriteCommand).resolves({});
     const res = await call(CREATE, {
-      body: { name: 'Diagram.png', size: 1234, contentType: 'image/png' },
+      body: { name: 'Diagram.png', size: 1234, contentType: 'image/png', folder: 'files' },
     });
     expect(res.status).toBe(201);
     const { file, upload } = res.json;
     expect(file).toMatchObject({
       name: 'Diagram.png',
+      folder: 'Files',
       size: 1234,
       contentType: 'image/png',
       status: 'pending',
@@ -130,13 +138,17 @@ describe('POST files (create)', () => {
     expect(ttl).toBeLessThanOrEqual(600);
 
     const items = ddb.commandCalls(TransactWriteCommand)[0]!.args[0].input.TransactItems!;
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(4);
     expect(items[2]!.ConditionCheck).toMatchObject({
       Key: { PK: 'VAULT#v1', SK: 'META' },
       ConditionExpression: 'attribute_exists(PK) AND attribute_not_exists(deleting)',
     });
+    expect(items[3]!.ConditionCheck).toMatchObject({
+      Key: { PK: 'VAULT#v1', SK: 'FOLDER#files' },
+      ConditionExpression: 'attribute_exists(PK)',
+    });
     expect(items[0]!.Put).toMatchObject({
-      Item: { PK: 'VAULT#v1', SK: 'FILENAME#diagram.png', fileId: file.id },
+      Item: { PK: 'VAULT#v1', SK: 'FILENAME#files/diagram.png', fileId: file.id },
       ConditionExpression: 'attribute_not_exists(PK)',
     });
     expect(items[1]!.Put).toMatchObject({
@@ -156,9 +168,10 @@ describe('POST files (create)', () => {
 
   it('409 path_taken when the name exists (case-insensitive lock)', async () => {
     role('editor');
+    withFolder();
     ddb.on(TransactWriteCommand).rejects(cancelled(['ConditionalCheckFailed', 'None']));
     const res = await call(CREATE, {
-      body: { name: 'diagram.PNG', size: 10, contentType: 'image/png' },
+      body: { name: 'diagram.PNG', size: 10, contentType: 'image/png', folder: 'Files' },
     });
     expect(res.status).toBe(409);
     expect(res.json).toEqual({ error: 'path_taken' });

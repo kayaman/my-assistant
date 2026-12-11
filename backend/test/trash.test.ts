@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { call, mkFile, mkNote, type World, world } from './harness';
+import { call, mkFile, mkFileIn, mkNote, type World, world } from './harness';
 
 const purgeFn = (await import('../src/handlers/purge')).handler;
 const purgeCtx = {
@@ -232,14 +232,19 @@ describe('restore', () => {
   });
 
   it('file: name taken -> "Pic (restored).png"', async () => {
-    mkFile(w, 'f1', 'Pic.png');
+    await call('POST /api/vaults/{vaultId}/folders', { body: { path: 'Trip' } });
+    mkFileIn(w, 'f1', 'Trip', 'Pic.png');
     await call(DEL_FILE, { params: { fileId: 'f1' } });
-    mkFile(w, 'f2', 'pic.PNG');
+    mkFileIn(w, 'f2', 'Trip', 'pic.PNG');
     const res = await call(RESTORE_FILE, { params: { fileId: 'f1' } });
     expect(res.status).toBe(200);
     expect(res.json).toMatchObject({ id: 'f1', name: 'Pic (restored).png', status: 'ready' });
-    expect(w.table.get('VAULT#v1', 'FILENAME#pic (restored).png')).toMatchObject({ fileId: 'f1' });
-    expect(w.table.get('VAULT#v1', 'FILE#f1')).toMatchObject({ nameKey: 'pic (restored).png' });
+    expect(w.table.get('VAULT#v1', 'FILENAME#trip/pic (restored).png')).toMatchObject({
+      fileId: 'f1',
+    });
+    expect(w.table.get('VAULT#v1', 'FILE#f1')).toMatchObject({
+      nameKey: 'trip/pic (restored).png',
+    });
     expect(w.table.get('VAULT#v1', 'TRASH#FILE#f1')).toBeUndefined();
   });
 

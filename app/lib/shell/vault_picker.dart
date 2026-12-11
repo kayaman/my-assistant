@@ -23,7 +23,7 @@ class VaultPicker extends ConsumerWidget {
       // The AuthGate is already returning to sign-in.
     } catch (e) {
       if (context.mounted) {
-        final msg = couldnt('create the vault', e);
+        final msg = couldnt('create the library', e);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       }
     }
@@ -34,14 +34,14 @@ class VaultPicker extends ConsumerWidget {
     // M10: offline changes not yet sent, per vault.
     final waiting = ref.watch(pendingByVaultProvider).value ?? const {};
     return Scaffold(
-      appBar: AppBar(title: const Text('Vaults'), actions: const [AccountMenu()]),
+      appBar: AppBar(title: const Text('Libraries'), actions: const [AccountMenu()]),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _create(context, ref),
         icon: const Icon(Icons.add),
-        label: const Text('New vault'),
+        label: const Text('New library'),
       ),
       body: vaults.isEmpty
-          ? const Center(child: Text('No vaults yet. Create one to start writing.'))
+          ? const Center(child: Text('No libraries yet. Create one to start writing.'))
           : Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 640),
@@ -84,7 +84,7 @@ class _NewVaultDialogState extends State<_NewVaultDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-        title: const Text('New vault'),
+        title: const Text('New library'),
         content: TextField(
           controller: _name,
           autofocus: true,

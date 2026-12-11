@@ -218,16 +218,28 @@ describe('sidebar drag and drop', () => {
   it('the root drop zone appears while dragging and takes items to the vault root', async () => {
     const p = await mount();
     expect(document.querySelector('.tree-root-drop')).toBeNull();
-    await fire(fileRow('pic.png'), 'dragstart');
+    await fire(noteRow('Plan'), 'dragstart');
     const zone = document.querySelector('.tree-root-drop');
-    expect(zone?.textContent).toBe('Move to the vault root');
+    expect(zone?.textContent).toBe('Move to the library root');
     expect(await fire(zone, 'dragover')).toBe(true);
     await fire(zone, 'drop');
     expect(p.onDropItem).toHaveBeenCalledWith(
-      { kind: 'file', id: 'f1', name: 'pic.png', folder: 'Work' },
+      { kind: 'note', id: 'b', path: 'Work/Plan.md', title: 'Plan' },
       '',
     );
     expect(document.querySelector('.tree-root-drop')).toBeNull();
+  });
+
+  it('an attachment can’t go to the vault root: no root drop zone, folders still take it', async () => {
+    const p = await mount();
+    await fire(fileRow('pic.png'), 'dragstart');
+    expect(document.querySelector('.tree-root-drop')).toBeNull();
+    expect(await fire(folderRow('Archive'), 'dragover')).toBe(true);
+    await fire(folderRow('Archive'), 'drop');
+    expect(p.onDropItem).toHaveBeenCalledWith(
+      { kind: 'file', id: 'f1', name: 'pic.png', folder: 'Work' },
+      'Archive',
+    );
   });
 
   it('offline only notes can be dragged (folders and attachments need the server)', async () => {

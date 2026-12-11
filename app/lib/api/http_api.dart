@@ -271,7 +271,7 @@ class HttpNotesApi implements NotesApi {
     String contentType,
     int size,
     Stream<List<int>> Function() read, {
-    String folder = '',
+    required String folder,
   }) async {
     // Mirrors the S3 policy's content-length-range 1..maxFileBytes, so a doomed upload
     // never creates a pending file record.
@@ -280,7 +280,7 @@ class HttpNotesApi implements NotesApi {
       'name': name,
       'size': size,
       'contentType': contentType,
-      if (folder.isNotEmpty) 'folder': folder,
+      'folder': folder,
     }));
 
     // Presigned POST straight to S3: no Authorization header (the policy authorizes it),

@@ -56,8 +56,8 @@ export function TaskList({
         </fieldset>
       </header>
       <p className="view-intro">
-        Every <code>- [ ]</code> task in this vault. New tasks can take a few seconds to show up.
-        {!canEdit && ' This vault is read-only for you.'}
+        Every <code>- [ ]</code> task in this library. New tasks can take a few seconds to show up.
+        {!canEdit && ' This library is read-only for you.'}
       </p>
       {stale && (
         <p className="view-warning" role="status">

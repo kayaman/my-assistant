@@ -34,6 +34,7 @@ class CommandCtx {
     this.apple = false,
     this.newNote,
     this.newPrompt,
+    this.newSkill,
     this.newFromTemplate,
     this.newFolder,
     this.daily,
@@ -48,8 +49,8 @@ class CommandCtx {
     this.history,
     this.toggleKeptOffline,
     this.searchText,
-    this.files,
     this.prompts,
+    this.skills,
     this.tasks,
     this.openTrash,
     this.shareVault,
@@ -99,6 +100,9 @@ class CommandCtx {
 
   /// A note in Prompts/ from the starter text.
   final VoidCallback? newPrompt;
+
+  /// A skill: asks for its name, then `Skills/<name>/SKILL.md` from the starter text.
+  final VoidCallback? newSkill;
   final VoidCallback? newFromTemplate;
   final VoidCallback? newFolder;
   final VoidCallback? daily;
@@ -119,10 +123,12 @@ class CommandCtx {
 
   // The vault.
   final VoidCallback? searchText;
-  final VoidCallback? files;
 
   /// The prompt library.
   final VoidCallback? prompts;
+
+  /// The Skills screen.
+  final VoidCallback? skills;
   final VoidCallback? tasks;
 
   /// The trash screen (not "move to trash").
@@ -260,6 +266,11 @@ final List<_Spec> _registry = [
       needs: (c) => c.newPrompt,
       when: (c) => c.canEdit,
       run: (c) => c.newPrompt?.call()),
+  _cmd('newSkill', 'New skill', CommandGroup.create,
+      keywords: ['create', 'add', 'claude', 'agent skill', 'SKILL.md'],
+      needs: (c) => c.newSkill,
+      when: (c) => c.canEdit,
+      run: (c) => c.newSkill?.call()),
   _cmd('newFromTemplate', 'New note from template…', CommandGroup.create,
       keywords: ['create', 'template'],
       needs: (c) => c.newFromTemplate,
@@ -352,13 +363,16 @@ final List<_Spec> _registry = [
       needs: (c) => c.searchText,
       when: (c) => c.inVault,
       run: (c) => c.searchText?.call()),
-  _cmd('files', 'Files', CommandGroup.vault,
-      keywords: ['attachments', 'upload'], needs: (c) => c.files, when: (c) => c.inVault, run: (c) => c.files?.call()),
   _cmd('prompts', 'Prompts', CommandGroup.vault,
       keywords: ['library', 'saved prompts'],
       needs: (c) => c.prompts,
       when: (c) => c.inVault,
       run: (c) => c.prompts?.call()),
+  _cmd('skills', 'Skills', CommandGroup.vault,
+      keywords: ['claude', 'agent skills', 'SKILL.md', 'download for claude'],
+      needs: (c) => c.skills,
+      when: (c) => c.inVault,
+      run: (c) => c.skills?.call()),
   _cmd('tasks', 'Tasks', CommandGroup.vault,
       keywords: ['todo', 'checklist'],
       needs: (c) => c.tasks,
@@ -369,12 +383,12 @@ final List<_Spec> _registry = [
       needs: (c) => c.openTrash,
       when: (c) => c.inVault && !c.offline,
       run: (c) => c.openTrash?.call()),
-  _cmd('shareVault', 'Share vault…', CommandGroup.vault,
+  _cmd('shareVault', 'Share library…', CommandGroup.vault,
       keywords: ['members', 'invite'],
       needs: (c) => c.shareVault,
       when: (c) => c.inVault && !c.offline,
       run: (c) => c.shareVault?.call()),
-  _cmd('exportVault', 'Export vault (.zip)…', CommandGroup.vault,
+  _cmd('exportVault', 'Export library (.zip)…', CommandGroup.vault,
       keywords: ['download', 'backup'],
       needs: (c) => c.exportVault,
       when: (c) => c.inVault && !c.offline,
@@ -384,8 +398,8 @@ final List<_Spec> _registry = [
       needs: (c) => c.importVault,
       when: (c) => c.canEdit && !c.offline,
       run: (c) => c.importVault?.call()),
-  _cmd('switchVault', 'Switch vault…', CommandGroup.vault,
-      keywords: ['all vaults'],
+  _cmd('switchVault', 'Switch library…', CommandGroup.vault,
+      keywords: ['all libraries'],
       needs: (c) => c.switchVault,
       when: (c) => c.inVault,
       run: (c) => c.switchVault?.call()),

@@ -8,4 +8,5 @@ export * from './notetext';
 export * from './paths';
 export * from './prompts';
 export * from './roles';
+export * from './skills';
 export * from './trail';

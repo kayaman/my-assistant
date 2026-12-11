@@ -1,7 +1,7 @@
 import { pathKey } from '@notes/core';
 import { useId, useState } from 'react';
 import { folderLabel } from '../files/fileList';
-import { folderOfItem, type MoveItem, nameOfItem, pickerFolders } from '../folderMove';
+import { fileTargets, folderOfItem, type MoveItem, nameOfItem, pickerFolders } from '../folderMove';
 import { Modal } from '../ui/Modal';
 
 type Props = {
@@ -22,7 +22,10 @@ const HINTS: Record<MoveItem['kind'], string> = {
   folder: 'Its notes, subfolders and attachments move with it. Links by name keep working.',
 };
 
-/** "Move to folder…": pick the vault root or a folder. A folder can't go inside itself. */
+/**
+ * "Move to folder…": pick the vault root or a folder. A folder can't go inside itself; an
+ * attachment can't go to the root.
+ */
 export function MoveToFolderDialog(props: Props) {
   return (
     <Modal title={`Move “${nameOfItem(props.item)}”`} onClose={props.onClose}>
@@ -32,10 +35,11 @@ export function MoveToFolderDialog(props: Props) {
 }
 
 export function MoveToFolderForm({ item, folders, notePaths, onMove, onClose }: Props) {
-  const options = pickerFolders(folders, item.kind === 'folder' ? item.path : undefined, notePaths);
+  const all = pickerFolders(folders, item.kind === 'folder' ? item.path : undefined, notePaths);
+  const options = item.kind === 'file' ? fileTargets(all) : all;
   const here = folderOfItem(item);
   const [folder, setFolder] = useState(
-    () => options.find((f) => pathKey(f) === pathKey(here)) ?? '',
+    () => options.find((f) => pathKey(f) === pathKey(here)) ?? options[0] ?? '',
   );
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);

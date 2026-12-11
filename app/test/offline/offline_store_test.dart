@@ -417,6 +417,16 @@ void main() {
       expect(Directory('${dir.path}/offline/u1').existsSync(), isFalse);
     });
 
+    test('file: a download that starts after the wipe is cancelled, not left hanging', () async {
+      final s = storage.vault('u1', 'v1');
+      await storage.wipeUser('u1');
+      final bytes = StreamController<List<int>>();
+      expect(await s.writeFile('f1', bytes.stream), isNull);
+      expect(bytes.hasListener, isFalse);
+      await bytes.close(); // completes only because writeFile cancelled the stream
+      expect(Directory('${dir.path}/offline/u1').existsSync(), isFalse);
+    });
+
     test('file: prune drops the files of users without unsent edits', () async {
       await storage.vault('u1', 'v1').writeFile('f1', chunks([
         [1],

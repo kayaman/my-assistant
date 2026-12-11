@@ -266,11 +266,11 @@ describe('the prompt library', () => {
     return e;
   };
 
-  it('is the vault home: prompts from this device, and a row opens the prompt', async () => {
+  it('is its own view: prompts from this device, and a row opens the prompt', async () => {
     const e = withPrompt();
-    await render(e, '/v/v');
+    await render(e, '/v/v/prompts');
     expect(document.querySelector('.prompt-library h1')?.textContent).toBe('Prompts');
-    // In a pane that shrinks to the screen and scrolls, like the Prompts view.
+    // In a pane that shrinks to the screen and scrolls.
     expect(document.querySelector('.stage > .solo > .prompt-library')).not.toBeNull();
     const row = document.querySelector<HTMLButtonElement>('.prompt-row');
     expect(row?.querySelector('.prompt-row-desc')?.textContent).toBe(
@@ -282,6 +282,21 @@ describe('the prompt library', () => {
     await click(row);
     expect(location.pathname).toBe('/v/v/n/p1');
     expect(document.querySelector('.prompt-panel')).not.toBeNull();
+  });
+
+  it('the vault home is its dashboard; a prompt there opens it, the logo comes back', async () => {
+    await render(withPrompt(), '/v/v');
+    expect(document.querySelector('.stage > .solo > .home')).not.toBeNull();
+    expect(document.querySelector('.prompt-library')).toBeNull();
+    const prompt = [...document.querySelectorAll<HTMLButtonElement>('.home-card .home-row')].find(
+      (b) => b.textContent?.includes('Summarise'),
+    );
+    await click(prompt);
+    expect(location.pathname).toBe('/v/v/n/p1');
+    await click(document.querySelector<HTMLButtonElement>('.rail-brand'));
+    expect(location.pathname).toBe('/v/v');
+    expect(document.querySelector('.home')).not.toBeNull();
+    expect(stored()?.ids ?? []).toEqual([]);
   });
 
   it('the rail opens it over the open notes, which stay in the trail', async () => {
@@ -388,8 +403,8 @@ describe('the trail on a desktop', () => {
     expect(stored()).toEqual({ ids: [], active: -1, win: 0 });
     expect(location.pathname).toBe('/v/v');
     expect(columns()).toHaveLength(0);
-    // With no note open, the vault's home is its prompt library.
-    expect(document.querySelector('.prompt-library h1')?.textContent).toBe('Prompts');
+    // With no note open, the vault's home is its dashboard.
+    expect(document.querySelector('.home')).not.toBeNull();
   });
 
   it('a reload keeps the trail of the session (sessionStorage), with the URL’s note active', async () => {
@@ -540,7 +555,9 @@ describe('tablet and phone', () => {
     await click(byLabel('Folders'));
     expect(document.querySelector('.folders-overlay nav.sidebar')).not.toBeNull();
     expect(document.querySelector('.folders-overlay nav.rail')).not.toBeNull();
-    expect(document.querySelector('.fab')?.textContent).toBe('New prompt');
+    // The drawer has the New menu: no floating button over it.
+    expect(document.querySelector('.fab')).toBeNull();
+    expect(document.querySelector('.folders-overlay [aria-label="New"]')).not.toBeNull();
     // Picking a note closes the drawer and starts a fresh trail.
     const row = [...document.querySelectorAll<HTMLAnchorElement>('a.tree-row')].find(
       (a) => a.textContent === 'Other',
@@ -550,7 +567,7 @@ describe('tablet and phone', () => {
     expect(stored()).toEqual({ ids: ['n4'], active: 0, win: 0 });
   });
 
-  it('a phone has Back: the previous column, then the prompt library', async () => {
+  it('a phone has Back: the previous column, then the library’s home', async () => {
     setWidth(390);
     await render(fakeEngine());
     await click(link(active(), 'Architecture'));
@@ -561,10 +578,11 @@ describe('tablet and phone', () => {
     await click(byLabel('Back'));
     expect(stored()?.ids ?? []).toEqual([]);
     expect(document.querySelector('.folders-overlay nav.sidebar')).toBeNull();
-    expect(document.querySelector('.prompt-library h1')?.textContent).toBe('Prompts');
-    expect(document.querySelector('.strip-empty')?.textContent).toBe('Prompts');
+    expect(document.querySelector('.home')).not.toBeNull();
+    expect(document.querySelector('.strip-empty')?.textContent).toBe('Home');
     expect(document.querySelector('.strip [aria-label="Back"]')).toBeNull();
-    expect(document.querySelector('.fab')?.textContent).toBe('New prompt');
+    // The dashboard has its own New buttons: no floating one on it.
+    expect(document.querySelector('.fab')).toBeNull();
   });
 });
 

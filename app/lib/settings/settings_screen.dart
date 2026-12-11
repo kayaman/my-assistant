@@ -73,7 +73,7 @@ class SettingsScreen extends ConsumerWidget {
                 const SizedBox(height: 32),
                 const Divider(),
                 const SizedBox(height: 8),
-                Text('Vault settings', style: theme.textTheme.titleMedium),
+                Text('Library settings', style: theme.textTheme.titleMedium),
                 Text('For everyone in “${v.name}”.', style: theme.textTheme.bodySmall),
                 const SizedBox(height: 12),
                 VaultSettingsForm(vault: v),
@@ -213,7 +213,7 @@ class _VaultSettingsFormState extends ConsumerState<VaultSettingsForm> {
     try {
       final v = await ref.read(apiProvider).updateVaultSettings(widget.vault.id, s);
       ref.read(vaultSettingsOverrideProvider(widget.vault.id).notifier).set(v.settings);
-      messenger.showSnackBar(const SnackBar(content: Text('Vault settings saved.')));
+      messenger.showSnackBar(const SnackBar(content: Text('Library settings saved.')));
     } on UnauthorizedException {
       return;
     } catch (e) {
@@ -234,7 +234,7 @@ class _VaultSettingsFormState extends ConsumerState<VaultSettingsForm> {
         TextField(
           key: const Key('daily-folder'),
           controller: _folder,
-          decoration: const InputDecoration(labelText: 'Daily notes folder', helperText: 'Empty = the vault root.'),
+          decoration: const InputDecoration(labelText: 'Daily notes folder', helperText: 'Empty = the library root.'),
         ),
         const SizedBox(height: 12),
         TextField(
@@ -277,7 +277,7 @@ class _VaultSettingsFormState extends ConsumerState<VaultSettingsForm> {
               ),
             FilledButton(
               onPressed: _busy || !online ? null : _save,
-              child: const Text('Save vault settings'),
+              child: const Text('Save library settings'),
             ),
           ],
         ),

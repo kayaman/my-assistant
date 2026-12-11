@@ -39,9 +39,9 @@ export function SharedBadge({ vault }: { vault: VaultSummary }) {
   });
   if (!isSharedVault(vault.role, q.data?.members.length)) return null;
   return (
-    <span className="shared-badge" title={`Shared vault · you’re ${ROLE_LABEL[vault.role]}`}>
+    <span className="shared-badge" title={`Shared library · you’re ${ROLE_LABEL[vault.role]}`}>
       <PeopleIcon size={13} />
-      <span className="sr-only">Shared vault, your role:</span>
+      <span className="sr-only">Shared library, your role:</span>
       {vault.role}
     </span>
   );

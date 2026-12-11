@@ -120,14 +120,14 @@ export function VaultSettingsForm({
         setMsg(err ? { error: err } : { ok: 'Saved.' });
       }}
     >
-      <h3 id="set-vault">“{vault.name}” vault</h3>
-      <p className="field-hint">These apply to everyone in this vault.</p>
+      <h3 id="set-vault">“{vault.name}” library</h3>
+      <p className="field-hint">These apply to everyone in this library.</p>
       <label className="field" htmlFor={ids.folder}>
         <span>Daily notes folder</span>
         <input
           id={ids.folder}
           value={s.dailyFolder}
-          placeholder="Vault root"
+          placeholder="Library root"
           autoComplete="off"
           onChange={(e) => set({ dailyFolder: e.target.value })}
         />
@@ -151,7 +151,7 @@ export function VaultSettingsForm({
         <input
           id={ids.tplFolder}
           value={s.templatesFolder}
-          placeholder="Vault root"
+          placeholder="Library root"
           autoComplete="off"
           onChange={(e) => set({ templatesFolder: e.target.value })}
         />
@@ -196,12 +196,19 @@ export function VaultSettingsForm({
           disabled={busy || offline}
           title={offline ? OFFLINE_HINT : undefined}
         >
-          Save vault settings
+          Save library settings
         </button>
       </div>
     </form>
   );
 }
+
+export type SettingsTab = 'general' | 'connect';
+
+const TABS: { id: SettingsTab; label: string }[] = [
+  { id: 'general', label: 'General' },
+  { id: 'connect', label: 'Connect AI' },
+];
 
 export function SettingsDialog({
   prefs,
@@ -211,6 +218,7 @@ export function SettingsDialog({
   onSaveVault,
   offline = false,
   mcp = mcpConfig(import.meta.env),
+  initialTab = 'general',
   onClose,
 }: {
   prefs: ThemePrefs;
@@ -218,20 +226,71 @@ export function SettingsDialog({
   /** Set only for owners: the vault section is theirs alone. */
   vault: VaultSummary | undefined;
   notes: readonly NoteMeta[];
+  /** Resolves with an error to show; on success the caller closes the dialog and says so. */
   onSaveVault: (settings: VaultSettings) => Promise<string | undefined>;
   offline?: boolean;
   /** The MCP server for Claude; defaults to the build env, hidden when it isn't set. */
   mcp?: McpConfig;
+  /** The tab shown first (the Connect AI tab is there only when `mcp` is set). */
+  initialTab?: SettingsTab;
   onClose: () => void;
 }) {
+  const tabs = mcp ? TABS : TABS.filter((t) => t.id !== 'connect');
+  const [tab, setTab] = useState<SettingsTab>(
+    tabs.some((t) => t.id === initialTab) ? initialTab : 'general',
+  );
+  const base = useId();
+  const tabId = (t: SettingsTab) => `${base}-tab-${t}`;
+  const panelId = `${base}-panel`;
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    e.preventDefault();
+    const i = tabs.findIndex((t) => t.id === tab);
+    const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+    if (!next) return;
+    setTab(next.id);
+    document.getElementById(tabId(next.id))?.focus();
+  };
+  const content =
+    tab === 'connect' && mcp ? (
+      <ConnectClaude config={mcp} offline={offline} />
+    ) : (
+      <>
+        <AppearanceSection prefs={prefs} onChange={onTheme} />
+        {vault && (
+          <VaultSettingsForm vault={vault} notes={notes} offline={offline} onSave={onSaveVault} />
+        )}
+      </>
+    );
   return (
     <Modal title="Settings" onClose={onClose} className="settings-dialog">
-      <AppearanceSection prefs={prefs} onChange={onTheme} />
-      {mcp && <ConnectClaude config={mcp} offline={offline} />}
-      {vault && (
-        <VaultSettingsForm vault={vault} notes={notes} offline={offline} onSave={onSaveVault} />
+      {tabs.length > 1 && (
+        <div className="settings-tabs" role="tablist" aria-label="Settings" onKeyDown={onKey}>
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              id={tabId(t.id)}
+              type="button"
+              role="tab"
+              className="settings-tab"
+              aria-selected={tab === t.id}
+              aria-controls={panelId}
+              tabIndex={tab === t.id ? 0 : -1}
+              onClick={() => setTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
       )}
-      {!vault && (
+      {tabs.length > 1 ? (
+        <div id={panelId} role="tabpanel" aria-labelledby={tabId(tab)}>
+          {content}
+        </div>
+      ) : (
+        content
+      )}
+      {(!vault || tab === 'connect') && (
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onClose}>
             Done

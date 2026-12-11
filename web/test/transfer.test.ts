@@ -79,10 +79,10 @@ describe('transferErrorText', () => {
     const { transferErrorText } = await import('../src/transfer');
     const { ApiError } = await import('../src/api');
     expect(transferErrorText(new ApiError(409, 'job_running'), 'export')).toBe(
-      'An export of this vault is already in progress. Try again in a few minutes.',
+      'An export of this library is already in progress. Try again in a few minutes.',
     );
     expect(transferErrorText(new ApiError(409, 'job_running'), 'import')).toBe(
-      'An import into this vault is already in progress. Try again in a few minutes.',
+      'An import into this library is already in progress. Try again in a few minutes.',
     );
     expect(transferErrorText(new Error('boom'), 'export')).toBe('Couldn’t export. boom');
   });

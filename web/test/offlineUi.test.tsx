@@ -11,10 +11,11 @@ import {
   syncLabel,
   treeQueryFn,
 } from '../src/offline/ui';
+import type { MenuItem } from '../src/ui/Menu';
 import { failureText } from '../src/workspace/NotePane';
 import { QuickSwitcher } from '../src/workspace/QuickSwitcher';
 import { VaultSettingsForm } from '../src/workspace/SettingsDialog';
-import { Sidebar } from '../src/workspace/Sidebar';
+import { newMenuItems, Sidebar } from '../src/workspace/Sidebar';
 import { Rail } from '../src/workspace/trail/Rail';
 import { SaveStatus } from '../src/workspace/trail/Status';
 import { vs } from './fixtures';
@@ -81,7 +82,7 @@ describe('sync status chip', () => {
 
   it('explains a refused note in its bar', () => {
     expect(failureText({ status: 403, code: 'forbidden', message: '' })).toMatch(
-      /no longer edit this vault/,
+      /no longer edit this library/,
     );
     expect(failureText({ status: 413, code: 'too_large', message: '' })).toMatch(/too large/);
     expect(failureText({ status: 400, code: 'invalid_path', message: '' })).toMatch(/invalid_path/);
@@ -103,6 +104,7 @@ describe('sync status chip', () => {
           onSignOut={noop}
           onDeleteAccount={noop}
           onSettings={noop}
+          onHome={noop}
         />
         <SaveStatus status="queued" online={false} onRetry={noop} />
       </>,
@@ -134,6 +136,7 @@ describe('sync status chip', () => {
         onSignOut={noop}
         onDeleteAccount={noop}
         onSettings={noop}
+        onHome={noop}
       />,
     );
     expect(html).toMatch(/aria-label="Tasks"[^>]*disabled/);
@@ -212,17 +215,41 @@ describe('online-only actions', () => {
   const tag = (html: string, needle: string) =>
     [...html.matchAll(/<button[^>]*>/g)].map((m) => m[0]).find((b) => b.includes(needle)) ?? '';
 
-  it('sidebar: tasks and trash are disabled offline; folders, new notes and today’s note are not', () => {
+  it('sidebar: tasks and trash are disabled offline; the New menu is not', () => {
     const off = sidebar(true);
-    expect(tag(off, 'aria-label="New folder"')).not.toContain('disabled');
     expect(off).toMatch(/<button[^>]*disabled=""[^>]*title="Not available offline"[^>]*>.*?Tasks/);
     expect(off).toMatch(/<button[^>]*disabled=""[^>]*title="Not available offline"[^>]*>.*?Trash/);
     expect(tag(off, 'aria-label="Delete empty folder Empty"')).not.toContain('disabled');
-    expect(off).toMatch(/<button[^>]*class="btn btn-primary"[^>]*>(?:(?!disabled).)*New prompt/);
-    expect(tag(off, 'aria-label="New note"')).not.toContain('disabled');
+    expect(tag(off, 'aria-label="New"')).not.toContain('disabled');
 
     const on = sidebar(false);
-    expect(tag(on, 'aria-label="New folder"')).not.toContain('disabled');
+    expect(tag(on, 'aria-label="New"')).not.toContain('disabled');
+  });
+
+  it('the New menu: notes, prompts, folders and today’s note work offline; uploads do not', () => {
+    const items = (offline: boolean) =>
+      newMenuItems({
+        folder: 'Jobs',
+        offline,
+        onNote: noop,
+        onPrompt: noop,
+        onSkill: noop,
+        onFolder: noop,
+        onDaily: noop,
+        onUpload: noop,
+      }).filter((i): i is Extract<MenuItem, { label: string }> => 'label' in i);
+    const off = items(true);
+    expect(off.map((i) => i.label)).toEqual([
+      'Note',
+      'Prompt',
+      'Skill',
+      'Today’s note',
+      'Folder…',
+      'Upload files…',
+    ]);
+    expect(off.filter((i) => i.disabled).map((i) => i.label)).toEqual(['Upload files…']);
+    expect(off[0]?.hint).toBe('in “Jobs”');
+    expect(items(false).some((i) => i.disabled)).toBe(false);
   });
 
   it('sidebar: viewers get no folder actions, online or offline', () => {

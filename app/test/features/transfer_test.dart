@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:notes_app/api/models.dart';
-import 'package:notes_app/features/files/files_screen.dart';
+import 'package:notes_app/features/files/file_utils.dart';
 import 'package:notes_app/features/transfer/transfer.dart';
 
 import 'helpers.dart';
@@ -116,6 +116,6 @@ void main() {
   });
 
   test('a job already running gets a plain explanation', () {
-    expect(jobErrorText('job_running'), 'An export or import is already in progress in this vault. Try again in a few minutes.');
+    expect(jobErrorText('job_running'), 'An export or import is already in progress in this library. Try again in a few minutes.');
   });
 }

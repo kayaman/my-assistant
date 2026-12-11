@@ -18,6 +18,10 @@ import {
   promptFileNames,
   promptWithDescription,
   roleAtLeast,
+  SKILLS_FOLDER,
+  skillName,
+  skillNote,
+  skillProblems,
   toggleTaskLine,
 } from '@notes/core';
 import { z } from 'zod';
@@ -47,11 +51,13 @@ import { collectPrompts, pickPrompt, promptContent } from './prompts';
 import {
   ACCOUNT_DELETED,
   noteIdAtPath,
+  pickLibrary,
   resolveNote,
   resolveVault,
   ToolError,
   type VaultRef,
 } from './resolve';
+import { collectSkills, pickSkill, readSkillFile, renderSkill } from './skills';
 
 /** Test seams: a hook between read and write of the read-modify-write tools, the clock, sleep. */
 export const mcpHooks = {
@@ -78,15 +84,15 @@ const quoted = (s: string) => JSON.stringify(s);
 
 const HTTP_MESSAGES: Record<string, string> = {
   account_deleted: ACCOUNT_DELETED,
-  forbidden: 'You do not have access to this vault (any more).',
+  forbidden: 'You do not have access to this library (any more).',
   note_not_found:
     'The note no longer exists (it may have been moved to the trash). Use list_notes or search_notes to find it.',
   path_taken:
     'A note already exists at that path. Choose another path, or change the existing note with update_note or append_to_note.',
   invalid_path:
-    "Invalid note path. Use a vault-relative path like 'Folder/Note.md'; no segment may start with '.' or contain : * ? \" < > |.",
+    "Invalid note path. Use a library-relative path like 'Folder/Note.md'; no segment may start with '.' or contain : * ? \" < > |.",
   too_large: 'The note would exceed the 1 MB size limit; nothing was saved.',
-  busy: 'The vault is busy; nothing was saved. Try again in a moment.',
+  busy: 'The library is busy; nothing was saved. Try again in a moment.',
   invalid_body: 'Invalid note body.',
 };
 
@@ -185,14 +191,33 @@ function parseDay(s: string): Date {
   return d;
 }
 
-const vaultArg = z
+const libraryArg = z
   .string()
   .min(1)
-  .describe('Vault id or name (case-insensitive), as returned by list_vaults.');
+  .describe('Library id or name (case-insensitive), as returned by list_libraries.');
+/** `vault`, the old name of `library`, still accepted for one release (pickLibrary). */
+const vaultAlias = z
+  .string()
+  .min(1)
+  .optional()
+  .describe('Old name of "library", still accepted. Pass "library" instead.');
+/** A tool's library: `library` is required (pickLibrary), unless the old `vault` is given. */
+const libraryArgs = {
+  library: libraryArg
+    .optional()
+    .describe('Library id or name (case-insensitive), as returned by list_libraries. Required.'),
+  vault: vaultAlias,
+};
+const optionalLibraryArgs = {
+  library: libraryArg.optional().describe('Only look in this library (id or name).'),
+  vault: vaultAlias,
+};
 const noteArg = z
   .string()
   .min(1)
-  .describe('Note id, path inside the vault ("Folder/Note.md", ".md" optional) or title ("Note").');
+  .describe(
+    'Note id, path inside the library ("Folder/Note.md", ".md" optional) or title ("Note").',
+  );
 
 const READ = { readOnlyHint: true, openWorldHint: false } as const;
 const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
@@ -217,7 +242,7 @@ async function existingFolder(vr: VaultRef, input: string): Promise<string> {
     }
     if (err instanceof HttpError && err.error === 'invalid_path') {
       throw new ToolError(
-        `Invalid folder path ${quoted(input)}. Use a vault-relative path like 'Projects/Archive' ('' for the vault root); no segment may start with '.' or contain : * ? " < > |.`,
+        `Invalid folder path ${quoted(input)}. Use a library-relative path like 'Projects/Archive' ('' for the library root); no segment may start with '.' or contain : * ? " < > |.`,
       );
     }
     throw err;
@@ -251,7 +276,7 @@ async function moveJob(vr: VaultRef, sub: string, from: string, to: string): Pro
           a !== undefined && pathKey(a) === pathKey(b.trim().replace(/^\/+|\/+$/g, ''));
         if (running && same(running.from, from) && same(running.to, to)) return running;
         throw new ToolError(
-          'Another folder move is still running in this vault. Try again in a minute; nothing was changed.',
+          'Another folder move is still running in this library. Try again in a minute; nothing was changed.',
         );
       }
       case 'folder_not_found':
@@ -264,7 +289,7 @@ async function moveJob(vr: VaultRef, sub: string, from: string, to: string): Pro
         );
       case 'invalid_path':
         throw new ToolError(
-          `Invalid move: "from" and "to" must be vault-relative folder paths (like 'Projects/Archive'), "to" must differ from "from", and a folder cannot be moved into itself or one of its subfolders. Nothing was changed.`,
+          `Invalid move: "from" and "to" must be library-relative folder paths (like 'Projects/Archive'), "to" must differ from "from", and a folder cannot be moved into itself or one of its subfolders. Nothing was changed.`,
         );
       default:
         throw err;
@@ -280,13 +305,14 @@ export function registerTools(server: McpServer, sub: string): void {
     {
       title: 'List saved prompts',
       description:
-        'The prompts saved as notes in the "Prompts" folder of your vaults: name, vault, path, description and argument names. Run one with run_prompt.',
-      inputSchema: z.object({ vault: vaultArg.optional() }),
+        'The prompts saved as notes in the "Prompts" folder of your libraries: name, library (as "vault"), path, description and argument names. Run one with run_prompt. Use it when the user asks what prompts they have ("my prompts", "assistant, what can you do?", "meus prompts") or names a prompt you have not seen yet.',
+      inputSchema: z.object({ ...optionalLibraryArgs }),
       annotations: READ,
     },
-    ({ vault }) =>
+    ({ library, vault }) =>
       run('list_prompts', async () => {
-        const vr = vault ? await resolveVault(sub, vault, 'viewer') : undefined;
+        const ref = library ?? vault;
+        const vr = ref ? await resolveVault(sub, ref, 'viewer') : undefined;
         const prompts = await collectPrompts(sub, vr?.id);
         return ok({
           prompts: prompts.map((p) => ({
@@ -306,13 +332,13 @@ export function registerTools(server: McpServer, sub: string): void {
     {
       title: 'Run a saved prompt',
       description:
-        'Returns a saved prompt\'s instructions with its arguments filled in. Follow the returned text as if the user had typed it. Use it when the user asks to run a prompt ("run prompt apply").',
+        'Runs one of the user\'s saved prompts: returns its instructions with the arguments filled in. Follow the returned text as if the user had typed it. Use it when the user names a saved prompt with "prompt" or "assistant": "prompt apply", "run the apply prompt", "assistant apply", "roda o prompt apply", "assistente apply".',
       inputSchema: z.object({
         name: z
           .string()
           .min(1)
           .describe("The prompt name from list_prompts, or the note's title or path."),
-        vault: vaultArg.optional().describe('Only look in this vault (id or name).'),
+        ...optionalLibraryArgs,
         arguments: z
           .record(z.string(), z.string())
           .optional()
@@ -320,9 +346,10 @@ export function registerTools(server: McpServer, sub: string): void {
       }),
       annotations: READ,
     },
-    ({ name, vault, arguments: values }) =>
+    ({ name, library, vault, arguments: values }) =>
       run('run_prompt', async () => {
-        const vr = vault ? await resolveVault(sub, vault, 'viewer') : undefined;
+        const ref = library ?? vault;
+        const vr = ref ? await resolveVault(sub, ref, 'viewer') : undefined;
         const p = pickPrompt(await collectPrompts(sub, vr?.id), name);
         return { content: await promptContent(p, values ?? {}) };
       }),
@@ -333,46 +360,130 @@ export function registerTools(server: McpServer, sub: string): void {
     {
       title: 'Read an attachment',
       description:
-        'Returns a file attached in a vault (uploaded next to the notes and embedded as ![[name]]): images as images, text files as text, other files (PDF, Word, …) as their bytes (base64, with their MIME type). Use it for the files a saved prompt or note embeds. "file" is the file id, its path in the vault ("Prompts/cv.pdf") or its name as written in the embed; pass "note" to resolve a bare name the way that note\'s embed does (its folder first).',
+        'Returns a file attached in a library (uploaded next to the notes and embedded as ![[name]]): images as images, text files as text, other files (PDF, Word, …) as their bytes (base64, with their MIME type). Use it for the files a saved prompt or note embeds. "file" is the file id, its path in the library ("Prompts/cv.pdf") or its name as written in the embed; pass "note" to resolve a bare name the way that note\'s embed does (its folder first).',
       inputSchema: z.object({
-        vault: vaultArg,
-        file: z.string().min(1).describe('File id, path in the vault, or name as in ![[name]].'),
+        ...libraryArgs,
+        file: z.string().min(1).describe('File id, path in the library, or name as in ![[name]].'),
         note: noteArg
           .optional()
           .describe('The note or prompt that embeds the file, to resolve a bare name.'),
       }),
       annotations: READ,
     },
-    ({ vault, file, note }) =>
+    ({ library, vault, file, note }) =>
       run('read_attachment', async () => {
-        const vr = await resolveVault(sub, vault, 'viewer');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'viewer');
         const folder = note ? parentFolder((await resolveNote(vr, note)).path) : '';
         return { content: await readAttachment(vr, file, folder) };
       }),
   );
 
+  /** The caller's libraries under `key`: `libraries` for list_libraries, `vaults` for the old name. */
+  const listLibraries = (tool: string, key: 'libraries' | 'vaults') => () =>
+    run(tool, async () => {
+      if (await isDeleted(sub)) throw new ToolError(ACCOUNT_DELETED);
+      const vaults = await listVaults(sub);
+      const settings = await settingsOf(vaults.map((v) => v.id));
+      return ok({
+        [key]: vaults.map((v) => ({
+          id: v.id,
+          name: v.name,
+          role: v.role,
+          settings: settings.get(v.id) ?? { ...DEFAULT_VAULT_SETTINGS },
+        })),
+      });
+    });
+
   server.registerTool(
-    'list_vaults',
+    'list_libraries',
     {
-      title: 'List vaults',
+      title: 'List libraries',
       description:
-        'The vaults (note collections) you can access, with your role (viewer: read only; editor/owner: can write) and their daily-note settings.',
+        'The libraries (note collections) you can access, with your role (viewer: read only; editor/owner: can write) and their daily-note settings.',
       annotations: READ,
     },
-    () =>
-      run('list_vaults', async () => {
-        if (await isDeleted(sub)) throw new ToolError(ACCOUNT_DELETED);
-        const vaults = await listVaults(sub);
-        const settings = await settingsOf(vaults.map((v) => v.id));
+    listLibraries('list_libraries', 'libraries'),
+  );
+
+  server.registerTool(
+    'list_skills',
+    {
+      title: 'List skills',
+      description: `The skills saved in the "${SKILLS_FOLDER}" folder of your libraries (Claude's skill format: a folder with a SKILL.md): name, description, library, path, number of files, and any problems in its frontmatter. Use one with use_skill.`,
+      inputSchema: z.object({ ...optionalLibraryArgs }),
+      annotations: READ,
+    },
+    ({ library, vault }) =>
+      run('list_skills', async () => {
+        const ref = library ?? vault;
+        const vr = ref ? await resolveVault(sub, ref, 'viewer') : undefined;
+        const skills = await collectSkills(sub, vr?.id);
         return ok({
-          vaults: vaults.map((v) => ({
-            id: v.id,
-            name: v.name,
-            role: v.role,
-            settings: settings.get(v.id) ?? { ...DEFAULT_VAULT_SETTINGS },
+          skills: skills.map((s) => ({
+            name: s.name,
+            description: s.description,
+            library: s.vaultName,
+            path: s.path,
+            files: s.files.length,
+            problems: s.problems,
           })),
         });
       }),
+  );
+
+  server.registerTool(
+    'use_skill',
+    {
+      title: 'Use a skill',
+      description:
+        "Returns a skill's instructions (its SKILL.md) and the list of its files. Follow the instructions; read a file with read_skill_file only when they need it. Use it when a request matches a skill's description, or when the user asks for a skill by name.",
+      inputSchema: z.object({
+        skill: z.string().min(1).describe('The skill name from list_skills, or its folder name.'),
+        ...optionalLibraryArgs,
+      }),
+      annotations: READ,
+    },
+    ({ skill, library, vault }) =>
+      run('use_skill', async () => {
+        const ref = library ?? vault;
+        const vr = ref ? await resolveVault(sub, ref, 'viewer') : undefined;
+        const s = pickSkill(await collectSkills(sub, vr?.id), skill);
+        return { content: [{ type: 'text', text: renderSkill(s) }] };
+      }),
+  );
+
+  server.registerTool(
+    'read_skill_file',
+    {
+      title: 'Read a skill file',
+      description:
+        'Returns one file of a skill, by its path in the skill folder as use_skill lists it ("forms/fields.md"): a note as its text, an attachment the way read_attachment sends it (images as images, text files as text, other files as their bytes; a file too big to include as a link).',
+      inputSchema: z.object({
+        skill: z.string().min(1).describe('The skill name from list_skills, or its folder name.'),
+        path: z.string().min(1).describe('The path of the file in the skill folder.'),
+        ...optionalLibraryArgs,
+      }),
+      annotations: READ,
+    },
+    ({ skill, path, library, vault }) =>
+      run('read_skill_file', async () => {
+        const ref = library ?? vault;
+        const vr = ref ? await resolveVault(sub, ref, 'viewer') : undefined;
+        const s = pickSkill(await collectSkills(sub, vr?.id), skill);
+        return { content: await readSkillFile(s, path) };
+      }),
+  );
+
+  // The old name, kept for one release so a Claude session that read the old tool list still works.
+  server.registerTool(
+    'list_vaults',
+    {
+      title: 'List libraries (old name)',
+      description:
+        'The old name of list_libraries, kept for now: the same list, under "vaults". Use list_libraries.',
+      annotations: READ,
+    },
+    listLibraries('list_vaults', 'vaults'),
   );
 
   server.registerTool(
@@ -380,17 +491,17 @@ export function registerTools(server: McpServer, sub: string): void {
     {
       title: 'List notes',
       description:
-        'Notes of a vault (id, path, title, version, tags, updatedAt), sorted by path. Optionally only those inside a folder (any depth) or with a tag.',
+        'Notes of a library (id, path, title, version, tags, updatedAt), sorted by path. Optionally only those inside a folder (any depth) or with a tag.',
       inputSchema: z.object({
-        vault: vaultArg,
+        ...libraryArgs,
         folder: z.string().optional().describe('Only notes inside this folder, e.g. "Projects".'),
         tag: z.string().optional().describe('Only notes with this tag, e.g. "work" or "#work".'),
       }),
       annotations: READ,
     },
-    ({ vault, folder, tag }) =>
+    ({ library, vault, folder, tag }) =>
       run('list_notes', async () => {
-        const vr = await resolveVault(sub, vault, 'viewer');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'viewer');
         const tree = await getTree(vr.id);
         const f =
           folder
@@ -418,12 +529,12 @@ export function registerTools(server: McpServer, sub: string): void {
     {
       title: 'Read a note',
       description: `A note's Markdown body with its id, path, version, tags and updatedAt. Bodies longer than ${MAX_BODY_CHARS} characters are cut (marked truncated).`,
-      inputSchema: z.object({ vault: vaultArg, note: noteArg }),
+      inputSchema: z.object({ ...libraryArgs, note: noteArg }),
       annotations: READ,
     },
-    ({ vault, note }) =>
+    ({ library, vault, note }) =>
       run('read_note', async () => {
-        const vr = await resolveVault(sub, vault, 'viewer');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'viewer');
         const item = await resolveNote(vr, note);
         return ok(noteOut(await readNote(vr.id, item)));
       }),
@@ -436,7 +547,7 @@ export function registerTools(server: McpServer, sub: string): void {
       description:
         'Full-text search over titles, tags and bodies (prefix and fuzzy matching). Returns the best hits with a snippet. The index lags changes by a few seconds.',
       inputSchema: z.object({
-        vault: vaultArg,
+        ...libraryArgs,
         query: z.string().min(1).max(500).describe('Words to look for.'),
         limit: z
           .number()
@@ -448,11 +559,11 @@ export function registerTools(server: McpServer, sub: string): void {
       }),
       annotations: READ,
     },
-    ({ vault, query, limit }) =>
+    ({ library, vault, query, limit }) =>
       run('search_notes', async () => {
         const q = query.trim();
         if (!q) throw new ToolError('The query is empty.');
-        const vr = await resolveVault(sub, vault, 'viewer');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'viewer');
         const res = await searchVault(vr.id, q, limit ?? 20);
         return ok({
           hits: res.hits.map((h) => ({
@@ -472,12 +583,12 @@ export function registerTools(server: McpServer, sub: string): void {
     {
       title: 'Get backlinks',
       description: 'Notes that link to this note with a [[wikilink]].',
-      inputSchema: z.object({ vault: vaultArg, note: noteArg }),
+      inputSchema: z.object({ ...libraryArgs, note: noteArg }),
       annotations: READ,
     },
-    ({ vault, note }) =>
+    ({ library, vault, note }) =>
       run('get_backlinks', async () => {
-        const vr = await resolveVault(sub, vault, 'viewer');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'viewer');
         const item = await resolveNote(vr, note);
         return ok({ notes: (await backlinks(vr.id, item.id)).map(meta) });
       }),
@@ -487,13 +598,13 @@ export function registerTools(server: McpServer, sub: string): void {
     'list_tags',
     {
       title: 'List tags',
-      description: 'Every tag used in the vault with the number of notes carrying it.',
-      inputSchema: z.object({ vault: vaultArg }),
+      description: 'Every tag used in the library with the number of notes carrying it.',
+      inputSchema: z.object({ ...libraryArgs }),
       annotations: READ,
     },
-    ({ vault }) =>
+    ({ library, vault }) =>
       run('list_tags', async () => {
-        const vr = await resolveVault(sub, vault, 'viewer');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'viewer');
         return ok({ tags: await tagCounts(vr.id) });
       }),
   );
@@ -503,16 +614,16 @@ export function registerTools(server: McpServer, sub: string): void {
     {
       title: 'List tasks',
       description:
-        'Markdown tasks ("- [ ] ...") across the vault with their note, line and text (use these with set_task). Lags changes by a few seconds.',
+        'Markdown tasks ("- [ ] ...") across the library with their note, line and text (use these with set_task). Lags changes by a few seconds.',
       inputSchema: z.object({
-        vault: vaultArg,
+        ...libraryArgs,
         status: z.enum(['open', 'done', 'all']).optional().describe('open (default), done or all.'),
       }),
       annotations: READ,
     },
-    ({ vault, status }) =>
+    ({ library, vault, status }) =>
       run('list_tasks', async () => {
-        const vr = await resolveVault(sub, vault, 'viewer');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'viewer');
         return ok({ tasks: await listTasks(vr.id, status ?? 'open') });
       }),
   );
@@ -523,9 +634,9 @@ export function registerTools(server: McpServer, sub: string): void {
     'save_prompt',
     {
       title: 'Save a prompt',
-      description: `Saves a new reusable prompt as ${PROMPTS_FOLDER}/<name>.md. Write {{name}} placeholders for what changes each time; they are filled in when the prompt is run (run_prompt). Fails if a prompt with that name exists: change it with read_note and update_note instead.`,
+      description: `Saves a new reusable prompt as ${PROMPTS_FOLDER}/<name>.md. Write {{name}} placeholders for what changes each time; they are filled in when the prompt is run (run_prompt). Fails if a prompt with that name exists: change it with read_note and update_note instead. Use it when the user asks to keep something as a prompt ("save this as a prompt", "salva isso como prompt").`,
       inputSchema: z.object({
-        vault: vaultArg,
+        ...libraryArgs,
         name: z
           .string()
           .min(1)
@@ -545,9 +656,9 @@ export function registerTools(server: McpServer, sub: string): void {
       }),
       annotations: WRITE,
     },
-    ({ vault, name, text, description }) =>
+    ({ library, vault, name, text, description }) =>
       run('save_prompt', async () => {
-        const vr = await resolveVault(sub, vault, 'editor');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
         const rel = name
           .trim()
           .replace(/\.md$/i, '')
@@ -567,21 +678,72 @@ export function registerTools(server: McpServer, sub: string): void {
   );
 
   server.registerTool(
+    'save_skill',
+    {
+      title: 'Save a skill',
+      description: `Saves a new skill as ${SKILLS_FOLDER}/<name>/SKILL.md (Claude's skill format), so it can be used later with use_skill or downloaded to upload to Claude. Fails if that skill exists: change it with read_note and update_note instead. To give it files, create notes in its folder with create_note.`,
+      inputSchema: z.object({
+        ...libraryArgs,
+        name: z
+          .string()
+          .min(1)
+          .describe(
+            'The skill name: lowercase letters, digits and hyphens, at most 64 characters, e.g. "cover-letters". Also its folder name.',
+          ),
+        description: z
+          .string()
+          .min(1)
+          .describe(
+            'What the skill does and when to use it, at most 1024 characters. Claude reads it to decide when the skill applies.',
+          ),
+        instructions: z
+          .string()
+          .min(1)
+          .describe('The instructions to follow when the skill is used, in Markdown.'),
+      }),
+      annotations: WRITE,
+    },
+    ({ library, vault, name, description, instructions }) =>
+      run('save_skill', async () => {
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
+        const n = name.trim();
+        const d = description.replace(/\s+/g, ' ').trim();
+        const problems = skillProblems(n, d);
+        if (problems.length) {
+          const better = skillName(n);
+          const hint =
+            better && better !== n && problems.some((p) => p.startsWith('The name'))
+              ? ` Try the name ${quoted(better)}.`
+              : '';
+          throw new ToolError(`Nothing was saved. ${problems.join(' ')}${hint}`);
+        }
+        const path = `${SKILLS_FOLDER}/${n}/SKILL.md`;
+        return ok(
+          meta(
+            await createAt(vr.id, sub, path, skillNote(n, d, instructions), {
+              taken: `There is already a skill at ${quoted(path)}. Choose another name, or change that one with read_note and update_note.`,
+            }),
+          ),
+        );
+      }),
+  );
+
+  server.registerTool(
     'create_note',
     {
       title: 'Create a note',
       description:
         'Creates a new note at a path ("Folder/Name"; ".md" is added if missing; folders are created as needed). Fails if a note already exists there.',
       inputSchema: z.object({
-        vault: vaultArg,
-        path: z.string().min(1).describe('Path inside the vault, e.g. "Inbox/Idea.md".'),
+        ...libraryArgs,
+        path: z.string().min(1).describe('Path inside the library, e.g. "Inbox/Idea.md".'),
         body: z.string().optional().describe('Markdown content (default empty).'),
       }),
       annotations: WRITE,
     },
-    ({ vault, path, body }) =>
+    ({ library, vault, path, body }) =>
       run('create_note', async () => {
-        const vr = await resolveVault(sub, vault, 'editor');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
         const p = /\.md$/i.test(path.trim()) ? path.trim() : `${path.trim()}.md`;
         return ok(
           meta(
@@ -599,7 +761,7 @@ export function registerTools(server: McpServer, sub: string): void {
       title: 'Replace a note',
       description: `Replaces a note's whole body. expected_version must be the version you last read; if the note changed since, nothing is saved and you get the current version to re-read and merge. Pass expected_id = the note id you read (read_note and list_notes return it) so that a different note now at the same path or title is refused instead of overwritten. Notes longer than ${MAX_BODY_CHARS} characters (truncated by read_note) cannot be replaced: use append_to_note or set_task.`,
       inputSchema: z.object({
-        vault: vaultArg,
+        ...libraryArgs,
         note: noteArg,
         body: z.string().describe('The complete new Markdown body.'),
         expected_version: z
@@ -617,9 +779,9 @@ export function registerTools(server: McpServer, sub: string): void {
       }),
       annotations: REPLACE,
     },
-    ({ vault, note, body, expected_version, expected_id }) =>
+    ({ library, vault, note, body, expected_version, expected_id }) =>
       run('update_note', async () => {
-        const vr = await resolveVault(sub, vault, 'editor');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
         const item = await resolveNote(vr, note);
         if (expected_id !== undefined && item.id !== expected_id) {
           throw new ToolError(
@@ -653,7 +815,7 @@ export function registerTools(server: McpServer, sub: string): void {
       description:
         'Adds text at the end of a note (after a separator, default a blank line). Safe with concurrent edits: no version needed.',
       inputSchema: z.object({
-        vault: vaultArg,
+        ...libraryArgs,
         note: noteArg,
         text: z.string().min(1).describe('Markdown to append.'),
         separator: z
@@ -663,9 +825,9 @@ export function registerTools(server: McpServer, sub: string): void {
       }),
       annotations: WRITE,
     },
-    ({ vault, note, text, separator }) =>
+    ({ library, vault, note, text, separator }) =>
       run('append_to_note', async () => {
-        const vr = await resolveVault(sub, vault, 'editor');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
         const first = await resolveNote(vr, note);
         for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
           const cur = await readNote(vr.id, attempt === 1 ? first : await refetch(vr, first.id));
@@ -690,7 +852,7 @@ export function registerTools(server: McpServer, sub: string): void {
       description:
         'Sets a Markdown task ("- [ ] text") done or not done. Give the line number and text from list_tasks or read_note; if that line no longer holds that task, nothing is changed.',
       inputSchema: z.object({
-        vault: vaultArg,
+        ...libraryArgs,
         note: noteArg,
         line: z.number().int().min(1).describe('1-based line number of the task in the note.'),
         text: z.string().describe('The task text after the checkbox, as listed.'),
@@ -698,9 +860,9 @@ export function registerTools(server: McpServer, sub: string): void {
       }),
       annotations: WRITE,
     },
-    ({ vault, note, line, text, done }) =>
+    ({ library, vault, note, line, text, done }) =>
       run('set_task', async () => {
-        const vr = await resolveVault(sub, vault, 'editor');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
         const first = await resolveNote(vr, note);
         for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
           const cur = await readNote(vr.id, attempt === 1 ? first : await refetch(vr, first.id));
@@ -732,19 +894,19 @@ export function registerTools(server: McpServer, sub: string): void {
     {
       title: 'Move a note to a folder',
       description:
-        'Moves a note into another existing folder, keeping its file name ("" = the vault root). [[Path/links]] to it in other notes are rewritten a few seconds later; [[Title]] links keep working. To move or rename a whole folder use move_folder.',
+        'Moves a note into another existing folder, keeping its file name ("" = the library root). [[Path/links]] to it in other notes are rewritten a few seconds later; [[Title]] links keep working. To move or rename a whole folder use move_folder.',
       inputSchema: z.object({
-        vault: vaultArg,
+        ...libraryArgs,
         note: noteArg,
         folder: z
           .string()
-          .describe('The target folder, e.g. "Projects/Archive"; "" for the vault root.'),
+          .describe('The target folder, e.g. "Projects/Archive"; "" for the library root.'),
       }),
       annotations: WRITE,
     },
-    ({ vault, note, folder }) =>
+    ({ library, vault, note, folder }) =>
       run('move_note', async () => {
-        const vr = await resolveVault(sub, vault, 'editor');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
         const item = await resolveNote(vr, note);
         const target = await existingFolder(vr, folder);
         const name = item.path.slice(item.path.lastIndexOf('/') + 1);
@@ -771,15 +933,15 @@ export function registerTools(server: McpServer, sub: string): void {
       description:
         'Moves a folder with everything in it (notes, subfolders, attachments) to a new path; a rename is a move to the same parent with a new name. The target must not exist yet (folders are never merged). Waits up to about 20 seconds: a large folder may still be moving then (call again with the same arguments to keep waiting). [[Path/links]] in other notes are rewritten shortly after.',
       inputSchema: z.object({
-        vault: vaultArg,
+        ...libraryArgs,
         from: z.string().min(1).describe('The folder to move, e.g. "Projects/Old".'),
         to: z.string().min(1).describe('Its new path, e.g. "Archive/Old" or "Projects/Renamed".'),
       }),
       annotations: WRITE,
     },
-    ({ vault, from, to }) =>
+    ({ library, vault, from, to }) =>
       run('move_folder', async () => {
-        const vr = await resolveVault(sub, vault, 'editor');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
         const started = await moveJob(vr, sub, from, to);
         const job = await waitForJob(vr.id, started.id);
         const out = { jobId: job.id, from: started.from ?? from, to: started.to ?? to };
@@ -815,9 +977,9 @@ export function registerTools(server: McpServer, sub: string): void {
     {
       title: 'Open the daily note',
       description:
-        "Returns the daily note for a day (default today, UTC), creating it from the vault's daily-note folder, file-name format and template if it does not exist yet. Pass the user's local date when you know it.",
+        "Returns the daily note for a day (default today, UTC), creating it from the library's daily-note folder, file-name format and template if it does not exist yet. Pass the user's local date when you know it.",
       inputSchema: z.object({
-        vault: vaultArg,
+        ...libraryArgs,
         date: z
           .string()
           .optional()
@@ -825,10 +987,10 @@ export function registerTools(server: McpServer, sub: string): void {
       }),
       annotations: WRITE,
     },
-    ({ vault, date }) =>
+    ({ library, vault, date }) =>
       run('open_daily_note', async () => {
         const now = date ? parseDay(date) : utcFields(mcpHooks.now());
-        const vr = await resolveVault(sub, vault, 'viewer');
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'viewer');
         const settings = (await settingsOf([vr.id])).get(vr.id) ?? DEFAULT_VAULT_SETTINGS;
         const path = dailyNotePath(settings, now);
         const existing = await noteAt(vr, path);

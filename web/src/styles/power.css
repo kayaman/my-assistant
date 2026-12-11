@@ -592,6 +592,31 @@ a.btn {
   }
 }
 
+/* Skills (SkillLibrary.tsx): the prompt library's rows, with a download beside each and a
+   warning chip when Claude would refuse the skill's frontmatter. */
+.skill-row-li {
+  display: flex;
+  align-items: flex-start;
+}
+.skill-row-li > .prompt-row {
+  flex: 1;
+  min-width: 0;
+}
+.skill-download {
+  margin: 0.75rem 0.25rem 0 0;
+}
+.skill-download:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.skill-warning {
+  padding: 0 0.4rem;
+  border-radius: 4px;
+  color: var(--danger);
+  background: var(--danger-soft);
+  font-size: var(--fs-sm);
+}
+
 /* Saved prompts: "Use this prompt" above a note in Prompts/ (PromptPanel.tsx). */
 .prompt-panel {
   margin: 0 0 1.25rem;
@@ -707,4 +732,166 @@ a.btn {
   .prompt-field > span {
     padding-top: 0;
   }
+}
+
+/* ---------- Home: the library's dashboard ---------- */
+.home.view-page {
+  max-width: 64rem;
+}
+.home-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 0.6rem;
+  margin-bottom: 1.5rem;
+}
+.home-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.4rem;
+  padding: 0.85rem 0.9rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-ctl);
+  background: var(--pane);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.home-action:hover {
+  border-color: var(--accent);
+}
+.home-action .icon {
+  color: var(--accent);
+}
+.home-action-label {
+  font-weight: 500;
+}
+.home-action small,
+.home-row small {
+  color: var(--muted);
+}
+.home-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: 1rem;
+}
+.home-card {
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-ctl);
+}
+.home-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.home-card h2 {
+  margin: 0 0 0.4rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+.home-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.home-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.35rem 0.25rem;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.home-row:hover {
+  background: var(--pane);
+}
+.home-row .icon {
+  flex: none;
+  color: var(--muted);
+}
+.home-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.home-empty {
+  margin: 0.25rem 0;
+  color: var(--muted);
+}
+.home-connect {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  margin-top: 1rem;
+}
+.home-connect > div {
+  flex: 1;
+}
+.home-connect > .icon {
+  color: var(--accent);
+}
+.btn-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.btn-link:hover {
+  text-decoration: underline;
+}
+
+/* ---------- Settings tabs ---------- */
+.settings-tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin: 0 0 1rem;
+  border-bottom: 1px solid var(--rule);
+}
+.settings-tab {
+  margin-bottom: -1px;
+  padding: 0.5rem 0.85rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+.settings-tab:hover {
+  color: var(--ink);
+}
+.settings-tab[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+  font-weight: 500;
+}
+.connect-steps {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: grid;
+  gap: 0.35rem;
+  color: var(--ink-2);
+}
+.connect-examples {
+  margin: 0;
+  padding-left: 1.25rem;
+  color: var(--ink-2);
+}
+.settings-section h4 {
+  margin: 0.5rem 0 0;
+  font-size: 0.9rem;
 }

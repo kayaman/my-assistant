@@ -118,7 +118,7 @@ void main() {
     final actions = <String>[];
     await pump(tester, editorVault, [meta('n', path: 'n.md')], actions: actions);
     expect(find.text('Write your first prompt'), findsOneWidget);
-    expect(find.text('1 note in this vault.'), findsOneWidget);
+    expect(find.text('1 note in this library.'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, 'New prompt'));
     await tester.tap(find.widgetWithText(OutlinedButton, 'Go to a note'));
     expect(actions, ['new', 'go']);

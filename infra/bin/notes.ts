@@ -13,5 +13,10 @@ new NotesStack(app, `Notes-${stage}`, {
   ...hostProps(stage),
   apple: appleEnabled(stage, app.node.tryGetContext('apple')),
   authCustomDomain: authCustomDomainEnabled(app.node.tryGetContext('authCustomDomain')),
+  // -c mcpCallbacks=https://chatgpt.com/connector/oauth/abc,https://...
+  mcpCallbacks: String(app.node.tryGetContext('mcpCallbacks') ?? '')
+    .split(',')
+    .map((u) => u.trim())
+    .filter((u) => u.startsWith('https://')),
   tags: { Project: 'notes', Stage: stage },
 });

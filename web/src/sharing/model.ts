@@ -25,17 +25,17 @@ export function sharingError(e: unknown): string {
   if (e instanceof ApiError) {
     switch (e.code) {
       case 'already_member':
-        return 'That person already has access to this vault or has a pending invite.';
+        return 'That person already has access to this library or has a pending invite.';
       case 'owner_immutable':
-        return 'The vault owner’s access can’t be changed or removed.';
+        return 'The library owner’s access can’t be changed or removed.';
       case 'invalid_email':
         return 'That doesn’t look like an email address.';
       case 'member_not_found':
         return 'That person no longer has access. The list has been refreshed.';
       case 'busy':
-        return 'The vault is busy right now. Please try again.';
+        return 'The library is busy right now. Please try again.';
     }
-    if (e.status === 403) return 'Only the vault owner can manage who has access.';
+    if (e.status === 403) return 'Only the library owner can manage who has access.';
     return `Something went wrong (${e.code}). Please try again.`;
   }
   return e instanceof Error ? e.message : String(e);

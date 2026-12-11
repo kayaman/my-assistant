@@ -40,6 +40,15 @@ bool isNotePath(String p) {
 /// Basename without a trailing '.md'.
 String titleFromPath(String p) => _basename(p).replaceFirst(_mdSuffix, '');
 
+/// Where an attachment goes when there is no folder to put it in (an upload from a note at
+/// the top level or with nothing open, a top-level zip entry): files never sit at the top
+/// level.
+const filesFolder = 'Files';
+
+/// The folder an upload goes to: the open note's folder, else [filesFolder].
+String uploadFolder(String? noteFolder) =>
+    noteFolder == null || noteFolder.isEmpty ? filesFolder : noteFolder;
+
 /// Containing folder; '' for a root-level path.
 String parentFolder(String p) {
   final i = p.lastIndexOf('/');

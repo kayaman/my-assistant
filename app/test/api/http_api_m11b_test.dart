@@ -103,27 +103,23 @@ void main() {
       expect(body, contains('\x01\x02\x03'));
     });
 
-    test('upload at the root sends no folder', () async {
-      final a = api((r) async {
-        if (r.url.host == 's3.test') return http.Response('', 204);
-        if (r.url.path.endsWith('/complete')) return json(fileJson(folder: ''), 200);
-        return json({
-          'file': fileJson(folder: '', status: 'pending'),
-          'upload': {'url': 'https://s3.test/b', 'fields': <String, String>{}},
-        }, 201);
-      });
-      await a.uploadFile('v1', 'a.png', 'image/png', 1, () => Stream.value([1]));
-      expect(jsonDecode(requests[0].body), {'name': 'a.png', 'size': 1, 'contentType': 'image/png'});
+    test('upload: the server’s folder_required (a top-level upload) is an ApiException', () async {
+      final a = api((r) async => json({'error': 'folder_required'}, 400));
+      await expectLater(
+        a.uploadFile('v1', 'a.png', 'image/png', 1, () => Stream.value([1]), folder: ''),
+        throwsA(isA<ApiException>().having((e) => e.code, 'code', 'folder_required')),
+      );
+      expect(jsonDecode(requests.single.body), {'name': 'a.png', 'size': 1, 'contentType': 'image/png', 'folder': ''});
     });
 
     test('upload: over 200 MiB or empty is refused before any request, without reading', () async {
       final a = api((r) async => http.Response('', 200));
       Stream<List<int>> never() => throw StateError('read');
       await expectLater(
-        a.uploadFile('v1', 'big', 'video/mp4', maxFileBytes + 1, never),
+        a.uploadFile('v1', 'big', 'video/mp4', maxFileBytes + 1, never, folder: 'Files'),
         throwsA(isA<ApiException>().having((e) => e.code, 'code', 'too_large')),
       );
-      await expectLater(a.uploadFile('v1', 'e', 'text/plain', 0, never), throwsA(isA<ApiException>()));
+      await expectLater(a.uploadFile('v1', 'e', 'text/plain', 0, never, folder: 'Files'), throwsA(isA<ApiException>()));
       expect(requests, isEmpty);
     });
 

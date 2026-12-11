@@ -61,7 +61,7 @@ describe('DeleteAccountForm', () => {
         onCancel={noop}
       />,
     );
-    expect(html).toMatch(/don’t own any vaults/);
+    expect(html).toMatch(/don’t own any libraries/);
   });
 
   it('keeps the delete button disabled until the account email is typed', () => {

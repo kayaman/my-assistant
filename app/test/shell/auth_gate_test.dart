@@ -97,7 +97,7 @@ void main() {
 
     await t.tap(find.byTooltip('Account'));
     await t.pumpAndSettle();
-    await t.tap(find.text('All vaults'));
+    await t.tap(find.text('All libraries'));
     await t.pumpAndSettle();
     expect(find.byType(WorkspaceScreen), findsNothing);
     expect(find.text('Personal'), findsOneWidget);
@@ -114,7 +114,7 @@ void main() {
     });
     await t.pumpWidget(app());
     await t.pumpAndSettle();
-    await t.tap(find.text('New vault'));
+    await t.tap(find.text('New library'));
     await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), 'Work');
     await t.tap(find.text('Create'));
@@ -370,7 +370,7 @@ void main() {
       expect(find.text('1 waiting to sync'), findsOneWidget);
       await t.tap(find.text('Personal'));
       await t.pumpAndSettle();
-      expect(find.text('1 waiting in other vaults'), findsOneWidget);
+      expect(find.text('1 waiting in other libraries'), findsOneWidget);
     });
 
     group('sign out from the account menu', () {
@@ -439,7 +439,7 @@ void main() {
       await t.pumpWidget(offlineApp());
       await t.pumpAndSettle();
       expect(find.text('Personal'), findsNothing);
-      expect(find.text('Could not load your vaults.'), findsOneWidget);
+      expect(find.text('Could not load your libraries.'), findsOneWidget);
     });
 
     testWidgets('server errors are not hidden behind the cache', (t) async {
@@ -448,7 +448,7 @@ void main() {
       when(() => api.me()).thenThrow(ApiException(500, 'boom'));
       await t.pumpWidget(offlineApp());
       await t.pumpAndSettle();
-      expect(find.text('Could not load your vaults.'), findsOneWidget);
+      expect(find.text('Could not load your libraries.'), findsOneWidget);
     });
   });
 }

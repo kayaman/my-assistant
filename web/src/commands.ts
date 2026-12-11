@@ -16,13 +16,17 @@ import type { ThemeMode } from './theme';
 
 export type Platform = 'mac' | 'other';
 
-export type CommandGroup = 'Create' | 'Note' | 'View' | 'Vault' | 'App';
+export type CommandGroup = 'Create' | 'Note' | 'View' | 'Library' | 'App';
 
 /** Callbacks the shell supplies. Each is optional: a command without its callback is hidden. */
 export type CommandCallbacks = {
   newNote?: () => void;
   /** A note in Prompts/ from the starter text. */
   newPrompt?: () => void;
+  /** A skill: asks for its name, then Skills/<name>/SKILL.md from the starter text. */
+  newSkill?: () => void;
+  /** The Skills view. */
+  skills?: () => void;
   newFolder?: () => void;
   daily?: () => void;
   /** "Rename note…" (today's "Move or rename…" dialog). */
@@ -137,6 +141,15 @@ export const COMMANDS: readonly Command[] = [
     needs: 'newPrompt',
     when: canEdit,
     run: (c) => c.newPrompt?.(),
+  },
+  {
+    id: 'newSkill',
+    label: 'New skill',
+    group: 'Create',
+    keywords: ['create', 'add', 'claude', 'agent skill', 'SKILL.md'],
+    needs: 'newSkill',
+    when: canEdit,
+    run: (c) => c.newSkill?.(),
   },
   {
     id: 'newFolder',
@@ -281,7 +294,7 @@ export const COMMANDS: readonly Command[] = [
   {
     id: 'searchText',
     label: 'Search in notes',
-    group: 'Vault',
+    group: 'Library',
     shortcut: 'Mod-Shift-F',
     keywords: ['find', 'full text'],
     needs: 'searchText',
@@ -289,9 +302,18 @@ export const COMMANDS: readonly Command[] = [
     run: (c) => c.searchText?.(),
   },
   {
+    id: 'skills',
+    label: 'Skills',
+    group: 'Library',
+    keywords: ['claude', 'agent skills', 'SKILL.md', 'download for claude'],
+    needs: 'skills',
+    when: inVault,
+    run: (c) => c.skills?.(),
+  },
+  {
     id: 'shareVault',
-    label: 'Share vault…',
-    group: 'Vault',
+    label: 'Share library…',
+    group: 'Library',
     keywords: ['members', 'invite'],
     needs: 'shareVault',
     when: (c) => inVault(c) && !c.offline,
@@ -299,8 +321,8 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'exportVault',
-    label: 'Export vault (.zip)…',
-    group: 'Vault',
+    label: 'Export library (.zip)…',
+    group: 'Library',
     keywords: ['download', 'backup'],
     needs: 'exportVault',
     when: (c) => inVault(c) && !c.offline,
@@ -309,7 +331,7 @@ export const COMMANDS: readonly Command[] = [
   {
     id: 'importVault',
     label: 'Import a .zip…',
-    group: 'Vault',
+    group: 'Library',
     keywords: ['upload', 'obsidian'],
     needs: 'importVault',
     when: (c) => canEdit(c) && !c.offline,
@@ -317,8 +339,8 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'switchVault',
-    label: 'Switch vault…',
-    group: 'Vault',
+    label: 'Switch library…',
+    group: 'Library',
     needs: 'switchVault',
     when: (c) => (c.vaultCount ?? 0) > 1,
     run: (c) => c.switchVault?.(),

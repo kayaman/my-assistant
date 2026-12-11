@@ -9,6 +9,8 @@
  *   file name, or by a vault path, is rewritten to the exact name, in the downloaded copy
  *   only, so it also resolves on case-sensitive file systems and tools. Files come through the
  *   signed-URL API (or the copy kept offline).
+ * - Skill for Claude (.zip): `<dir>/SKILL.md` and the skill's other notes and files at their
+ *   paths in the skill folder, the layout Claude takes as an uploaded skill (skillZip).
  * - PDF: the body rendered with marked, sanitized with DOMPurify, printed from a hidden iframe
  *   (the user picks "Save as PDF"). `[[wikilinks]]` become plain text (the alias if any),
  *   image embeds use signed URLs, any other embed is a filename line.
@@ -20,6 +22,8 @@ import {
   fenceMask,
   maskInlineCode,
   resolveEmbed,
+  SKILL_FILE,
+  type SkillFile,
 } from '@notes/core';
 import DOMPurify from 'dompurify';
 import { strToU8, type Zippable, zipSync } from 'fflate';
@@ -133,6 +137,57 @@ export function noteZip(
     entries[`${ATTACHMENTS_DIR}/${a.name}`] = [a.data, { level: 0 }];
   }
   return zipSync(entries, { level: 6 });
+}
+
+// ---- skills ----
+
+/**
+ * A skill as Claude takes it: its folder `<dir>/` holding SKILL.md (from the note `skillId`,
+ * whatever its stored case) and every other note and file of the skill at its path in the
+ * skill folder. A path used twice (case-insensitively, SKILL.md included) is kept once, the
+ * first one winning.
+ */
+export async function skillZip(o: {
+  dir: string;
+  skillId: string;
+  files: readonly SkillFile[];
+  readNote: (noteId: string) => Promise<string>;
+  readFile: (fileId: string) => Promise<Uint8Array>;
+}): Promise<Uint8Array> {
+  const root = safeFileName(o.dir);
+  const entries: Zippable = { [`${root}/${SKILL_FILE}`]: strToU8(await o.readNote(o.skillId)) };
+  const used = new Set([SKILL_FILE.toLowerCase()]);
+  for (const f of o.files) {
+    const key = f.path.toLowerCase();
+    if (used.has(key)) continue;
+    used.add(key);
+    entries[`${root}/${f.path}`] =
+      f.kind === 'note' ? strToU8(await o.readNote(f.id)) : [await o.readFile(f.id), { level: 0 }];
+  }
+  return zipSync(entries, { level: 6 });
+}
+
+/** Builds the skill's zip (files through `fileUrl`) and saves it as '<dir>.zip'. */
+export async function downloadSkillZip(o: {
+  dir: string;
+  skillId: string;
+  files: readonly SkillFile[];
+  readNote: (noteId: string) => Promise<string>;
+  fileUrl: (fileId: string) => Promise<string>;
+}): Promise<void> {
+  const zip = await skillZip({
+    ...o,
+    readFile: async (id) => {
+      const res = await fetch(await o.fileUrl(id));
+      const name = o.files.find((f) => f.id === id)?.path ?? id;
+      if (!res.ok) throw new Error(`Couldn’t fetch “${name}” (${res.status}).`);
+      return new Uint8Array(await res.arrayBuffer());
+    },
+  });
+  saveBlob(
+    new Blob([zip as Uint8Array<ArrayBuffer>], { type: 'application/zip' }),
+    `${safeFileName(o.dir)}.zip`,
+  );
 }
 
 // ---- PDF ----

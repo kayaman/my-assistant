@@ -430,7 +430,7 @@ class NotePaneState extends ConsumerState<NotePane> {
   /// Rename or move this note. Returns an error message to show, or null on success.
   Future<String?> moveTo(String newPath) async {
     final saver = _saver;
-    if (saver == null) return _note == null ? 'The note is still loading.' : 'This vault is read-only for you.';
+    if (saver == null) return _note == null ? 'The note is still loading.' : 'This library is read-only for you.';
     await saver.flush();
     if (saver.state.status == AutosaveStatus.conflict) return 'Resolve the save conflict first.';
     final body = saver.text;
@@ -465,7 +465,7 @@ class NotePaneState extends ConsumerState<NotePane> {
   /// Restore an older [restoreVersion]. Returns an error message to show, or null.
   Future<String?> restore(int restoreVersion) async {
     final saver = _saver;
-    if (saver == null) return 'This vault is read-only for you.';
+    if (saver == null) return 'This library is read-only for you.';
     await saver.flush();
     if (saver.state.status == AutosaveStatus.conflict) return 'Resolve the save conflict first.';
     final r = await _api.restore(widget.vault.id, _noteId, saver.state.version, restoreVersion);
@@ -765,9 +765,9 @@ class SyncFailedBar extends StatelessWidget {
   final VoidCallback onDiscard;
 
   String get _why => switch (status) {
-    403 => 'you can no longer edit this vault',
+    403 => 'you can no longer edit this library',
     413 => 'it is too large',
-    404 => 'the vault is gone',
+    404 => 'the library is gone',
     _ => 'the server refused it',
   };
 

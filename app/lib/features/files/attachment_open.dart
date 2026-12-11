@@ -1,6 +1,7 @@
 // Opening an attachment (M5, M11b local first): the copy kept on the device when there is
 // one, else the short-lived download link, else (offline) nothing.
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
@@ -10,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../api/models.dart';
 import '../../providers.dart';
 import '../download/download.dart' show sanitizeFileName;
+import '../download/file_saver.dart' show fetchBytesProvider;
 
 /// Opens a URL outside the app (browser / system viewer). Overridden in tests.
 final openUrlProvider = Provider<Future<void> Function(Uri)>((ref) => (uri) async {
@@ -33,6 +35,29 @@ final openLocalFileProvider = Provider<Future<void> Function(String path, String
     await SharePlus.instance.share(ShareParams(files: [XFile(copy.path, mimeType: contentType, name: name)]));
   },
 );
+
+/// Hands an attachment to the OS share sheet under its real name: the device's copy at
+/// [path], or downloaded [bytes]. Overridden in tests.
+final shareAttachmentProvider = Provider<
+    Future<void> Function({String? path, Uint8List? bytes, required String name, required String contentType})>(
+  (ref) => ({path, bytes, required name, required contentType}) async {
+    final dir = await Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}attachments')
+        .create(recursive: true);
+    final target = '${dir.path}${Platform.pathSeparator}${sanitizeFileName(name, fallback: 'file')}';
+    final copy = path != null ? await File(path).copy(target) : await File(target).writeAsBytes(bytes!, flush: true);
+    await SharePlus.instance.share(ShareParams(files: [XFile(copy.path, mimeType: contentType, name: name)]));
+  },
+);
+
+/// Shares [f] (web "Share…"): the device's copy when kept, else its bytes from the server.
+Future<void> shareAttachment(WidgetRef ref, String vaultId, FileMeta f) async {
+  final share = ref.read(shareAttachmentProvider);
+  final local = ref.read(attachmentStateProvider(vaultId)).value?.held[f.id];
+  if (local != null) return share(path: local, name: f.name, contentType: f.contentType);
+  final url = await ref.read(apiProvider).fileUrl(vaultId, f.id);
+  final bytes = await ref.read(fetchBytesProvider)(url);
+  await share(bytes: bytes, name: f.name, contentType: f.contentType);
+}
 
 /// Whether [f] can be opened now: kept on the device, or [online].
 bool canOpenAttachment(WidgetRef ref, String vaultId, FileMeta f, {required bool online}) =>

@@ -51,7 +51,7 @@ void main() {
     expect(s.pen, 'Pink');
     expect(s.textSize, TextSize.large);
     expect(store.value.pen, 'Pink');
-    expect(find.text('Vault settings'), findsNothing);
+    expect(find.text('Library settings'), findsNothing);
   });
 
   testWidgets('offline, the vault settings can’t be saved; the device look still can', (tester) async {
@@ -63,7 +63,7 @@ void main() {
       syncStatusProvider('v1').overrideWith((ref) => Stream.value(const SyncStatus(online: false))),
     ]);
     await tester.pumpAndSettle();
-    final save = tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Save vault settings'));
+    final save = tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Save library settings'));
     expect(save.onPressed, isNull);
     expect(find.textContaining('available when online'), findsOneWidget);
     await tester.tap(find.text('Dark'));
@@ -73,9 +73,9 @@ void main() {
 
   testWidgets('only the owner sees the vault section', (tester) async {
     await pump(tester, editorVault);
-    expect(find.text('Vault settings'), findsNothing);
+    expect(find.text('Library settings'), findsNothing);
     await pump(tester, viewerVault);
-    expect(find.text('Vault settings'), findsNothing);
+    expect(find.text('Library settings'), findsNothing);
   });
 
   testWidgets('owner edits daily settings with a live preview and saves via PATCH', (tester) async {
@@ -85,7 +85,7 @@ void main() {
       return ownerVault.copyWith(settings: sent);
     });
     final c = await pump(tester, ownerVault);
-    expect(find.text('Vault settings'), findsOneWidget);
+    expect(find.text('Library settings'), findsOneWidget);
     final today = dailyNotePath(VaultSettings.defaults, DateTime.now());
     expect(find.textContaining(today), findsOneWidget);
 
@@ -99,7 +99,7 @@ void main() {
     expect(find.textContaining(preview), findsOneWidget);
     await tester.enterText(find.byKey(const Key('daily-template')), 'Templates/Daily');
     await tester.enterText(find.byKey(const Key('templates-folder')), 'Tpl');
-    await tester.tap(find.text('Save vault settings'));
+    await tester.tap(find.text('Save library settings'));
     await tester.pumpAndSettle();
 
     expect(sent!.dailyFolder, 'Days');
@@ -107,13 +107,13 @@ void main() {
     expect(sent!.dailyTemplate, 'Templates/Daily.md');
     expect(sent!.templatesFolder, 'Tpl');
     expect(c.read(vaultSettingsOverrideProvider('v1'))!.dailyFolder, 'Days');
-    expect(find.text('Vault settings saved.'), findsOneWidget);
+    expect(find.text('Library settings saved.'), findsOneWidget);
   });
 
   testWidgets('invalid format is refused before any request', (tester) async {
     await pump(tester, ownerVault);
     await tester.enterText(find.byKey(const Key('daily-format')), '');
-    await tester.tap(find.text('Save vault settings'));
+    await tester.tap(find.text('Save library settings'));
     await tester.pumpAndSettle();
     expect(find.text('Enter a date format.'), findsOneWidget);
     verifyNever(() => api.updateVaultSettings(any(), any()));

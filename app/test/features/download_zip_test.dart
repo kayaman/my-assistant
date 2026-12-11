@@ -49,4 +49,18 @@ void main() {
   test('an empty attachment list still gives a zip with the note', () {
     expect(unzip(buildNoteZip(noteName: 'N.md', body: 'x', attachments: const [])).keys, ['N.md']);
   });
+
+  test('a skill zip: <dir>/SKILL.md, then the skill files under <dir>/; a path used twice is kept once', () {
+    final files = unzip(buildSkillZip(dir: 'pdf: forms', skillMd: '---\nname: pdf\n---\nGo.', files: [
+      (path: 'forms/ref.md', bytes: utf8.encode('Ref.'), isNote: true),
+      (path: 'logo.png', bytes: [1, 2], isNote: false),
+      (path: 'LOGO.png', bytes: [3], isNote: false),
+      (path: 'skill.md', bytes: [9], isNote: false),
+    ]));
+    expect(files.keys, ['pdf_ forms/SKILL.md', 'pdf_ forms/forms/ref.md', 'pdf_ forms/logo.png']);
+    expect(utf8.decode(files['pdf_ forms/SKILL.md']!), '---\nname: pdf\n---\nGo.');
+    expect(utf8.decode(files['pdf_ forms/forms/ref.md']!), 'Ref.');
+    expect(files['pdf_ forms/logo.png'], [1, 2]);
+    expect(skillZipName('pdf: forms'), 'pdf_ forms.zip');
+  });
 }

@@ -1,5 +1,6 @@
-// M12 in the tree: "Move to folder…" / "Rename folder…" in the folder menu (online only),
-// "Move to folder…" in the note menu, and drag-and-drop of notes, attachments and folders.
+// M12 in the tree: "Move to folder…" / "Rename folder…" / "Upload here…" in the folder menu
+// (online only), "Move to folder…" in the note menu, and drag-and-drop of notes, attachments
+// and folders (attachments never to the vault root).
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,11 +21,13 @@ void main() {
   final drops = <(TreeDragItem, String)>[];
   final moved = <String>[];
   final renamed = <String>[];
+  final uploads = <String>[];
 
   setUp(() {
     drops.clear();
     moved.clear();
     renamed.clear();
+    uploads.clear();
   });
 
   Future<void> pump(WidgetTester tester, {bool canEdit = true, bool online = true}) async {
@@ -46,6 +49,7 @@ void main() {
           onDownloadFolder: (_) {},
           onMoveFolder: moved.add,
           onRenameFolder: renamed.add,
+          onUploadTo: uploads.add,
           onDrop: (item, folder) => drops.add((item, folder)),
           noteMenu: (_) => const SizedBox(),
         ),
@@ -103,6 +107,19 @@ void main() {
       await openFolderMenu(tester, 'A');
       expect(find.textContaining('Move to folder'), findsNothing);
       expect(find.textContaining('Rename folder'), findsNothing);
+      expect(find.textContaining('Upload here'), findsNothing);
+    });
+
+    testWidgets('Upload here… uploads into that folder; offline it is off and says why', (tester) async {
+      await pump(tester);
+      await openFolderMenu(tester, 'A/Sub');
+      await tester.tap(find.text('Upload here…'));
+      await tester.pumpAndSettle();
+      expect(uploads, ['A/Sub']);
+      await pump(tester, online: false);
+      await openFolderMenu(tester, 'A');
+      expect(menuItem(tester, 'Upload here…').enabled, isFalse);
+      expect(find.text('Upload here… (available when online)'), findsOneWidget);
     });
   });
 
@@ -144,6 +161,13 @@ void main() {
       expect(canDropInto(DraggedNote(loose), ''), isFalse);
       expect(canDropInto(const DraggedFile(photo), 'A/Sub'), isTrue);
       expect(canDropInto(const DraggedFile(photo), 'A'), isFalse);
+    });
+
+    test('an attachment never goes to the vault root (files live in folders)', () {
+      expect(canDropInto(const DraggedFile(photo), ''), isFalse);
+      const top = TreeFile(id: 'f0', name: 'old.png', size: 1, contentType: 'image/png');
+      expect(canDropInto(const DraggedFile(top), ''), isFalse);
+      expect(canDropInto(const DraggedFile(top), 'B'), isTrue);
     });
 
     test('a folder never into itself, a descendant, or its own parent', () {
@@ -194,6 +218,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(drops.single.$2, '');
       expect(find.byKey(const Key('drop-root')), findsNothing);
+    });
+
+    testWidgets('dragging an attachment shows no vault root drop zone', (tester) async {
+      await pump(tester);
+      final g = await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('file:f1'))));
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 100));
+      await g.moveBy(const Offset(0, 5));
+      await tester.pump();
+      expect(find.byKey(const Key('drop-root')), findsNothing);
+      await g.moveTo(tester.getCenter(folderRow('B')));
+      await tester.pump();
+      await g.up();
+      await tester.pumpAndSettle();
+      expect(drops.single.$2, 'B');
     });
 
     testWidgets('refused: a folder into its own subfolder, a note into its own folder', (tester) async {

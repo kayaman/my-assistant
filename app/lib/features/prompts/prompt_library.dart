@@ -11,31 +11,42 @@ import '../../settings/app_settings.dart';
 import '../../theme/app_theme.dart';
 import '../../workspace/error_text.dart';
 
-/// The library rows of [metas]' prompts, in path order. [local] gives the body held on this
-/// device (null when not held); [fetch] gets the rest, [maxBatchNotes] at a time. A prompt
-/// whose body can't be had is a title-only row.
+/// The bodies of [notes] by id. [local] gives the body held on this device (null when not
+/// held); [fetch] gets the rest, [maxBatchNotes] at a time. A body that can't be had is left
+/// out. Shared with the Skills screen (features/skills/skill_library.dart).
+Future<Map<String, String>> loadNoteBodies(
+  List<NoteMeta> notes, {
+  required Future<String?> Function(String noteId) local,
+  Future<NotesBatchRes> Function(List<String> ids)? fetch,
+}) async {
+  final bodies = <String, String>{};
+  await Future.wait([
+    for (final m in notes)
+      local(m.id).then((b) {
+        if (b != null) bodies[m.id] = b;
+      }),
+  ]);
+  var queue = [for (final m in notes) if (!bodies.containsKey(m.id)) m.id];
+  while (queue.isNotEmpty && fetch != null) {
+    final batch = await fetch(queue.take(maxBatchNotes).toList());
+    for (final n in batch.notes) {
+      bodies[n.id] = n.body;
+    }
+    if (batch.notes.isEmpty) break; // no progress: leave the rest out
+    queue = [...batch.deferred, ...queue.skip(maxBatchNotes)];
+  }
+  return bodies;
+}
+
+/// The library rows of [metas]' prompts, in path order (bodies from [loadNoteBodies]). A
+/// prompt whose body can't be had is a title-only row.
 Future<List<PromptRow>> loadPromptRows(
   List<NoteMeta> metas, {
   required Future<String?> Function(String noteId) local,
   Future<NotesBatchRes> Function(List<String> ids)? fetch,
 }) async {
   final prompts = [for (final m in metas) if (isPromptPath(m.path)) m]..sort((a, b) => a.path.compareTo(b.path));
-  final bodies = <String, String>{};
-  await Future.wait([
-    for (final m in prompts)
-      local(m.id).then((b) {
-        if (b != null) bodies[m.id] = b;
-      }),
-  ]);
-  var queue = [for (final m in prompts) if (!bodies.containsKey(m.id)) m.id];
-  while (queue.isNotEmpty && fetch != null) {
-    final batch = await fetch(queue.take(maxBatchNotes).toList());
-    for (final n in batch.notes) {
-      bodies[n.id] = n.body;
-    }
-    if (batch.notes.isEmpty) break; // no progress: leave the rest title-only
-    queue = [...batch.deferred, ...queue.skip(maxBatchNotes)];
-  }
+  final bodies = await loadNoteBodies(prompts, local: local, fetch: fetch);
   return [for (final m in prompts) promptRow(m, bodies[m.id])];
 }
 
@@ -318,7 +329,7 @@ class _Empty extends StatelessWidget {
           ),
           if (noteCount > 0) ...[
             const SizedBox(height: NotesTokens.space5),
-            Text('${_plural(noteCount, 'note')} in this vault.', style: theme.textTheme.bodySmall?.copyWith(color: t.muted)),
+            Text('${_plural(noteCount, 'note')} in this library.', style: theme.textTheme.bodySmall?.copyWith(color: t.muted)),
           ],
         ],
       ),

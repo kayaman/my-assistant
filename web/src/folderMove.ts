@@ -3,7 +3,14 @@
  * the "Move to folder…" picker, "Rename folder…" and drag-and-drop in the sidebar.
  * A folder move is a server job (packages/core/src/api.ts "Folder move / rename (M12)").
  */
-import { checkFolderMove, isUnderFolder, type Job, parentFolder, pathKey } from '@notes/core';
+import {
+  checkFolderMove,
+  FILES_FOLDER,
+  isUnderFolder,
+  type Job,
+  parentFolder,
+  pathKey,
+} from '@notes/core';
 import { type Api, ApiError, NotFoundError, PathTakenError } from './api';
 import { pollJob } from './transfer';
 
@@ -29,12 +36,14 @@ export const nameOfItem = (item: MoveItem): string =>
 
 /**
  * Dropping (or picking) `target` for `item`: 'ok'; 'same' when it already sits there (a
- * no-op); 'invalid' for a folder dropped on itself or anywhere inside it.
+ * no-op); 'invalid' for a folder dropped on itself or anywhere inside it, and for an
+ * attachment dropped on the vault root (files live in folders).
  */
 export function dropRule(item: MoveItem, target: string): 'ok' | 'same' | 'invalid' {
   if (item.kind === 'folder' && isUnderFolder(target, item.path) && target !== '') {
     return 'invalid';
   }
+  if (item.kind === 'file' && target === '') return 'invalid';
   return pathKey(folderOfItem(item)) === pathKey(target) ? 'same' : 'ok';
 }
 
@@ -63,6 +72,15 @@ export function pickerFolders(
     .filter((f) => moving === undefined || !isUnderFolder(f, moving))
     .sort(sortFolders);
   return ['', ...list];
+}
+
+/**
+ * The picker's choices for an attachment: every folder but the vault root; with no folder at
+ * all, FILES_FOLDER (the move creates it).
+ */
+export function fileTargets(options: readonly string[]): string[] {
+  const folders = options.filter((f) => f !== '');
+  return folders.length ? folders : [FILES_FOLDER];
 }
 
 /** A note's path after moving it into `folder` (its file name is kept). */
@@ -103,7 +121,7 @@ export function folderMoveErrorText(e: unknown, to: string): string {
     return 'A folder can’t be moved into itself, and folder names can’t use : * ? " < > | or start with a dot.';
   }
   if (e instanceof ApiError && e.code === 'job_running') {
-    return 'Another folder is being moved in this vault. Try again when it’s done.';
+    return 'Another folder is being moved in this library. Try again when it’s done.';
   }
   return `Couldn’t move the folder. ${e instanceof Error ? e.message : String(e)}`;
 }

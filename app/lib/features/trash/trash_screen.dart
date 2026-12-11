@@ -9,7 +9,7 @@ import '../../api/api.dart';
 import '../../api/models.dart';
 import '../../providers.dart';
 import '../../workspace/dialogs.dart';
-import '../files/files_screen.dart' show formatBytes;
+import '../files/file_utils.dart' show formatBytes;
 import '../../workspace/skeleton.dart' show EmptyState;
 
 final trashProvider = FutureProvider.autoDispose.family<Trash, String>(
@@ -137,7 +137,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     final ok = await showConfirmDialog(
       context,
       title: 'Empty the trash?',
-      message: 'Everything in the trash will be deleted for good, for everyone in this vault.',
+      message: 'Everything in the trash will be deleted for good, for everyone in this library.',
       confirmLabel: 'Empty trash',
       danger: true,
     );

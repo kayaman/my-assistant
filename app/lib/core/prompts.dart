@@ -37,8 +37,9 @@ List<String> promptArgs(String text) {
   return out;
 }
 
-/// A note's leading frontmatter lines (empty when it has none) and the text after them.
-({List<String> front, String body}) _split(String noteBody) {
+/// A note's leading frontmatter lines (empty when it has none) and the text after them. Port
+/// of splitNoteFrontmatter in packages/core/src/markdown.ts (skills.dart uses it too).
+({List<String> front, String body}) splitNoteFrontmatter(String noteBody) {
   final lines = noteBody.split('\n');
   if (lines.isNotEmpty && lines.first.trimRight() == '---') {
     for (var i = 1; i < lines.length; i++) {
@@ -51,8 +52,9 @@ List<String> promptArgs(String text) {
   return (front: const [], body: noteBody);
 }
 
-/// The scalar value of `key: value` in frontmatter lines (key any case), or null.
-String? _field(List<String> front, String key) {
+/// The scalar value of `key: value` in frontmatter lines (key any case), or null. Port of
+/// frontmatterField in packages/core/src/markdown.ts.
+String? frontmatterField(List<String> front, String key) {
   final re = RegExp('^${RegExp.escape(key)}\\s*:\\s*(.*)\$', caseSensitive: false);
   for (final line in front) {
     final m = re.firstMatch(line);
@@ -69,7 +71,7 @@ String? _field(List<String> front, String key) {
 }
 
 /// The prompt text of a note: its body without frontmatter, trimmed.
-String promptText(String noteBody) => _split(noteBody).body.trim();
+String promptText(String noteBody) => splitNoteFrontmatter(noteBody).body.trim();
 
 /// Attachment names the prompt embeds, each once, in order.
 List<String> promptFileNames(String text) => embedTargets(text);
@@ -107,9 +109,9 @@ PlaceholderKind placeholderKind(String name) =>
 /// Frontmatter `description:`, else the first non-blank line without `#`, cut to 100
 /// characters.
 String promptDescription(String noteBody) {
-  final s = _split(noteBody);
+  final s = splitNoteFrontmatter(noteBody);
   final first = s.body.split('\n').firstWhere((l) => l.trim().isNotEmpty, orElse: () => '').trim();
-  final d = (_field(s.front, 'description') ?? first.replaceFirst(RegExp(r'^#+\s*'), '')).trim();
+  final d = (frontmatterField(s.front, 'description') ?? first.replaceFirst(RegExp(r'^#+\s*'), '')).trim();
   return d.length > _maxDescription ? '${d.substring(0, _maxDescription - 1)}…' : d;
 }
 
