@@ -176,8 +176,6 @@ void main() {
     });
   });
 
-  // TODO(Marco): these depend on penFromLegacyAccent, which is yours to write
-  // (lib/settings/app_settings.dart, the same mapping as web/src/theme.ts). They fail until it is.
   group('settings from before the highlighter (penFromLegacyAccent)', () {
     test('gives a pen for every old accent and for junk', () {
       for (final name in [...legacyAccents, 'Mauve', '']) {
@@ -192,8 +190,11 @@ void main() {
       expect(s.textSize, TextSize.large);
     });
 
-    // TODO(Marco): one row per old accent, with the pen you chose for it.
-    test('maps each old accent to the pen you chose', () {}, skip: 'TODO(Marco): fill in the expected mapping');
+    test('starts everyone on orange, whatever accent they had', () {
+      for (final name in [...legacyAccents, 'Mauve', '']) {
+        expect(penFromLegacyAccent(name), 'Orange');
+      }
+    });
   });
 
   group('NotesApp', () {

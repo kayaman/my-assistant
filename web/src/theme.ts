@@ -40,11 +40,10 @@ export const LEGACY_ACCENTS = [
  * only when `pen` is missing or unknown, so a pen chosen later always wins. Must return one of
  * {@link PENS}' ids for any input, junk included.
  */
-export function penFromLegacyAccent(id: string): PenId {
-  // TODO(Marco): decide how the old accents map to pens (Amber to Orange, Rose to Pink, Green to
-  // Green? everyone on Orange?) and write it here; the Dart port in app_settings.dart must match.
-  // This throw is a placeholder so the rest compiles; loadTheme falls back to the defaults.
-  throw new Error(`TODO(Marco): penFromLegacyAccent(${JSON.stringify(id)}) is not written yet`);
+export function penFromLegacyAccent(_id: string): PenId {
+  // Everyone starts on orange, whatever accent they had: the new look as it is meant to be seen,
+  // and another pen is one tap away in Settings. The Dart port in app_settings.dart matches.
+  return 'orange';
 }
 
 /** M13: Medium is the spec's 17 px body. */

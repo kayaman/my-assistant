@@ -86,8 +86,6 @@ describe('theme preferences', () => {
   });
 });
 
-// TODO(Marco): these depend on penFromLegacyAccent, which is yours to write (src/theme.ts).
-// They fail until it is; then fill in EXPECTED with your mapping and drop the `.todo`.
 describe('settings from before the highlighter (penFromLegacyAccent)', () => {
   it('gives a pen for every old accent and for junk', () => {
     for (const id of [...LEGACY_ACCENTS, 'mauve', '']) {
@@ -104,8 +102,11 @@ describe('settings from before the highlighter (penFromLegacyAccent)', () => {
     });
   });
 
-  // TODO(Marco): one row per old accent, with the pen you chose for it.
-  it.todo('maps each old accent to the pen you chose (EXPECTED table)');
+  it('starts everyone on orange, whatever accent they had', () => {
+    for (const id of [...LEGACY_ACCENTS, 'mauve', '']) {
+      expect(penFromLegacyAccent(id)).toBe('orange');
+    }
+  });
 });
 
 describe('applyTheme', () => {

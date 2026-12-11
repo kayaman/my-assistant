@@ -34,10 +34,8 @@ const legacyAccents = ['Cobalt', 'Teal', 'Blue', 'Green', 'Purple', 'Rose', 'Amb
 /// of [pens] for any input, junk included. The Dart port of `penFromLegacyAccent` in
 /// web/src/theme.ts (which takes the web's lower-case ids): the two must map alike.
 String penFromLegacyAccent(String name) {
-  // TODO(Marco): decide how the old accents map to pens (Amber to Orange, Rose to Pink, Green to
-  // Green? everyone on Orange?) and write it here, the same as on the web.
-  // This throw is a placeholder so the rest compiles; reading the file falls back to defaults.
-  throw UnimplementedError('TODO(Marco): penFromLegacyAccent("$name") is not written yet');
+  // Everyone starts on orange, whatever accent they had, as on the web.
+  return 'Orange';
 }
 
 enum TextSize {
