@@ -53,7 +53,7 @@ export async function readAttachment(
       .slice(0, 10)
       .map((x) => quoted(x.folder ? `${x.folder}/${x.name}` : x.name));
     throw new ToolError(
-      `No attachment ${quoted(ref)} in ${quoted(vault.name)}.${near.length ? ` Similar: ${near.join(', ')}.` : ''} Pass the file id, its path in the vault, or the note that embeds it.`,
+      `No attachment ${quoted(ref)} in ${quoted(vault.name)}.${near.length ? ` Similar: ${near.join(', ')}.` : ''} Pass the file id, its path in the library, or the note that embeds it.`,
     );
   }
   const { block, line } = await fileBlock(vault.id, f, MAX_READ_BYTES);
@@ -147,7 +147,7 @@ export function registerResourceHandlers(
         name: 'attachment',
         title: 'Attachment',
         description:
-          'A file attached in a vault, by vault id and file id (from a prompt or read_attachment).',
+          'A file attached in a library, by library id and file id (from a prompt or read_attachment).',
       },
     ],
   }));

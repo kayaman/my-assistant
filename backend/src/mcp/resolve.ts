@@ -1,6 +1,7 @@
 /**
- * Turning the free-form "vault" and "note" tool arguments into ids, with errors an assistant
- * can act on. Authorization stays with requireRole (membership + deleted-account tombstone).
+ * Turning the free-form "library" (formerly "vault") and "note" tool arguments into ids, with
+ * errors an assistant can act on. Authorization stays with requireRole (membership +
+ * deleted-account tombstone).
  */
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import type { Role } from '@notes/core';
@@ -23,6 +24,20 @@ const quoted = (s: string) => JSON.stringify(s);
 export type VaultRef = { id: string; name: string; role: Role };
 
 /**
+ * A tool's library argument: `library`, or `vault`, its old name, still accepted for one release
+ * so a Claude session that read the old tool list keeps working. One of them is required.
+ */
+export function pickLibrary(library: string | undefined, vault: string | undefined): string {
+  const ref = library ?? vault;
+  if (!ref) {
+    throw new ToolError(
+      'The library argument is missing: pass "library", the library id or name (list_libraries shows them).',
+    );
+  }
+  return ref;
+}
+
+/**
  * The caller's vault named by `ref` (id, or name case-insensitively, which must be unique),
  * checked with requireRole for at least `minRole`.
  */
@@ -34,9 +49,9 @@ export async function resolveVault(sub: string, ref: string, minRole: Role): Pro
     const named = vaults.filter((v) => v.name.toLowerCase() === wanted.toLowerCase());
     if (named.length > 1) {
       throw new ToolError(
-        `Several of your vaults are named ${quoted(wanted)}: ${named
+        `Several of your libraries are named ${quoted(wanted)}: ${named
           .map((v) => `${quoted(v.name)} (id ${v.id})`)
-          .join(', ')}. Pass the vault id instead.`,
+          .join(', ')}. Pass the library id instead.`,
       );
     }
     hit = named[0];
@@ -46,8 +61,8 @@ export async function resolveVault(sub: string, ref: string, minRole: Role): Pro
     const list = vaults.map((v) => `${quoted(v.name)} (id ${v.id})`).join(', ');
     throw new ToolError(
       vaults.length
-        ? `No vault ${quoted(wanted)}. Your vaults: ${list}.`
-        : 'You have no vaults yet. Create one in the Notes app first.',
+        ? `No library ${quoted(wanted)}. Your libraries: ${list}.`
+        : 'You have no libraries yet. Create one in the Notes app first.',
     );
   }
   let role: Role;
@@ -57,8 +72,8 @@ export async function resolveVault(sub: string, ref: string, minRole: Role): Pro
     if (err instanceof HttpError && err.error === 'forbidden') {
       throw new ToolError(
         minRole === 'viewer'
-          ? `You no longer have access to vault ${quoted(hit.name)}.`
-          : `You are a ${hit.role} of vault ${quoted(hit.name)}: changing notes there needs the editor or owner role.`,
+          ? `You no longer have access to library ${quoted(hit.name)}.`
+          : `You are a ${hit.role} of library ${quoted(hit.name)}: changing notes there needs the editor or owner role.`,
       );
     }
     throw err;
@@ -89,7 +104,7 @@ async function itemOrUndefined(v: string, id: string): Promise<NoteItem | undefi
 
 function notFound(ref: string, vault: VaultRef): ToolError {
   return new ToolError(
-    `No note ${quoted(ref)} in vault ${quoted(vault.name)}. Use list_notes or search_notes to find it, then pass its id or full path.`,
+    `No note ${quoted(ref)} in library ${quoted(vault.name)}. Use list_notes or search_notes to find it, then pass its id or full path.`,
   );
 }
 

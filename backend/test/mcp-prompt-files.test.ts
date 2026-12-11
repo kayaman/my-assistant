@@ -109,7 +109,7 @@ describe('prompt attachments', () => {
     await mkPrompt('Prompts/Gone.md', 'Use ![[nowhere.png]].');
     const blocks = await runPrompt('gone');
     expect(blocks).toHaveLength(2);
-    expect(blocks[1]?.text).toContain('nowhere.png: embedded, but no such file in the vault');
+    expect(blocks[1]?.text).toContain('nowhere.png: embedded, but no such file in the library');
   });
 
   it('prompts/get sends one user message per block', async () => {
@@ -164,22 +164,22 @@ describe('read_attachment', () => {
     file('b', 'cv.pdf', 'application/pdf', '%PDF-B', 'Prompts');
     await mkPrompt('Prompts/Apply.md', 'Use ![[cv.pdf]]');
     const byNote = await callTool('read_attachment', {
-      vault: 'v1',
+      library: 'v1',
       file: 'cv.pdf',
       note: 'Prompts/Apply',
     });
     expect(byNote.content[1]?.resource).toMatchObject({
       blob: Buffer.from('%PDF-B').toString('base64'),
     });
-    const byPath = await callTool('read_attachment', { vault: 'v1', file: 'cv.pdf' });
+    const byPath = await callTool('read_attachment', { library: 'v1', file: 'cv.pdf' });
     expect(byPath.content[1]?.resource?.blob).toBe(Buffer.from('%PDF-A').toString('base64'));
-    const byId = await callTool('read_attachment', { vault: 'v1', file: 'b' });
+    const byId = await callTool('read_attachment', { library: 'v1', file: 'b' });
     expect(byId.content[1]?.resource?.uri).toBe('assistant://vaults/v1/files/b');
   });
 
   it('says what exists when the file is not found', async () => {
     file('a', 'cv-2026.pdf', 'application/pdf', '%PDF');
-    const res = await callTool('read_attachment', { vault: 'v1', file: 'cv.pdf' });
+    const res = await callTool('read_attachment', { library: 'v1', file: 'cv.pdf' });
     expect(res.isError).toBe(true);
     expect(res.content[0]?.text).toContain('"cv-2026.pdf"');
   });
