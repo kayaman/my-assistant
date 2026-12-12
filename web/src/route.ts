@@ -26,6 +26,11 @@ export function formatRoute(route: Route): string {
   return route.view ? `${v}/${route.view}` : v;
 }
 
+/** `/landing`: the public usage instructions, served without signing in (like `/`). */
+export function isLandingPath(pathname: string): boolean {
+  return /^\/landing\/?$/.test(pathname);
+}
+
 /** `/p/<token>`: a public note page, served without signing in. */
 export function publicTokenOf(pathname: string): string | undefined {
   const m = pathname.match(/^\/p\/([^/]+)\/?$/);

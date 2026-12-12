@@ -1,6 +1,8 @@
 import { BRAND } from '@notes/core';
 import { appleSignInEnabled, type IdentityProvider } from './auth';
+import { Landing } from './Landing';
 import { BrandMark } from './ui/BrandMark';
+import type { McpConfig } from './workspace/ConnectClaude';
 
 export type GateView = 'loading' | 'signedOut' | 'deleted' | { error: string };
 
@@ -8,12 +10,15 @@ export type GateView = 'loading' | 'signedOut' | 'deleted' | { error: string };
 export function Gate({
   view,
   apple = appleSignInEnabled(),
+  mcp,
   onSignIn,
   onSignOut,
 }: {
   view: GateView;
   /** Show "Sign in with Apple"; defaults to VITE_APPLE_ENABLED=1. */
   apple?: boolean;
+  /** This deployment's MCP values for the landing page's Connect AI section. */
+  mcp?: McpConfig;
   onSignIn: (provider: IdentityProvider) => void;
   onSignOut: () => void;
 }) {
@@ -34,6 +39,9 @@ export function Gate({
     </div>
   );
 
+  // Signed out is the landing page: sign-in plus every usage instruction, on one scroll.
+  if (view === 'signedOut') return <Landing apple={apple} mcp={mcp} onSignIn={onSignIn} />;
+
   return (
     <main className="gate">
       <div className="gate-card">
@@ -45,15 +53,6 @@ export function Gate({
           <p className="gate-text" aria-busy="true">
             Opening your libraries…
           </p>
-        )}
-        {view === 'signedOut' && (
-          <>
-            <p className="gate-text">
-              Your prompts, ready to fill in and send to Claude, with their files and notes, on
-              every device.
-            </p>
-            {signInButtons}
-          </>
         )}
         {view === 'deleted' && (
           <>

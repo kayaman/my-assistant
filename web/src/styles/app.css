@@ -303,6 +303,83 @@ kbd {
   line-height: 1.5;
 }
 
+/* ---------- Landing page (signed out, and /landing) ---------- */
+.landing {
+  height: 100%;
+  overflow-y: auto;
+  background: var(--pane);
+  color: var(--ink);
+  font-family: var(--font-text);
+}
+.landing-inner {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.5rem 4rem;
+}
+.landing-hero {
+  text-align: center;
+}
+.landing-hero .gate-mark {
+  font-size: 3rem;
+}
+.landing h1 {
+  margin: 0.25rem 0 0.75rem;
+  font-family: var(--font-display);
+  font-stretch: var(--wd-title);
+  font-weight: 800;
+  font-size: 2.5rem;
+  letter-spacing: -0.02em;
+}
+.landing-nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem 1.25rem;
+  margin-top: 1.5rem;
+  font-size: 0.95rem;
+}
+.landing-nav a {
+  color: var(--ink);
+}
+.landing-section {
+  margin-top: 2.75rem;
+  padding-top: 1.5rem;
+  border-top: 2px solid var(--line);
+  line-height: 1.55;
+}
+.landing-section h2 {
+  margin: 0 0 1rem;
+  font-family: var(--font-display);
+  font-stretch: var(--wd-title);
+  font-weight: 800;
+  font-size: 1.5rem;
+  letter-spacing: -0.01em;
+}
+.landing-section h3 {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+.landing-section .field-hint {
+  font-size: 0.95rem;
+  line-height: 1.55;
+}
+.landing-copy-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+.landing-copy-row input {
+  flex: 1;
+  min-width: 0;
+}
+.landing-footer {
+  margin-top: 3rem;
+  padding-top: 1.5rem;
+  border-top: 2px solid var(--line);
+  text-align: center;
+}
+
 .save-status {
   display: inline-flex;
   align-items: center;

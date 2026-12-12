@@ -5,13 +5,15 @@ import { useEffect, useState } from 'react';
 import { clearDeletedNotice, endDeletedSession, onAccountDeleted, wasDeleted } from './account';
 import { clearDeletedOnDevice, deletedOnDevice, onDeletedOnOtherTab } from './accountEvents';
 import { AccountDeletedError, ApiError, api } from './api';
-import { signIn, signOut, signOutLocally, userManager } from './auth';
+import { appleSignInEnabled, signIn, signOut, signOutLocally, userManager } from './auth';
 import { Gate } from './Gate';
+import { Landing } from './Landing';
 import { browserOffline, isNetworkError } from './offline/net';
 import { loadMe, wipeUserOffline } from './offline/session';
 import { PublicPage } from './public/PublicPage';
-import { publicTokenOf } from './route';
+import { isLandingPath, publicTokenOf } from './route';
 import { rememberShareReturn, takeShareReturn } from './share';
+import { mcpConfig } from './workspace/ConnectClaude';
 import { Workspace } from './workspace/Workspace';
 
 type State =
@@ -80,8 +82,22 @@ const loadOnce = (mock: boolean) => {
  * auth or userManager code runs for it (no OIDC callback handling, no token, no redirect).
  */
 export function App({ mock = false, pathname }: { mock?: boolean; pathname?: string }) {
-  const token = publicTokenOf(pathname ?? globalThis.location?.pathname ?? '/');
+  const path = pathname ?? globalThis.location?.pathname ?? '/';
+  const token = publicTokenOf(path);
   if (token) return <PublicPage token={token} />;
+  // /landing: the public usage instructions, for signed-out and signed-in readers alike.
+  if (isLandingPath(path)) {
+    return (
+      <Landing
+        apple={appleSignInEnabled()}
+        mcp={mcpConfig(import.meta.env)}
+        onSignIn={(provider) => {
+          if (mock) location.assign('/');
+          else void signIn(provider);
+        }}
+      />
+    );
+  }
   return <SignedInApp mock={mock} />;
 }
 
@@ -131,6 +147,7 @@ function SignedInApp({ mock }: { mock: boolean }) {
   return (
     <Gate
       view={state.kind === 'error' ? { error: state.message } : state.kind}
+      mcp={mcpConfig(import.meta.env)}
       onSignIn={(provider) => {
         clearDeletedNotice(session());
         if (mock) {
