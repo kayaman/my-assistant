@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "assistant": {
+      "type": "http",
+      "url": "https://assistant-mcp.com/mcp",
+      "oauth": {
+        "clientId": "72almc474evrb3pahncuc05hts",
+        "callbackPort": 33418
+      }
+    }
+  }
+}
