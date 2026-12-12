@@ -6,5 +6,9 @@
   "hosted-zone:account=257394450889:domainName=ai-assisted.dev:region=us-east-1": {
     "Id": "/hostedzone/Z07221722H7RSRK5HOSZV",
     "Name": "ai-assisted.dev."
+  },
+  "hosted-zone:account=257394450889:domainName=assistant-mcp.com:region=us-east-1": {
+    "Id": "/hostedzone/Z08552692ADAUD14KCQ9P",
+    "Name": "assistant-mcp.com."
   }
 }

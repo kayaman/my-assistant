@@ -30,6 +30,7 @@ export function synthStack(over: Partial<NotesStackProps> = {}, id = 'Notes-test
       'aws:cdk:bundling-stacks': [],
       ...zoneContext(ZONE, ZONE_ID),
       ...zoneContext(NEW_ZONE, NEW_ZONE_ID),
+      ...zoneContext(THIRD_ZONE, THIRD_ZONE_ID),
     },
   });
   const stack = new NotesStack(app, id, {
@@ -48,5 +49,22 @@ export const MOVED: Partial<NotesStackProps> = {
   domain: NEW_DOMAIN,
   authDomain: `auth.${NEW_DOMAIN}`,
   zoneName: NEW_ZONE,
-  legacy: { domain: DOMAIN, zoneName: ZONE },
+  legacy: [{ domain: DOMAIN, zoneName: ZONE }],
+};
+
+/** A third zone, for a stage that moved twice. */
+export const THIRD_ZONE = 'third.test';
+export const THIRD_DOMAIN = `dev.${THIRD_ZONE}`;
+export const THIRD_ZONE_ID = 'ZTHIRDZONE';
+
+/** The props after a second move: home at THIRD_DOMAIN, both earlier addresses redirecting. */
+export const MOVED_TWICE: Partial<NotesStackProps> = {
+  domain: THIRD_DOMAIN,
+  authDomain: `auth.${THIRD_DOMAIN}`,
+  zoneName: THIRD_ZONE,
+  records: 'Home',
+  legacy: [
+    { domain: NEW_DOMAIN, zoneName: NEW_ZONE, records: 'Site' },
+    { domain: DOMAIN, zoneName: ZONE, records: 'App' },
+  ],
 };

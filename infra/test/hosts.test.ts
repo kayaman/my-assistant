@@ -18,16 +18,22 @@ describe('hosts', () => {
       });
     });
 
-    it(`${stage}: an old address is inside its own zone and is not the address`, () => {
-      if (!h.legacy) return;
-      expect(inZone(h.legacy.domain, h.legacy.zoneName)).toBe(true);
-      expect(h.legacy.domain).not.toBe(h.domain);
+    it(`${stage}: each old address is inside its own zone and is not the address`, () => {
+      for (const l of h.legacy ?? []) {
+        expect(inZone(l.domain, l.zoneName)).toBe(true);
+        expect(l.domain).not.toBe(h.domain);
+      }
       expect(hostProps(stage as keyof typeof HOSTS).legacy).toEqual(h.legacy);
+    });
+
+    it(`${stage}: every address keeps its own DNS records id`, () => {
+      const ids = [h.records ?? 'App', ...(h.legacy ?? []).map((l) => l.records ?? 'App')];
+      expect(new Set(ids).size).toBe(ids.length);
     });
 
     // CI synthesizes without AWS credentials: a zone lookup missing here fails the build.
     it(`${stage}: every zone it uses is recorded in cdk.context.json`, () => {
-      for (const zone of [h.zoneName, h.legacy?.zoneName].filter(Boolean)) {
+      for (const zone of [h.zoneName, ...(h.legacy ?? []).map((l) => l.zoneName)]) {
         const key = `hosted-zone:account=257394450889:domainName=${zone}:region=us-east-1`;
         expect(context[key], key).toMatchObject({ Name: `${zone}.` });
       }
@@ -35,7 +41,10 @@ describe('hosts', () => {
   }
 
   it('the stages never share an address', () => {
-    const all = Object.values(HOSTS).flatMap((h) => [h.domain, h.legacy?.domain].filter(Boolean));
+    const all = Object.values(HOSTS).flatMap((h) => [
+      h.domain,
+      ...(h.legacy ?? []).map((l) => l.domain),
+    ]);
     expect(new Set(all).size).toBe(all.length);
   });
 });

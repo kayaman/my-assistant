@@ -4,9 +4,12 @@ import {
   AUTH_DOMAIN,
   DOMAIN,
   MOVED,
+  MOVED_TWICE,
   NEW_DOMAIN,
   NEW_ZONE_ID,
   synthStack,
+  THIRD_DOMAIN,
+  THIRD_ZONE_ID,
   ZONE_ID,
 } from './fixture';
 
@@ -163,6 +166,59 @@ describe('moving a stage to a new address', () => {
     const was = ofType(before, 'AWS::CloudFront::Function')[0]!;
     expect(was[1].Properties.FunctionCode).toContain('var LEGACY = [];');
     expect(ofType(moved, 'AWS::CloudFront::Function')[0]![0]).toBe(was[0]);
+  });
+});
+
+describe('moving a stage a second time', () => {
+  let twice: Template;
+  beforeAll(() => {
+    twice = synthStack(MOVED_TWICE);
+  }, 60_000);
+
+  it('both old addresses keep their records and ids; the newest gets fresh ones', () => {
+    const was = records(moved);
+    const now = records(twice);
+    for (const name of [`${DOMAIN}.`, `${NEW_DOMAIN}.`]) {
+      const kept = was.filter((r) => r.name === name);
+      expect(kept.map((r) => r.type).sort()).toEqual(['A', 'AAAA']);
+      for (const r of kept) expect(now).toContainEqual(r);
+    }
+    const fresh = now.filter((r) => r.name === `${THIRD_DOMAIN}.`);
+    expect(fresh.map((r) => r.type).sort()).toEqual(['A', 'AAAA']);
+    for (const r of fresh) {
+      expect(r.zone).toBe(THIRD_ZONE_ID);
+      expect(was.map((b) => b.id)).not.toContain(r.id);
+    }
+  });
+
+  it('the site serves all three addresses, each validated in its zone; the edge redirects both', () => {
+    const cfg = ofType(twice, 'AWS::CloudFront::Distribution')[0]![1].Properties.DistributionConfig;
+    expect(cfg.Aliases).toEqual([THIRD_DOMAIN, NEW_DOMAIN, DOMAIN]);
+    const site = all(twice)[cfg.ViewerCertificate.AcmCertificateArn.Ref]!;
+    expect(certNames(site)).toEqual([THIRD_DOMAIN, NEW_DOMAIN, DOMAIN]);
+    const zones = Object.fromEntries(
+      (
+        site.Properties.DomainValidationOptions as { DomainName: string; HostedZoneId: string }[]
+      ).map((o) => [o.DomainName, o.HostedZoneId]),
+    );
+    expect(zones).toEqual({
+      [THIRD_DOMAIN]: THIRD_ZONE_ID,
+      [NEW_DOMAIN]: NEW_ZONE_ID,
+      [DOMAIN]: ZONE_ID,
+    });
+    const fn = ofType(twice, 'AWS::CloudFront::Function')[0]![1];
+    expect(fn.Properties.FunctionCode).toContain(`var LEGACY = ["${NEW_DOMAIN}","${DOMAIN}"];`);
+    const domain = ofType(twice, 'AWS::Cognito::UserPoolDomain')[0]![1];
+    expect(domain.Properties.Domain).toBe(`auth.${THIRD_DOMAIN}`);
+  });
+
+  it('two addresses cannot share a records id', () => {
+    expect(() =>
+      synthStack(
+        { ...MOVED_TWICE, legacy: MOVED_TWICE.legacy!.map((l) => ({ ...l, records: 'App' })) },
+        'Notes-clash',
+      ),
+    ).toThrow(/share DNS records ids/);
   });
 });
 
