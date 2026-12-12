@@ -111,6 +111,6 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true, // the Cognito callback URL is pinned to :5173
-    proxy: { '/api': { target: 'https://dev.ai-assisted.dev', changeOrigin: true } },
+    proxy: { '/api': { target: 'https://dev.assistant-mcp.com', changeOrigin: true } },
   },
 });

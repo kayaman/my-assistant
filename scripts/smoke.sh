@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Smoke-test a deployed Notes environment.
 # Usage: scripts/smoke.sh [--no-auth] [--legacy <old-host>]... <domain>
-#   e.g. scripts/smoke.sh --legacy dev.notes.magj.dev dev.ai-assisted.dev
+#   e.g. scripts/smoke.sh --legacy dev.ai-assisted.dev --legacy dev.notes.magj.dev dev.assistant-mcp.com
 #   --no-auth         skip the sign-in check (between the two deploys that move a stage)
 #   --legacy <host>   also check that an old address redirects here (repeatable)
 set -uo pipefail

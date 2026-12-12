@@ -9,10 +9,10 @@
 class AppConfig {
   const AppConfig({required this.apiBase, required this.authDomain, required this.clientId, this.appleEnabled = false});
 
-  /// e.g. https://ai-assisted.dev  (API lives under /api)
+  /// e.g. https://assistant-mcp.com  (API lives under /api)
   final String apiBase;
 
-  /// e.g. auth.ai-assisted.dev
+  /// e.g. auth.assistant-mcp.com
   final String authDomain;
   final String clientId;
 
@@ -21,8 +21,8 @@ class AppConfig {
   final bool appleEnabled;
 
   static const fromEnvironment = AppConfig(
-    apiBase: String.fromEnvironment('API_BASE', defaultValue: 'https://ai-assisted.dev'),
-    authDomain: String.fromEnvironment('AUTH_DOMAIN', defaultValue: 'auth.ai-assisted.dev'),
+    apiBase: String.fromEnvironment('API_BASE', defaultValue: 'https://assistant-mcp.com'),
+    authDomain: String.fromEnvironment('AUTH_DOMAIN', defaultValue: 'auth.assistant-mcp.com'),
     // Public client id (no secret), not sensitive. Default: prod.
     clientId: String.fromEnvironment('CLIENT_ID', defaultValue: '5mfpaf9h9stuhvnviuga3vstv2'),
     appleEnabled: bool.fromEnvironment('APPLE_ENABLED'),
