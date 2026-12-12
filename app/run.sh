@@ -9,13 +9,13 @@ set -euo pipefail
 env="${1:-}"
 case "$env" in
   dev)
-    API_BASE=https://dev.ai-assisted.dev
-    AUTH_DOMAIN=auth.dev.ai-assisted.dev
+    API_BASE=https://dev.assistant-mcp.com
+    AUTH_DOMAIN=auth.dev.assistant-mcp.com
     CLIENT_ID=1sv5jobhq9763svjh14niicru
     ;;
   prod)
-    API_BASE=https://ai-assisted.dev
-    AUTH_DOMAIN=auth.ai-assisted.dev
+    API_BASE=https://assistant-mcp.com
+    AUTH_DOMAIN=auth.assistant-mcp.com
     CLIENT_ID=5mfpaf9h9stuhvnviuga3vstv2
     ;;
   *)

@@ -31,6 +31,9 @@ import { spaRewriteCode } from './edge';
 
 export type Stage = 'dev' | 'prod';
 
+/** An old address of a stage: see NotesStackProps.legacy. */
+export type LegacyHost = { domain: string; zoneName: string; records?: string };
+
 export interface NotesStackProps extends StackProps {
   stage: Stage;
   domain: string;
@@ -38,11 +41,18 @@ export interface NotesStackProps extends StackProps {
   /** The Route 53 zone `domain` and `authDomain` are in. */
   zoneName: string;
   /**
-   * An old address of this stage, kept as a redirect: every page there answers 301 to the same
-   * path on `domain`; the API paths keep answering there for apps not yet updated. It keeps the
-   * DNS records it had as `domain`, and its zone must be in this account.
+   * The construct id of `domain`'s DNS records (default 'Site' with old addresses, else 'App').
+   * An address keeps its records' id for good: when the stage moves, the old address keeps the
+   * id and the new one takes a fresh one, since CloudFormation creates records before it deletes.
    */
-  legacy?: { domain: string; zoneName: string };
+  records?: string;
+  /**
+   * Old addresses of this stage, kept as redirects: every page there answers 301 to the same
+   * path on `domain`; the API paths keep answering there for apps not yet updated. Each keeps the
+   * DNS records it had as `domain` (`records`, default 'App'), and its zone must be in this
+   * account.
+   */
+  legacy?: LegacyHost[];
   /**
    * Whether sign-in has its custom address `authDomain` (default true). A user pool holds one
    * custom address, and CloudFormation creates the new one before it deletes the old, so moving
@@ -83,23 +93,29 @@ export class NotesStack extends Stack {
     const removalPolicy = prod ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
 
     const zone = route53.HostedZone.fromLookup(this, 'Zone', { domainName: props.zoneName });
-    const legacy = props.legacy && {
-      domain: props.legacy.domain,
-      zone: route53.HostedZone.fromLookup(this, 'LegacyZone', {
-        domainName: props.legacy.zoneName,
+    const legacy = (props.legacy ?? []).map((l) => ({
+      domain: l.domain,
+      records: l.records ?? 'App',
+      zone: route53.HostedZone.fromLookup(this, `LegacyZone-${l.domain}`, {
+        domainName: l.zoneName,
       }),
-    };
+    }));
+    const moved = legacy.length > 0;
+    const homeRecords = props.records ?? (moved ? 'Site' : 'App');
+    const recordIds = [homeRecords, ...legacy.map((l) => l.records)];
+    if (new Set(recordIds).size !== recordIds.length)
+      throw new Error(`two addresses share DNS records ids: ${recordIds.join(', ')}`);
     // The stack is in us-east-1, so its certificates serve both CloudFront and Cognito. One
-    // address: one certificate for the site and sign-in. With an old address: the site's
-    // certificate names both addresses, each validated in its own zone, and sign-in has its own,
-    // so dropping the old address later replaces only the site's.
-    const cert = legacy
+    // address: one certificate for the site and sign-in. With old addresses: the site's
+    // certificate names every address, each validated in its own zone, and sign-in has its own,
+    // so dropping an old address later replaces only the site's.
+    const cert = moved
       ? new acm.Certificate(this, 'Cert', {
           domainName: domain,
-          subjectAlternativeNames: [legacy.domain],
+          subjectAlternativeNames: legacy.map((l) => l.domain),
           validation: acm.CertificateValidation.fromDnsMultiZone({
             [domain]: zone,
-            [legacy.domain]: legacy.zone,
+            ...Object.fromEntries(legacy.map((l) => [l.domain, l.zone])),
           }),
         })
       : new acm.Certificate(this, 'Cert', {
@@ -107,7 +123,7 @@ export class NotesStack extends Stack {
           subjectAlternativeNames: [authDomain],
           validation: acm.CertificateValidation.fromDns(zone),
         });
-    const authCert = legacy
+    const authCert = moved
       ? new acm.Certificate(this, 'AuthCert', {
           domainName: authDomain,
           validation: acm.CertificateValidation.fromDns(zone),
@@ -911,7 +927,12 @@ export class NotesStack extends Stack {
     });
 
     const spaRewrite = new cf.Function(this, 'SpaRewrite', {
-      code: cf.FunctionCode.fromInline(spaRewriteCode(domain, legacy ? [legacy.domain] : [])),
+      code: cf.FunctionCode.fromInline(
+        spaRewriteCode(
+          domain,
+          legacy.map((l) => l.domain),
+        ),
+      ),
       runtime: cf.FunctionRuntime.JS_2_0,
     });
 
@@ -925,7 +946,7 @@ export class NotesStack extends Stack {
       originRequestPolicy: cf.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
     };
     const dist = new cf.Distribution(this, 'Cdn', {
-      domainNames: legacy ? [domain, legacy.domain] : [domain],
+      domainNames: [domain, ...legacy.map((l) => l.domain)],
       certificate: cert,
       defaultRootObject: 'index.html',
       httpVersion: cf.HttpVersion.HTTP2_AND_3,
@@ -946,9 +967,9 @@ export class NotesStack extends Stack {
     });
 
     // ---- dns ----
-    // The records a stage was first given ('App') stay with that address when it moves, and the
-    // new address gets new ones ('Site'): CloudFormation creates before it deletes, so handing
-    // 'App' to the new address would create a record that still exists.
+    // The records an address was given stay with it when the stage moves (ids in `records`), and
+    // the new address gets new ones: CloudFormation creates before it deletes, so handing an old
+    // id to the new address would create a record that still exists.
     const appTarget = route53.RecordTarget.fromAlias(new targets.CloudFrontTarget(dist));
     const records = (id: string, z: route53.IHostedZone, name: string) => {
       const a = new route53.ARecord(this, `${id}A`, {
@@ -959,8 +980,8 @@ export class NotesStack extends Stack {
       new route53.AaaaRecord(this, `${id}AAAA`, { zone: z, recordName: name, target: appTarget });
       return a;
     };
-    const homeA = records(legacy ? 'Site' : 'App', zone, domain);
-    if (legacy) records('App', legacy.zone, legacy.domain);
+    const homeA = records(homeRecords, zone, domain);
+    for (const l of legacy) records(l.records, l.zone, l.domain);
 
     if (props.authCustomDomain !== false) {
       // Cognito refuses a custom domain whose parent has no A record yet.

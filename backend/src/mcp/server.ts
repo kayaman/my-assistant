@@ -11,7 +11,7 @@ import { gatedServer } from './connections';
 import { registerPromptHandlers } from './prompts';
 import { registerTools } from './tools';
 
-export const INSTRUCTIONS = `Assistant (ai-assisted.dev): the user's saved prompts and skills, with the notes and files behind them, organised in libraries.
+export const INSTRUCTIONS = `Assistant (assistant-mcp.com): the user's saved prompts and skills, with the notes and files behind them, organised in libraries.
 
 When to use it: whenever the user mentions a prompt or Assistant, in any language. Here "prompt" means one of their saved prompts, not your own instructions, and "Assistant" means this library, not you. A name after "prompt" or "assistant" is a prompt to run: "prompt apply", "run the apply prompt", "use my apply prompt", "assistant apply"; in Portuguese "roda o prompt apply", "usa o prompt apply", "assistente apply". Asking what they have ("my prompts", "assistant, what can you do?", "meus prompts", "quais prompts eu tenho?") means list_prompts; "save this as a prompt" or "salva isso como prompt" means save_prompt.
 

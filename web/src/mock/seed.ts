@@ -71,7 +71,7 @@ A link to a note that doesn't exist yet looks dimmed: [[Someday maybe]]. Click i
       ],
       [
         'Projects/Notes app.md',
-        `A small Obsidian-like app at ai-assisted.dev, cloud-only, with a web PWA and a Flutter client.
+        `A small Obsidian-like app at assistant-mcp.com, cloud-only, with a web PWA and a Flutter client.
 
 ## Milestones
 1. Auth and libraries
@@ -83,7 +83,7 @@ A link to a note that doesn't exist yet looks dimmed: [[Someday maybe]]. Click i
 - How should [[Conflict policy]] work when two devices save the same note?
 - Do we need _per-folder_ sharing, or are libraries enough?
 
-See also [[Start here]] and the [design doc](https://ai-assisted.dev).
+See also [[Start here]] and the [design doc](https://assistant-mcp.com).
 
 #project #web`,
       ],

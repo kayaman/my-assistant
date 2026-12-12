@@ -840,7 +840,7 @@ describe('move_folder', () => {
 
   it('the instructions introduce Assistant by its prompts and skills, prompts first', () => {
     expect(INSTRUCTIONS).toMatch(
-      /^Assistant \(ai-assisted\.dev\): the user's saved prompts and skills/,
+      /^Assistant \(assistant-mcp\.com\): the user's saved prompts and skills/,
     );
     expect(INSTRUCTIONS).toMatch(/save_prompt/);
     // Skills: use_skill when a request matches a skill's description.
