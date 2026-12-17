@@ -22,6 +22,30 @@ export function homePrompts(
   return [...prompts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit);
 }
 
+/** The user's AI client connections, as far as Home needs them. */
+export type HomeConnection = {
+  /** Waiting for the user's approval. */
+  pending: number;
+  /** When the newest pending request came in (ISO). */
+  pendingSince?: string;
+  approved: number;
+};
+
+/** Counts the connections list for Home: pending first, approved second. */
+export function homeConnection(
+  connections: readonly { status: string; createdAt: string }[],
+): HomeConnection {
+  const pending = connections.filter((c) => c.status === 'pending');
+  return {
+    pending: pending.length,
+    pendingSince: pending
+      .map((c) => c.createdAt)
+      .sort()
+      .at(-1),
+    approved: connections.filter((c) => c.status === 'approved').length,
+  };
+}
+
 export type HomeViewProps = {
   vaultName: string;
   notes: readonly NoteMeta[];
@@ -32,6 +56,10 @@ export type HomeViewProps = {
   offline: boolean;
   /** Set when Claude can be connected (the MCP server is configured). */
   onConnect?: () => void;
+  /** The user's AI connections; undefined while unknown (loading, offline, failed). */
+  connection?: HomeConnection;
+  /** Formats `pendingSince` ("5 minutes ago"). */
+  ago?: (iso: string) => string;
   onOpen: (noteId: string) => void;
   onNewNote: () => void;
   onNewPrompt: () => void;
@@ -54,12 +82,24 @@ function greeting(now: Date): string {
         : 'Good evening';
 }
 
-function Action(p: { icon: IconName; label: string; hint?: string; onClick: () => void }) {
+function Action(p: {
+  icon: IconName;
+  label: string;
+  /** Its keyboard shortcut, shown on hover: "Ctrl K" (aria-keyshortcuts takes `keys`). */
+  hint?: string;
+  keys?: string;
+  onClick: () => void;
+}) {
   return (
-    <button type="button" className="home-action" onClick={p.onClick}>
+    <button
+      type="button"
+      className="home-action"
+      onClick={p.onClick}
+      title={p.hint ? `${p.label} (${p.hint})` : undefined}
+      aria-keyshortcuts={p.keys}
+    >
       <Icon name={p.icon} size={18} />
       <span className="home-action-label">{p.label}</span>
-      {p.hint && <small>{p.hint}</small>}
     </button>
   );
 }
@@ -116,6 +156,9 @@ export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }
     p.recent.map((n) => n.id),
     pinnedIds,
   );
+  const waiting = p.onConnect && p.connection && p.connection.pending > 0 ? p.connection : null;
+  // Once an AI client is connected, Home stops suggesting it.
+  const suggestConnect = p.onConnect && !waiting && !(p.connection && p.connection.approved > 0);
   return (
     <section className="view-page home" aria-labelledby="home-h">
       <header className="view-head">
@@ -126,14 +169,45 @@ export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }
         {plural(skills.length, 'skill')}.
       </p>
 
+      {waiting && (
+        <aside className="home-attention" role="status" aria-labelledby="home-waiting">
+          <Icon name="link" size={18} />
+          <div>
+            <h2 id="home-waiting">
+              {waiting.pending === 1
+                ? 'An AI client is waiting for your approval'
+                : `${waiting.pending} AI clients are waiting for your approval`}
+            </h2>
+            <p>
+              {waiting.pendingSince && p.ago ? `Requested ${p.ago(waiting.pendingSince)}. ` : ''}
+              Approve it if you just connected Claude or ChatGPT yourself; revoke it if you didn’t.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={p.onConnect}
+            disabled={p.offline}
+          >
+            Review
+          </button>
+        </aside>
+      )}
+
       <div className="home-actions">
-        {p.canEdit && <Action icon="notePlus" label="New note" onClick={p.onNewNote} />}
         {p.canEdit && <Action icon="prompt" label="New prompt" onClick={p.onNewPrompt} />}
+        {p.canEdit && <Action icon="notePlus" label="New note" onClick={p.onNewNote} />}
         {p.canEdit && <Action icon="skill" label="New skill" onClick={p.onNewSkill} />}
         {p.canEdit && p.onDaily && (
           <Action icon="calendar" label="Today’s note" onClick={p.onDaily} />
         )}
-        <Action icon="search" label="Find anything" hint="Ctrl K" onClick={p.onSearch} />
+        <Action
+          icon="search"
+          label="Find anything"
+          hint="Ctrl K"
+          keys="Control+K Meta+K"
+          onClick={p.onSearch}
+        />
         <Action icon="check" label="Tasks" onClick={() => p.onView('tasks')} />
       </div>
 
@@ -181,7 +255,7 @@ export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }
         />
       </div>
 
-      {p.onConnect && (
+      {suggestConnect && (
         <aside className="home-card home-connect">
           <Icon name="link" size={18} />
           <div>

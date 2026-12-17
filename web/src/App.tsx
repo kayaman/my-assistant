@@ -86,19 +86,40 @@ export function App({ mock = false, pathname }: { mock?: boolean; pathname?: str
   const token = publicTokenOf(path);
   if (token) return <PublicPage token={token} />;
   // /landing: the public usage instructions, for signed-out and signed-in readers alike.
-  if (isLandingPath(path)) {
-    return (
-      <Landing
-        apple={appleSignInEnabled()}
-        mcp={mcpConfig(import.meta.env)}
-        onSignIn={(provider) => {
-          if (mock) location.assign('/');
-          else void signIn(provider);
-        }}
-      />
-    );
-  }
+  if (isLandingPath(path)) return <LandingRoute mock={mock} />;
   return <SignedInApp mock={mock} />;
+}
+
+/**
+ * /landing for everyone. A browser that already holds a session (read from storage, no network)
+ * gets "Open Assistant" in place of the sign-in buttons.
+ */
+function LandingRoute({ mock }: { mock: boolean }) {
+  const [signedIn, setSignedIn] = useState(mock);
+  useEffect(() => {
+    if (mock) return;
+    let live = true;
+    userManager()
+      .getUser()
+      .then((u) => {
+        if (live) setSignedIn(!!u && !u.expired && !deletedOnDevice());
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [mock]);
+  return (
+    <Landing
+      apple={appleSignInEnabled()}
+      mcp={mcpConfig(import.meta.env)}
+      signedIn={signedIn}
+      onSignIn={(provider) => {
+        if (mock) location.assign('/');
+        else void signIn(provider);
+      }}
+    />
+  );
 }
 
 function SignedInApp({ mock }: { mock: boolean }) {
