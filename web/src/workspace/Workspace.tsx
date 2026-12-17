@@ -78,12 +78,12 @@ import { Icon } from '../ui/Icon';
 import { Menu, type MenuItem } from '../ui/Menu';
 import { ConfirmDialog, PromptDialog } from '../ui/Modal';
 import { normalizeToast, pushToast, type Toast, type ToastItem, Toasts } from '../ui/Toasts';
-import { mcpConfig } from './ConnectClaude';
+import { mcpConfig, relativeTime } from './ConnectClaude';
 import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { type FailedFolder, FailedFoldersDialog } from './FailedFoldersDialog';
 import { folderDeleteSummary, restoreFolderContents, trashFolder } from './folderDelete';
 import { HistoryDrawer } from './HistoryDrawer';
-import { HomeView } from './HomeView';
+import { HomeView, homeConnection } from './HomeView';
 import { InstallIosDialog } from './InstallIosDialog';
 import { MoveToFolderDialog } from './MoveToFolderDialog';
 import { type NoteController, NotePane } from './NotePane';
@@ -214,6 +214,17 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   const engine = useSyncEngine(me.user.id, vaultIds, vaultId);
   const syncStatus = useSyncStatus(engine);
   const offline = !syncStatus.online;
+  /** This build's MCP server, if any: Home and Settings then offer to connect an AI client. */
+  const mcp = mcpConfig(import.meta.env);
+  /** Home asks for approval while a connection waits, and stops suggesting one once connected. */
+  const connectionsQ = useQuery({
+    queryKey: ['mcp-connections'],
+    queryFn: () => api.mcpConnections(),
+    enabled: !!mcp && !offline,
+    select: (r) => homeConnection(r.connections),
+    staleTime: 60_000,
+    retry: 0,
+  });
 
   const view = route.view;
   // No vault in the URL (or an unknown one): open the first. The share target picks its own.
@@ -1806,11 +1817,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
                 recent={recentNotes}
                 canEdit={canEdit}
                 offline={offline}
-                onConnect={
-                  mcpConfig(import.meta.env)
-                    ? () => setDialog({ kind: 'settings', tab: 'connect' })
-                    : undefined
-                }
+                onConnect={mcp ? () => setDialog({ kind: 'settings', tab: 'connect' }) : undefined}
+                connection={offline ? undefined : connectionsQ.data}
+                ago={(iso) => relativeTime(iso)}
                 onOpen={(id) => openNote(id)}
                 onNewNote={() => newNote('')}
                 onNewPrompt={newPrompt}
@@ -2169,7 +2178,11 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
                 return `Couldn’t save. ${errText(e)}`;
               }
             }}
-            onClose={close}
+            onClose={() => {
+              close();
+              // Approvals and revokes happen in Settings; Home's prompt follows them.
+              if (mcp) void qc.invalidateQueries({ queryKey: ['mcp-connections'] });
+            }}
           />
         )}
 

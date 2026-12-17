@@ -89,6 +89,14 @@ export function PromptLibrary(p: PromptLibraryProps) {
               </button>
             )}
           </div>
+          <figure className="prompt-example">
+            <figcaption>For example</figcaption>
+            <span className="prompt-row-title">Explain simply</span>
+            <p>
+              Explain <span className="prompt-example-blank">{'{{topic}}'}</span> to me as if I’m
+              new to it, in under 200 words, with one everyday example.
+            </p>
+          </figure>
           {p.noteCount > 0 && (
             <p className="prompt-notes">{plural(p.noteCount, 'note')} in this library.</p>
           )}

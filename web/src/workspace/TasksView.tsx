@@ -56,7 +56,8 @@ export function TaskList({
         </fieldset>
       </header>
       <p className="view-intro">
-        Every <code>- [ ]</code> task in this library. New tasks can take a few seconds to show up.
+        Every checkbox in this library’s notes (a line starting with <code>- [ ]</code>). New ones
+        can take a few seconds to show up.
         {!canEdit && ' This library is read-only for you.'}
       </p>
       {stale && (

@@ -576,6 +576,34 @@ a.btn {
 .prompt-empty p {
   color: var(--ink-2);
 }
+.prompt-empty .empty-actions {
+  justify-content: flex-start;
+  margin-top: 1.25rem;
+}
+.prompt-example {
+  margin: 1.5rem 0 0;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--rule);
+}
+.prompt-example figcaption {
+  margin-bottom: 0.4rem;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.prompt-example .prompt-row-title {
+  display: block;
+}
+.prompt-example p {
+  margin: 0.2rem 0 0;
+  color: var(--ink-2);
+}
+.prompt-example-blank {
+  padding: 0 0.2em;
+  border-radius: var(--r-chip);
+  background: var(--hl);
+  color: var(--hl-ink);
+  font-weight: 600;
+}
 .prompt-empty .prompt-notes {
   margin-top: 1.5rem;
   color: var(--muted);
@@ -738,36 +766,52 @@ a.btn {
 .home.view-page {
   max-width: 64rem;
 }
+.workspace[data-layout="phone"] .view-head h1 {
+  font-size: var(--fs-title-phone);
+}
+/* Quick actions: one compact row of outlined controls (icon, label, shortcut). */
 .home-actions {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
-  gap: 0.6rem;
-  margin-bottom: 1.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1.75rem;
 }
 .home-action {
+  flex: 1 1 auto;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.4rem;
-  padding: 0.85rem 0.9rem;
-  border: 1px solid var(--rule);
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 3rem;
+  padding: 0.55rem 0.85rem;
+  border: 1.5px solid var(--ink);
   border-radius: var(--r-ctl);
   background: var(--pane);
   color: var(--ink);
   font: inherit;
+  font-weight: 600;
   text-align: left;
   cursor: pointer;
 }
 .home-action:hover {
-  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 .home-action .icon {
-  color: var(--accent);
+  flex: none;
+  color: var(--ink);
 }
 .home-action-label {
-  font-weight: 500;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
 }
-.home-action small,
+.workspace[data-layout="phone"] .home-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.workspace[data-layout="phone"] .home-action-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .home-row small {
   color: var(--muted);
 }
@@ -776,10 +820,11 @@ a.btn {
   grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
   gap: 1rem;
 }
+/* Cards lie flat on the sheet: square, a soft rule, no shadow. */
 .home-card {
   padding: 0.9rem 1rem;
   border: 1px solid var(--rule);
-  border-radius: var(--r-ctl);
+  border-radius: var(--r-pane);
 }
 .home-card-head {
   display: flex;
@@ -790,11 +835,12 @@ a.btn {
 .home-card h2 {
   margin: 0 0 0.4rem;
   font-size: 0.95rem;
-  font-weight: 600;
+  font-stretch: var(--wd-head);
+  font-weight: 700;
 }
 .home-list {
   list-style: none;
-  margin: 0;
+  margin: 0 -0.25rem;
   padding: 0;
 }
 .home-row {
@@ -804,7 +850,7 @@ a.btn {
   width: 100%;
   padding: 0.35rem 0.25rem;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-ctl);
   background: none;
   color: var(--ink);
   font: inherit;
@@ -812,7 +858,7 @@ a.btn {
   cursor: pointer;
 }
 .home-row:hover {
-  background: var(--pane);
+  background: var(--accent-soft);
 }
 .home-row .icon {
   flex: none;
@@ -839,7 +885,49 @@ a.btn {
   flex: 1;
 }
 .home-connect > .icon {
+  flex: none;
   color: var(--accent);
+}
+/* Something waits on the user (an AI client to approve): ink-outlined, above everything else. */
+.home-attention {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  margin: 0 0 1.25rem;
+  padding: 0.9rem 1rem;
+  border: 2px solid var(--ink);
+  background: var(--pane-2);
+}
+.home-attention > .icon {
+  flex: none;
+}
+.home-attention > div {
+  flex: 1;
+  min-width: 0;
+}
+.home-attention h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-stretch: var(--wd-head);
+  font-weight: 700;
+}
+.home-attention p {
+  margin: 0.2rem 0 0;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+}
+.home-attention .btn {
+  flex: none;
+}
+@media (max-width: 560px) {
+  .home-attention,
+  .home-connect {
+    flex-wrap: wrap;
+  }
+  .home-attention > .icon,
+  .home-connect > .icon {
+    display: none;
+  }
 }
 .btn-link {
   padding: 0;
