@@ -1,6 +1,14 @@
-// Archivo, both axes (weight 100-900, width 62-125%): the one face of the look.
-import '@fontsource-variable/archivo/standard.css';
-import '@fontsource-variable/archivo/standard-italic.css';
+// The Editorial faces. Each @font-face is split by unicode-range and fetched only when a page uses it.
+// Fraunces: titles (weight + optical size). Source Serif 4: reading text (weight + optical size).
+// Inter: the interface (weight only; UI sizes are small, so the optical-size file isn't worth its bytes).
+// JetBrains Mono: code and {{arguments}}.
+import '@fontsource-variable/fraunces/opsz.css';
+import '@fontsource-variable/fraunces/opsz-italic.css';
+import '@fontsource-variable/source-serif-4/opsz.css';
+import '@fontsource-variable/source-serif-4/opsz-italic.css';
+import '@fontsource-variable/inter/wght.css';
+import '@fontsource-variable/inter/wght-italic.css';
+import '@fontsource-variable/jetbrains-mono/wght.css';
 import './styles/app.css';
 import './styles/editor.css';
 import './styles/power.css';

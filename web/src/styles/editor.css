@@ -19,6 +19,20 @@
 }
 .editor-host .cm-line {
   padding: 0;
+  /* Book habits: no lone word on a paragraph's last line, quotes hung in the margin (Safari),
+     old-style figures that sit in lowercase text. Headings and code set their own figures. */
+  text-wrap: pretty;
+  hanging-punctuation: first;
+  font-variant-numeric: oldstyle-nums proportional-nums;
+  font-kerning: normal;
+}
+.editor-host .cm-line.cm-lp-h {
+  text-wrap: balance;
+  font-variant-numeric: lining-nums;
+}
+.editor-host .cm-line.cm-lp-codeblock,
+.editor-host .cm-lp-code {
+  font-variant-numeric: normal;
 }
 .editor-host .cm-cursor {
   border-left: 2px solid var(--accent);
@@ -32,13 +46,14 @@
   font-style: italic;
 }
 
-/* Headings (Archivo at its standard width); the line keeps its size whether or not the cursor
-   is on it, so nothing jumps while typing. */
+/* Headings: Fraunces for the two levels that structure a page, Inter for the small heads beneath
+   them, so h3 and below read as labels, not little titles. The line keeps its size whether or not
+   the cursor is on it, so nothing jumps while typing. */
 .editor-host .cm-lp-h {
   font-family: var(--font-display);
-  font-weight: 650;
-  line-height: 1.25;
-  letter-spacing: -0.015em;
+  font-weight: var(--fw-display);
+  line-height: var(--lh-snug);
+  letter-spacing: var(--tr-tight);
   color: var(--ink);
 }
 .editor-host .cm-lp-h1 {
@@ -50,14 +65,19 @@
   padding-top: 0.75em;
 }
 .editor-host .cm-lp-h3 {
-  font-size: 1.18em;
+  font-family: var(--font-ui);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0;
+  font-size: 1.12em;
   padding-top: 0.6em;
 }
 .editor-host .cm-lp-h4,
 .editor-host .cm-lp-h5,
 .editor-host .cm-lp-h6 {
+  font-family: var(--font-ui);
   font-size: 1em;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0;
   padding-top: 0.5em;
 }
 .editor-host .cm-lp-h .cm-wikilink {
@@ -65,6 +85,8 @@
 }
 
 .editor-host .cm-lp-code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
   padding: 0.08em 0.3em;
   border-radius: var(--r-chip);
   background: var(--code-bg);
@@ -74,7 +96,7 @@
   background: var(--code-bg);
   font-family: var(--font-mono);
   font-size: 0.85em;
-  line-height: 1.6;
+  line-height: var(--lh-body);
 }
 .editor-host .cm-lp-codeblock + .cm-lp-codeblock {
   border-radius: 0;
@@ -128,12 +150,16 @@
   border-radius: var(--r-chip);
   color: var(--hl-ink);
   background: var(--hl);
-  font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  font-weight: var(--fw-semibold);
 }
 .editor-host .cm-lp-placeholder-builtin {
   color: var(--ink);
   background: transparent;
-  font-weight: 400;
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  font-weight: var(--fw-regular);
   border-radius: 0;
   box-shadow: inset 0 -2px 0 var(--ink);
 }
@@ -171,8 +197,9 @@
 }
 .editor-host .cm-lp-quote {
   border-left: 3px solid var(--rule);
-  padding-left: 1rem !important;
+  padding-left: 1.1em !important;
   color: var(--ink-2);
+  font-style: italic;
 }
 .editor-host .cm-lp-hr {
   background: linear-gradient(var(--rule), var(--rule)) center / 100% 1px no-repeat;
@@ -188,7 +215,7 @@
 }
 .cm-tooltip.cm-tooltip-autocomplete > ul {
   font-family: var(--font-ui) !important;
-  font-size: 0.875rem;
+  font-size: var(--fs-ui);
   max-height: 16rem;
 }
 .cm-tooltip.cm-tooltip-autocomplete > ul > li {
@@ -202,11 +229,11 @@
   margin-left: 0.75rem;
   font-style: normal;
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
 }
 .cm-tooltip-autocomplete .cm-completionMatchedText {
   text-decoration: none;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--ink);
 }
 .editor-host .cm-panels {

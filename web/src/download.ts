@@ -272,8 +272,14 @@ export function noteHtml(o: {
   return DOMPurify.sanitize(full);
 }
 
+/** The two faces a printed note embeds: the reading face for text, the title face for headings. */
+export interface PrintFonts {
+  text: string;
+  display: string;
+}
+
 /** The page printed to PDF: the sanitized note in the reading style, A4/Letter margins. */
-export function printDocument(bodyHtml: string, title: string, fontUrl: string): string {
+export function printDocument(bodyHtml: string, title: string, fonts: PrintFonts): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -281,30 +287,45 @@ export function printDocument(bodyHtml: string, title: string, fontUrl: string):
 <title>${escapeHtml(title)}</title>
 <style>
 @font-face {
-  font-family: 'Archivo Variable';
+  font-family: 'Source Serif 4 Variable';
+  font-style: normal;
+  font-weight: 200 900;
+  src: url('${fonts.text}') format('woff2-variations');
+}
+@font-face {
+  font-family: 'Fraunces Variable';
   font-style: normal;
   font-weight: 100 900;
-  font-stretch: 62% 125%;
-  src: url('${fontUrl}') format('woff2-variations');
+  src: url('${fonts.display}') format('woff2-variations');
 }
 @page { margin: 20mm 18mm; }
 html { color: #1b1b1b; background: #fff; }
 body {
   margin: 0;
-  font-family: 'Archivo Variable', system-ui, sans-serif;
-  font-size: 12pt;
-  line-height: 1.55;
+  font-family: 'Source Serif 4 Variable', Georgia, serif;
+  font-size: 11pt;
+  line-height: 1.5;
+  font-optical-sizing: auto;
+  font-variant-numeric: oldstyle-nums proportional-nums;
+  hanging-punctuation: first;
+  orphans: 3;
+  widows: 3;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
-h1, h2, h3, h4, h5, h6 { line-height: 1.2; margin: 1.2em 0 0.4em; break-after: avoid; }
-h1 { font-size: 22pt; margin-top: 0; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.2; margin: 1.2em 0 0.4em; break-after: avoid;
+  font-variant-numeric: lining-nums; text-wrap: balance; }
+h1, h2 { font-family: 'Fraunces Variable', Georgia, serif; font-weight: 600; letter-spacing: -0.01em; }
+h3, h4, h5, h6 { font-weight: 650; }
+h1 { font-size: 24pt; margin-top: 0; }
 h2 { font-size: 16pt; }
-h3 { font-size: 13.5pt; }
+h3 { font-size: 12.5pt; }
 p, ul, ol, blockquote, pre, table { margin: 0 0 0.8em; }
+p { text-wrap: pretty; }
+th, td { font-variant-numeric: lining-nums tabular-nums; }
 img { max-width: 100%; height: auto; display: block; margin: 0.6em 0; break-inside: avoid; }
 a { color: inherit; }
-blockquote { border-left: 3px solid #ccc; padding-left: 0.9em; color: #444; }
+blockquote { border-left: 3px solid #ccc; padding-left: 0.9em; color: #444; font-style: italic; }
 code, pre { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 9.5pt; }
 code { background: #f2f2f0; padding: 0.05em 0.3em; border-radius: 3px; }
 pre { background: #f6f6f4; padding: 0.7em 0.9em; border-radius: 4px; white-space: pre-wrap;
@@ -420,7 +441,7 @@ export async function printNote(
   files: FileMeta[],
   noteFolder: string,
   fileUrl: (fileId: string) => Promise<string>,
-  fontUrl: string,
+  fonts: PrintFonts,
 ): Promise<void> {
   const kinds = embedKinds(body, files, noteFolder);
   const urls: Record<string, string> = {};
@@ -434,7 +455,7 @@ export async function printNote(
       }
     }),
   );
-  await printHtml(printDocument(noteHtml({ title, body, kinds, urls }), title, fontUrl));
+  await printHtml(printDocument(noteHtml({ title, body, kinds, urls }), title, fonts));
 }
 
 // ---- menu ----

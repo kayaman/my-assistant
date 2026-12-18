@@ -12,9 +12,8 @@
 }
 .settings-section h3 {
   margin: 0;
-  font-size: 0.95rem;
-  font-stretch: var(--wd-head);
-  font-weight: 700;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
 }
 .settings-section .field-hint {
   margin: -0.35rem 0 0;
@@ -30,7 +29,7 @@
   border-radius: var(--r-ctl);
   background: var(--pane);
   font: inherit;
-  font-size: 1rem;
+  font-size: var(--fs-md);
   color: var(--ink);
 }
 .seg,
@@ -46,7 +45,7 @@
 .swatches legend {
   width: 100%;
   margin-bottom: 0.35rem;
-  font-size: 0.85rem;
+  font-size: var(--fs-ui);
   color: var(--ink-2);
 }
 .seg-opt {
@@ -65,7 +64,7 @@
   padding: 0.35rem 0.8rem;
   border: 1.5px solid var(--rule);
   border-radius: var(--r-ctl);
-  font-size: 0.875rem;
+  font-size: var(--fs-ui);
 }
 .seg-opt:hover span {
   background: var(--accent-soft);
@@ -74,7 +73,7 @@
   border-color: var(--ink);
   background: var(--accent-soft);
   color: var(--ink);
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
 }
 .seg-opt input:focus-visible + span,
 .swatch:has(input:focus-visible) {
@@ -98,7 +97,7 @@
 .settings-ok {
   margin-right: auto;
   align-self: center;
-  font-size: 0.85rem;
+  font-size: var(--fs-ui);
   color: var(--ok);
 }
 
@@ -130,7 +129,7 @@
 .nav-row[aria-current="page"] {
   background: var(--hl);
   color: var(--hl-ink);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .nav-row .icon {
   color: var(--muted);
@@ -144,7 +143,6 @@
 .note-section h2 {
   margin: 0 0 0.15rem;
   font-size: inherit;
-  font-stretch: var(--wd-head);
 }
 .note-section .tree-row.note {
   gap: 0.5rem;
@@ -154,7 +152,7 @@
   overflow: hidden;
   max-width: 45%;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -166,7 +164,7 @@
   border-radius: var(--r-ctl);
   background: color-mix(in srgb, var(--paper) 16%, transparent);
   color: inherit;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   cursor: pointer;
 }
 .toast-action:hover {
@@ -189,10 +187,9 @@
 .view-head h1 {
   margin: 0;
   font-family: var(--font-display);
-  font-stretch: var(--wd-title);
-  font-weight: 800;
-  font-size: 2.25rem;
-  letter-spacing: -0.02em;
+  font-weight: var(--fw-display);
+  font-size: var(--fs-title-phone);
+  letter-spacing: var(--tr-display);
   line-height: 1.1;
 }
 .view-intro {
@@ -203,7 +200,7 @@
   margin: 3rem 0;
   color: var(--muted);
   font-family: var(--font-text);
-  font-size: 1.15rem;
+  font-size: var(--fs-lead);
   text-align: center;
 }
 .btn-danger-quiet {
@@ -234,14 +231,14 @@
 }
 .trash-name {
   overflow: hidden;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .trash-folder,
 .trash-meta {
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-sm);
 }
 .trash-actions {
   display: flex;
@@ -262,7 +259,7 @@
   border-radius: var(--r-ctl);
   background: color-mix(in srgb, var(--busy) 14%, transparent);
   color: var(--ink);
-  font-size: 0.9rem;
+  font-size: var(--fs-ui);
 }
 .view-intro code {
   font-family: var(--font-mono);
@@ -273,16 +270,16 @@
 }
 .task-group h2 {
   margin: 0 0 0.35rem;
-  font-family: var(--font-text);
-  font-weight: 550;
-  font-size: 1.15rem;
+  font-family: var(--font-ui);
+  font-weight: var(--fw-medium);
+  font-size: var(--fs-lead);
 }
 .task-group h2 small {
   margin-left: 0.4rem;
   color: var(--muted);
   font-family: var(--font-ui);
-  font-size: 0.75rem;
-  font-weight: 400;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-regular);
 }
 .task {
   display: flex;
@@ -303,7 +300,7 @@
   background: none;
   color: var(--ink);
   font-family: var(--font-text);
-  font-size: 1.05rem;
+  font-size: var(--fs-body);
   text-align: left;
   cursor: pointer;
 }
@@ -327,8 +324,8 @@
   border-radius: var(--r-pill);
   background: var(--accent-softer);
   color: var(--accent);
-  font-size: 0.75rem;
-  font-weight: 600;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
   cursor: pointer;
 }
 .published-badge:hover {
@@ -352,7 +349,7 @@
 .public-updated {
   margin: -0.25rem 0 1.5rem;
   color: var(--muted);
-  font-size: 0.85rem;
+  font-size: var(--fs-ui);
 }
 .public-page .cm-embed-size {
   display: none;
@@ -361,7 +358,7 @@
   padding: 1.5rem 1rem 2.5rem;
   border-top: 1px solid var(--rule);
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-sm);
   text-align: center;
 }
 .editor-host .cm-wikilink-plain {
@@ -387,7 +384,7 @@ a.btn {
 .field input[type="file"] {
   height: auto;
   padding: 0.5rem;
-  font-size: 0.9rem;
+  font-size: var(--fs-ui);
 }
 
 /* ---------- Share target (/share) ---------- */
@@ -415,7 +412,7 @@ a.btn {
 .share-preview pre {
   margin: 0;
   font-family: var(--font-text);
-  font-size: 1rem;
+  font-size: var(--fs-md);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -455,7 +452,7 @@ a.btn {
 }
 .prompt-library .view-head h1 {
   margin-right: auto;
-  font-size: 2.75rem;
+  font-size: var(--fs-title);
 }
 .workspace[data-layout="phone"] .prompt-library .view-head h1 {
   font-size: var(--fs-title-phone);
@@ -520,16 +517,14 @@ a.btn {
 .prompt-row-title {
   font-family: var(--font-display);
   font-size: var(--fs-body);
-  font-stretch: var(--wd-head);
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
 }
 .prompt-row-title small {
   margin-left: 0.4rem;
   color: var(--muted);
   font-family: var(--font-ui);
-  font-stretch: 100%;
   font-size: var(--fs-sm);
-  font-weight: 400;
+  font-weight: var(--fw-regular);
 }
 .prompt-row-desc {
   overflow: hidden;
@@ -550,7 +545,7 @@ a.btn {
   color: var(--hl-ink);
   background: var(--hl);
   font-size: var(--fs-sm);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .prompt-row-files {
   display: inline-flex;
@@ -568,10 +563,9 @@ a.btn {
 .prompt-empty h2 {
   margin: 0 0 0.5rem;
   font-family: var(--font-display);
-  font-size: var(--fs-h2);
-  font-stretch: var(--wd-title);
-  font-weight: 800;
-  letter-spacing: -0.02em;
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-display);
+  letter-spacing: var(--tr-display);
 }
 .prompt-empty p {
   color: var(--ink-2);
@@ -602,7 +596,7 @@ a.btn {
   border-radius: var(--r-chip);
   background: var(--hl);
   color: var(--hl-ink);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .prompt-empty .prompt-notes {
   margin-top: 1.5rem;
@@ -672,8 +666,7 @@ a.btn {
   transform: rotate(90deg);
 }
 .prompt-panel-title {
-  font-stretch: var(--wd-head);
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
 }
 .prompt-panel-summary {
   color: var(--muted);
@@ -694,7 +687,7 @@ a.btn {
   padding-top: 0.4rem;
   font-family: var(--font-ui);
   font-size: var(--fs-sm);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--ink);
 }
 /* An empty blank is a pale swipe over an ink underline; the one you are filling in gets the
@@ -788,7 +781,7 @@ a.btn {
   background: var(--pane);
   color: var(--ink);
   font: inherit;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   text-align: left;
   cursor: pointer;
 }
@@ -834,9 +827,8 @@ a.btn {
 }
 .home-card h2 {
   margin: 0 0 0.4rem;
-  font-size: 0.95rem;
-  font-stretch: var(--wd-head);
-  font-weight: 700;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
 }
 .home-list {
   list-style: none;
@@ -907,9 +899,8 @@ a.btn {
 }
 .home-attention h2 {
   margin: 0;
-  font-size: 1rem;
-  font-stretch: var(--wd-head);
-  font-weight: 700;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
 }
 .home-attention p {
   margin: 0.2rem 0 0;
@@ -935,7 +926,7 @@ a.btn {
   background: none;
   color: var(--accent);
   font: inherit;
-  font-size: 0.85rem;
+  font-size: var(--fs-ui);
   cursor: pointer;
 }
 .btn-link:hover {
@@ -965,7 +956,7 @@ a.btn {
 .settings-tab[aria-selected="true"] {
   border-bottom-color: var(--accent);
   color: var(--ink);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
 }
 .connect-steps {
   margin: 0;
@@ -981,5 +972,5 @@ a.btn {
 }
 .settings-section h4 {
   margin: 0.5rem 0 0;
-  font-size: 0.9rem;
+  font-size: var(--fs-ui);
 }

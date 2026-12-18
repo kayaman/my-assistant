@@ -1,4 +1,5 @@
-import printFont from '@fontsource-variable/archivo/files/archivo-latin-standard-normal.woff2?url';
+import printDisplayFont from '@fontsource-variable/fraunces/files/fraunces-latin-opsz-normal.woff2?url';
+import printTextFont from '@fontsource-variable/source-serif-4/files/source-serif-4-latin-opsz-normal.woff2?url';
 import type { FileMeta, Me, Note, NoteMeta, Trail, Tree } from '@notes/core';
 import {
   BRAND,
@@ -1199,14 +1200,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               (e) => setToast(`Couldn’t download the note. ${errText(e)}`),
             ),
           onPdf: () =>
-            void printNote(
-              title,
-              currentText(),
-              files.files ?? [],
-              noteFolder,
-              signedUrl,
-              printFont,
-            ).catch((e) => setToast(`Couldn’t prepare the PDF. ${errText(e)}`)),
+            void printNote(title, currentText(), files.files ?? [], noteFolder, signedUrl, {
+              text: printTextFont,
+              display: printDisplayFont,
+            }).catch((e) => setToast(`Couldn’t prepare the PDF. ${errText(e)}`)),
         }),
         ...(canEdit
           ? [

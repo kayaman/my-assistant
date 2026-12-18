@@ -209,12 +209,17 @@ describe('noteHtml (PDF)', () => {
 
 describe('printDocument', () => {
   it('is a full page in the reading style with page margins, no script', () => {
-    const doc = printDocument('<h1>T</h1>', 'T & co', 'font.woff2');
+    const doc = printDocument('<h1>T</h1>', 'T & co', {
+      text: 'text.woff2',
+      display: 'display.woff2',
+    });
     expect(doc).toMatch(/^<!doctype html>/i);
     expect(doc).toContain('<title>T &amp; co</title>');
     expect(doc).toContain('@page');
-    expect(doc).toContain('Archivo');
-    expect(doc).toContain("url('font.woff2')");
+    expect(doc).toContain('Source Serif 4');
+    expect(doc).toContain('Fraunces');
+    expect(doc).toContain("url('text.woff2')");
+    expect(doc).toContain("url('display.woff2')");
     expect(doc).not.toMatch(/<script/i);
   });
 });
