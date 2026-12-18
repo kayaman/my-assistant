@@ -25,7 +25,7 @@
 .field select {
   height: 2.4rem;
   padding: 0 0.5rem;
-  border: 1.5px solid var(--ink);
+  border: 1px solid var(--line-strong);
   border-radius: var(--r-ctl);
   background: var(--pane);
   font: inherit;
@@ -77,7 +77,7 @@
 }
 .seg-opt input:focus-visible + span,
 .swatch:has(input:focus-visible) {
-  outline: 2px solid var(--ink);
+  outline: 2px solid var(--accent-2);
   outline-offset: 2px;
 }
 /* A highlighter pen: its fill, square like the rest. */
@@ -110,14 +110,14 @@
 .nav-row {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.75rem;
   width: 100%;
-  min-height: 1.85rem;
-  padding: 0 0.45rem;
+  min-height: 2.5rem;
+  padding: 0 0.75rem;
   border: 0;
-  border-radius: var(--r-ctl);
+  border-radius: 10px;
   background: none;
-  color: var(--ink-2);
+  color: var(--muted);
   text-align: left;
   cursor: pointer;
 }
@@ -125,17 +125,18 @@
   background: var(--accent-soft);
   color: var(--ink);
 }
-/* The view you are on: the full highlighter. */
+/* The view you are on: a card with a line ring and an orange icon (the redesign). */
 .nav-row[aria-current="page"] {
-  background: var(--hl);
-  color: var(--hl-ink);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--line);
+  color: var(--ink);
   font-weight: var(--fw-semibold);
 }
 .nav-row .icon {
-  color: var(--muted);
+  color: currentColor;
 }
 .nav-row[aria-current="page"] .icon {
-  color: var(--hl-ink);
+  color: var(--accent);
 }
 .note-section {
   margin-bottom: 0.75rem;
@@ -463,21 +464,21 @@ a.btn {
   min-height: 2.25rem;
   padding: 0 0.2rem;
   border: 0;
-  border-bottom: 2px solid var(--ink);
+  border-bottom: 1px solid var(--line);
   border-radius: 0;
   background: transparent;
   color: var(--ink);
   font: inherit;
 }
 .prompt-filter:focus-visible {
-  outline: 2px solid var(--ink);
+  outline: 2px solid var(--accent-2);
   outline-offset: 2px;
 }
 .prompt-rows {
   margin: 0;
   padding: 0;
   list-style: none;
-  border-top: 2px solid var(--line);
+  border-top: 1px solid var(--line);
 }
 .prompt-rows > li {
   border-bottom: 1px solid var(--rule);
@@ -499,7 +500,7 @@ a.btn {
   background: var(--accent-soft);
 }
 .prompt-row:focus-visible {
-  outline: 2px solid var(--ink);
+  outline: 2px solid var(--accent-2);
   outline-offset: -2px;
 }
 .prompt-row > .icon {
@@ -643,7 +644,7 @@ a.btn {
 .prompt-panel {
   margin: 0 0 1.25rem;
   padding: 1rem 1.25rem;
-  border: 2px solid var(--ink);
+  border: 1px solid var(--line);
   border-radius: var(--r-pane);
   background: var(--pane);
 }
@@ -696,7 +697,7 @@ a.btn {
   min-height: 2.25rem;
   padding: 0.4rem 0.6rem;
   border: 0;
-  border-bottom: 2px solid var(--ink);
+  border-bottom: 1px solid var(--line);
   border-radius: 0;
   background: var(--accent-softer);
   color: var(--ink);
@@ -755,30 +756,39 @@ a.btn {
   }
 }
 
-/* ---------- Home: the library's dashboard ---------- */
+/* ---------- Home: the library's dashboard (the redesign's App Home) ---------- */
 .home.view-page {
-  max-width: 64rem;
+  max-width: 71.25rem;
+  padding-inline: clamp(1.25rem, 3vw, 2.5rem);
+}
+.home .view-head h1 {
+  font-size: clamp(1.875rem, 3vw, 2.625rem);
+  font-weight: var(--fw-display);
+  letter-spacing: -0.03em;
+}
+.home .view-intro {
+  margin: 0.375rem 0 1.75rem;
+  color: var(--muted);
 }
 .workspace[data-layout="phone"] .view-head h1 {
   font-size: var(--fs-title-phone);
 }
-/* Quick actions: one compact row of outlined controls (icon, label, shortcut). */
+/* Quick actions: outlined buttons in one wrapping row. */
 .home-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.625rem;
   margin-bottom: 1.75rem;
 }
 .home-action {
-  flex: 1 1 auto;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 0.6rem;
-  min-height: 3rem;
-  padding: 0.55rem 0.85rem;
-  border: 1.5px solid var(--ink);
-  border-radius: var(--r-ctl);
-  background: var(--pane);
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface);
   color: var(--ink);
   font: inherit;
   font-weight: var(--fw-semibold);
@@ -786,14 +796,16 @@ a.btn {
   cursor: pointer;
 }
 .home-action:hover {
-  background: var(--accent-soft);
+  background: var(--surface-2);
 }
 .home-action .icon {
   flex: none;
-  color: var(--ink);
+  color: var(--muted);
+}
+.home-action:first-child .icon {
+  color: var(--accent);
 }
 .home-action-label {
-  flex: 1;
   min-width: 0;
   white-space: nowrap;
 }
@@ -805,56 +817,99 @@ a.btn {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.home-row small {
-  color: var(--muted);
-}
 .home-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(18.75rem, 100%), 1fr));
+  gap: 1.5rem;
+  align-items: start;
 }
-/* Cards lie flat on the sheet: square, a soft rule, no shadow. */
+/* Prompts lead, and on a wide Home their card takes two columns. */
+.home-grid > .home-prompts {
+  order: -1;
+}
+@media (min-width: 1100px) {
+  .home-grid > .home-prompts {
+    grid-column: span 2;
+    grid-row: span 3;
+  }
+}
+/* Cards: a surface with a 1px line and 18px corners; the head is ruled off from the rows. */
 .home-card {
-  padding: 0.9rem 1rem;
-  border: 1px solid var(--rule);
+  overflow: hidden;
+  border: 1px solid var(--line);
   border-radius: var(--r-pane);
+  background: var(--surface);
 }
 .home-card-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--line);
 }
 .home-card h2 {
-  margin: 0 0 0.4rem;
-  font-size: var(--fs-md);
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: var(--fw-semibold);
+}
+.home-card .btn-link {
+  color: var(--accent-2);
+  font-size: var(--fs-ui);
   font-weight: var(--fw-semibold);
 }
 .home-list {
   list-style: none;
-  margin: 0 -0.25rem;
+  margin: 0;
   padding: 0;
+}
+.home-list li + li {
+  border-top: 1px solid var(--line);
 }
 .home-row {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.875rem;
   width: 100%;
-  padding: 0.35rem 0.25rem;
+  padding: 0.75rem 1.25rem;
   border: 0;
-  border-radius: var(--r-ctl);
   background: none;
   color: var(--ink);
   font: inherit;
+  font-weight: var(--fw-semibold);
   text-align: left;
   cursor: pointer;
 }
 .home-row:hover {
-  background: var(--accent-soft);
+  background: var(--surface-2);
 }
-.home-row .icon {
+.home-row small {
+  color: var(--faint);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-regular);
+  white-space: nowrap;
+}
+/* The row's mark: a rounded tile; a prompt's is the orange blank, the rest are quiet. */
+.home-tile {
+  width: 2.25rem;
+  height: 2.25rem;
   flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--surface-2);
   color: var(--muted);
+}
+.home-prompts .home-tile {
+  background: var(--blank-bg);
+  color: var(--blank-ink);
+}
+.home-tile-lg {
+  width: 2.625rem;
+  height: 2.625rem;
+  border-radius: 12px;
+  background: var(--blank-bg);
+  color: var(--accent);
 }
 .home-row-title {
   flex: 1;
@@ -864,37 +919,38 @@ a.btn {
   text-overflow: ellipsis;
 }
 .home-empty {
-  margin: 0.25rem 0;
+  margin: 0;
+  padding: 1rem 1.25rem;
   color: var(--muted);
 }
 .home-connect {
   display: flex;
   align-items: center;
-  gap: 0.9rem;
-  margin-top: 1rem;
+  gap: 1rem;
+  margin-top: 1.5rem;
+  padding: 1rem 1.25rem;
 }
 .home-connect > div {
   flex: 1;
 }
-.home-connect > .icon {
-  flex: none;
-  color: var(--accent);
+.home-connect .home-empty {
+  padding: 0;
+  font-size: var(--fs-ui);
 }
-/* Something waits on the user (an AI client to approve): ink-outlined, above everything else. */
+/* Something waits on the user (an AI client to approve): orange-lined, above everything else. */
 .home-attention {
   display: flex;
   align-items: center;
-  gap: 0.9rem;
-  margin: 0 0 1.25rem;
-  padding: 0.9rem 1rem;
-  border: 2px solid var(--ink);
-  background: var(--pane-2);
-}
-.home-attention > .icon {
-  flex: none;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin: 0 0 1.75rem;
+  padding: 1rem 1.125rem;
+  border: 1px solid var(--accent-line);
+  border-radius: 16px;
+  background: var(--notice);
 }
 .home-attention > div {
-  flex: 1;
+  flex: 1 1 20rem;
   min-width: 0;
 }
 .home-attention h2 {
@@ -904,19 +960,20 @@ a.btn {
 }
 .home-attention p {
   margin: 0.2rem 0 0;
-  color: var(--ink-2);
-  font-size: var(--fs-sm);
+  color: var(--muted);
+  font-size: var(--fs-ui);
 }
 .home-attention .btn {
   flex: none;
+  min-height: 2.75rem;
+  padding-inline: 1.25rem;
 }
 @media (max-width: 560px) {
-  .home-attention,
   .home-connect {
     flex-wrap: wrap;
   }
-  .home-attention > .icon,
-  .home-connect > .icon {
+  .home-attention > .home-tile,
+  .home-connect > .home-tile {
     display: none;
   }
 }
@@ -973,4 +1030,10 @@ a.btn {
 .settings-section h4 {
   margin: 0.5rem 0 0;
   font-size: var(--fs-ui);
+}
+
+/* The redesign: a view (Home, Prompts, Tasks…) sits on the page colour so its cards read as
+   surfaces; a note keeps the surface as its sheet. */
+.solo:has(.view-page) {
+  background: var(--bg);
 }

@@ -45,6 +45,21 @@ function type(input: HTMLInputElement, value: string) {
 }
 
 describe('landing page', () => {
+  it('has a sun/moon button that flips and pins the theme', () => {
+    localStorage.removeItem('notes.theme');
+    document.documentElement.removeAttribute('data-theme');
+    const el = mount();
+    // jsdom has no matchMedia: the system scheme reads as light, so the button offers dark.
+    const toggle = el.querySelector<HTMLButtonElement>('.theme-toggle');
+    expect(toggle?.getAttribute('aria-label')).toBe('Switch to dark theme');
+    act(() => toggle?.click());
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(JSON.parse(localStorage.getItem('notes.theme') ?? '{}').mode).toBe('dark');
+    expect(toggle?.getAttribute('aria-label')).toBe('Switch to light theme');
+    act(() => toggle?.click());
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+  });
+
   it('is recognised by its path and no other', () => {
     expect(isLandingPath('/landing')).toBe(true);
     expect(isLandingPath('/landing/')).toBe(true);

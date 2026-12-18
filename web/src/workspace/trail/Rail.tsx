@@ -1,15 +1,17 @@
 /**
  * M13 rail (56 px, left edge): brand (goes Home), Folders, Prompts, Skills, Search (the palette),
- * Tasks, Trash; at the bottom the sync status, Settings, the vault switcher and the account menu. On a phone the same
+ * Tasks, Trash; at the bottom the sync status, the sun/moon theme button, Settings, the vault switcher and the account menu. On a phone the same
  * controls sit in a row at the bottom of the folder drawer (`row`).
  */
 import { BRAND, type Me, type VaultSummary } from '@notes/core';
 import type { SyncStatus } from '../../offline/sync';
 import { OFFLINE_HINT, onlineOnly } from '../../offline/ui';
 import type { VaultView, View } from '../../route';
+import type { ThemePrefs } from '../../theme';
 import { BrandMark } from '../../ui/BrandMark';
 import { Icon } from '../../ui/Icon';
 import { Menu, type MenuItem } from '../../ui/Menu';
+import { ThemeToggle } from '../../ui/ThemeToggle';
 import { SyncChip } from './Status';
 
 export const isMac =
@@ -31,6 +33,9 @@ type Props = {
   onSearch: () => void;
   onView: (view: VaultView) => void;
   onSettings: () => void;
+  /** Appearance, for the sun/moon button; Workspace owns it so Settings stays in step. */
+  theme?: ThemePrefs;
+  onTheme?: (next: ThemePrefs) => void;
   /** Shown only when the app can be installed here (see src/pwa.ts). */
   onInstall?: () => void;
   onSignOut: () => void;
@@ -152,6 +157,9 @@ export function Rail(props: Props) {
           movingFolder={props.movingFolder}
           onFailedFolders={props.onFailedFolders}
         />
+        {props.theme && props.onTheme && (
+          <ThemeToggle prefs={props.theme} onChange={props.onTheme} />
+        )}
         <button
           type="button"
           className="rail-btn"

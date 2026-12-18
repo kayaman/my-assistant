@@ -3,6 +3,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState 
 import { appleSignInEnabled, type IdentityProvider } from './auth';
 import { BrandMark } from './ui/BrandMark';
 import { Icon, type IconName } from './ui/Icon';
+import { ThemeToggle } from './ui/ThemeToggle';
 import { type CopyKey, claudeCodeCommand, type McpConfig } from './workspace/ConnectClaude';
 import { copyText } from './workspace/PublishDialog';
 
@@ -95,15 +96,23 @@ export function Landing({
     </div>
   );
 
-  const section = (id: string, title: string, intro: ReactNode, children: ReactNode) => (
+  /** A section: a small mono label (the nav's word for it), the headline, an optional intro. */
+  const section = (
+    id: string,
+    label: string,
+    title: string,
+    intro: ReactNode,
+    children: ReactNode,
+  ) => (
     <section
       id={`landing-${id}`}
-      className="landing-section"
+      className={`landing-section landing-section-${id}`}
       aria-labelledby={`landing-${id}-title`}
     >
       <header className="landing-section-head">
+        <p className="landing-eyebrow">{label}</p>
         <h2 id={`landing-${id}-title`}>{title}</h2>
-        {intro && <p>{intro}</p>}
+        {intro && <p className="landing-intro">{intro}</p>}
       </header>
       <div className="landing-section-body">{children}</div>
     </section>
@@ -125,31 +134,39 @@ export function Landing({
         </a>
         <nav className="landing-nav" aria-label="This page">
           <a href="#landing-how">How it works</a>
-          <a href="#landing-features">Features</a>
+          <a href="#landing-features">What’s in it</a>
           <a href="#landing-connect">Connect AI</a>
           <a href="#landing-faq">Questions</a>
         </nav>
-        {signedIn ? (
-          <a className="btn btn-primary" href="/">
-            Open {BRAND}
-          </a>
-        ) : apple ? (
-          // Two providers: the hero's buttons choose between them.
-          <a className="btn btn-primary" href="#landing-top">
-            Sign in
-          </a>
-        ) : (
-          <button type="button" className="btn btn-primary" onClick={() => onSignIn('Google')}>
-            Sign in
-          </button>
-        )}
+        <div className="landing-bar-actions">
+          <ThemeToggle />
+          {signedIn ? (
+            <a className="btn btn-primary" href="/">
+              Open {BRAND}
+            </a>
+          ) : apple ? (
+            // Two providers: the hero's buttons choose between them.
+            <a className="btn btn-primary" href="#landing-top">
+              Sign in
+            </a>
+          ) : (
+            <button type="button" className="btn btn-primary" onClick={() => onSignIn('Google')}>
+              Sign in
+            </button>
+          )}
+        </div>
       </header>
 
       <main id="landing-main" className="landing-main" tabIndex={-1}>
         <section id="landing-top" className="landing-hero" aria-labelledby="landing-title">
           <div className="landing-hero-text">
+            <a className="landing-pill" href="#landing-connect">
+              <span className="landing-pill-tag">MCP</span>
+              Works with Claude, ChatGPT and Claude Code
+              <Icon name="chevron" size={14} />
+            </a>
             <h1 id="landing-title">
-              <span>Write it once.</span> <span>Run it by name.</span>
+              <span>Write it once.</span> <span className="landing-accent">Run it by name.</span>
             </h1>
             <p className="landing-lede">
               {BRAND} is a library for the prompts, skills and notes you use again and again. Leave
@@ -165,9 +182,20 @@ export function Landing({
           <PromptDemo copy={copy} />
         </section>
 
+        <section className="landing-strip" aria-label="Works with">
+          <span>Connect it to</span>
+          <ul>
+            <li>Claude</li>
+            <li>Claude Code</li>
+            <li>ChatGPT</li>
+            <li>any MCP client</li>
+          </ul>
+        </section>
+
         {section(
           'how',
           'How it works',
+          'Write it once. Connect once. Then just ask.',
           'Three steps, and the second one you only do once.',
           <ol className="landing-steps">
             <li>
@@ -199,6 +227,7 @@ export function Landing({
           'features',
           'What’s in it',
           'Everything a prompt needs, kept with it, on every device.',
+          null,
           <ul className="landing-features">
             <Feature icon="prompt" title="Prompts with blanks">
               Fill in the fields on a prompt’s page and copy it, or open it straight in Claude.
@@ -235,145 +264,187 @@ export function Landing({
         {section(
           'connect',
           'Connect AI',
+          'Connect once. Every library comes along.',
           'Connect once, and your AI can use every library you belong to.',
           <>
-            {mcp ? (
-              <div className="landing-copy-fields">
-                {copyField('url', 'Server URL', mcp.url, 'server URL')}
-                {copyField('clientId', 'Client ID', mcp.clientId, 'client ID')}
-                <p className="field-hint">
-                  The client ID is public — there is no client secret to enter anywhere below.
+            <div className="landing-connect-main">
+              {mcp ? (
+                <div className="landing-copy-fields">
+                  {copyField('url', 'Server URL', mcp.url, 'server URL')}
+                  {copyField('clientId', 'Client ID', mcp.clientId, 'client ID')}
+                  <p className="field-hint">
+                    The client ID is public — there is no client secret to enter anywhere below.
+                  </p>
+                </div>
+              ) : (
+                <p className="landing-note">
+                  Sign in, then open <strong>Settings → Connect AI</strong> — it shows this
+                  deployment’s exact server URL, client ID and commands for Claude on the web,
+                  desktop and mobile, Claude Code, ChatGPT and other MCP clients.
+                </p>
+              )}
+              {status && !status.ok && (
+                <p className="field-error" role="alert">
+                  Couldn’t copy. Select the text and copy it.
+                </p>
+              )}
+
+              <ClientTabs
+                tabs={[
+                  {
+                    id: 'claude',
+                    label: 'Claude',
+                    title: 'Claude on the web, desktop and mobile',
+                    body: (
+                      <ol className="landing-list">
+                        <li>
+                          On claude.ai, open Settings → Connectors → Add custom connector. Name it{' '}
+                          {BRAND} and paste {urlWord}.
+                        </li>
+                        <li>
+                          Open Advanced settings, paste {idWord} and leave the client secret empty.
+                          Add it.
+                        </li>
+                        <li>Choose Connect and sign in with the same account you use here.</li>
+                        <li>
+                          The connector then works in the Claude desktop and mobile apps too. In a
+                          chat, turn it on from the tools menu if it isn’t already.
+                        </li>
+                      </ol>
+                    ),
+                  },
+                  {
+                    id: 'code',
+                    label: 'Claude Code',
+                    title: 'Claude Code',
+                    body: mcp ? (
+                      <>
+                        {copyField(
+                          'command',
+                          'Claude Code',
+                          claudeCodeCommand(mcp),
+                          'Claude Code command',
+                        )}
+                        <p className="landing-note">
+                          Run this in a terminal, then run <code>/mcp</code> in Claude Code, pick
+                          assistant and sign in. If assistant is already configured,{' '}
+                          <code>claude mcp auth assistant</code> signs it in.
+                        </p>
+                      </>
+                    ) : (
+                      <p className="landing-note">
+                        Settings → Connect AI gives you the one command to run in a terminal. Then
+                        run <code>/mcp</code> in Claude Code, pick assistant and sign in.
+                      </p>
+                    ),
+                  },
+                  {
+                    id: 'chatgpt',
+                    label: 'ChatGPT',
+                    title: 'ChatGPT',
+                    body: (
+                      <ol className="landing-list">
+                        <li>
+                          ChatGPT needs a plan with developer mode (Plus, Pro, Business or
+                          Enterprise). Turn it on under Settings → Apps &amp; Connectors → Advanced
+                          settings → Developer mode.
+                        </li>
+                        <li>
+                          Choose Create (or Add app), name it {BRAND}, paste {urlWord} as the MCP
+                          server URL and pick OAuth as the authentication.
+                        </li>
+                        <li>
+                          In the OAuth settings, paste {idWord} and leave the client secret empty.
+                          Create it, sign in, and in a chat turn the app on from the + menu
+                          (Developer mode). If ChatGPT shows a redirect URI your sign-in is rejected
+                          with, that URI has to be registered by whoever runs this deployment.
+                        </li>
+                      </ol>
+                    ),
+                  },
+                  {
+                    id: 'other',
+                    label: 'Other clients',
+                    title: 'Any other MCP client',
+                    body: (
+                      <p className="landing-note">
+                        Add a remote (Streamable HTTP) server at {urlWord}, with OAuth, using{' '}
+                        {idWord} and no secret. Loopback clients such as Claude Code use callback
+                        port 33418.
+                      </p>
+                    ),
+                  },
+                ]}
+              />
+            </div>
+            <aside className="landing-connect-aside">
+              <div className="landing-callout">
+                <span className="landing-icon-tile">
+                  <Icon name="check" size={20} />
+                </span>
+                <h3>Approve the connection</h3>
+                <p>
+                  The first time an AI client uses your prompts, approve the connection under{' '}
+                  <strong>Settings → Claude connections</strong> after signing in. Claude asks you
+                  to sign in again about once a month; approve that new connection too. Revoke any
+                  connection you don’t recognise.
                 </p>
               </div>
-            ) : (
-              <p className="landing-note">
-                Sign in, then open <strong>Settings → Connect AI</strong> — it shows this
-                deployment’s exact server URL, client ID and commands for Claude on the web, desktop
-                and mobile, Claude Code, ChatGPT and other MCP clients.
-              </p>
-            )}
-            {status && !status.ok && (
-              <p className="field-error" role="alert">
-                Couldn’t copy. Select the text and copy it.
-              </p>
-            )}
-
-            <ClientTabs
-              tabs={[
-                {
-                  id: 'claude',
-                  label: 'Claude',
-                  title: 'Claude on the web, desktop and mobile',
-                  body: (
-                    <ol className="landing-list">
-                      <li>
-                        On claude.ai, open Settings → Connectors → Add custom connector. Name it{' '}
-                        {BRAND} and paste {urlWord}.
-                      </li>
-                      <li>
-                        Open Advanced settings, paste {idWord} and leave the client secret empty.
-                        Add it.
-                      </li>
-                      <li>Choose Connect and sign in with the same account you use here.</li>
-                      <li>
-                        The connector then works in the Claude desktop and mobile apps too. In a
-                        chat, turn it on from the tools menu if it isn’t already.
-                      </li>
-                    </ol>
-                  ),
-                },
-                {
-                  id: 'code',
-                  label: 'Claude Code',
-                  title: 'Claude Code',
-                  body: mcp ? (
-                    <>
-                      {copyField(
-                        'command',
-                        'Claude Code',
-                        claudeCodeCommand(mcp),
-                        'Claude Code command',
-                      )}
-                      <p className="landing-note">
-                        Run this in a terminal, then run <code>/mcp</code> in Claude Code, pick
-                        assistant and sign in. If assistant is already configured,{' '}
-                        <code>claude mcp auth assistant</code> signs it in.
-                      </p>
-                    </>
-                  ) : (
-                    <p className="landing-note">
-                      Settings → Connect AI gives you the one command to run in a terminal. Then run{' '}
-                      <code>/mcp</code> in Claude Code, pick assistant and sign in.
-                    </p>
-                  ),
-                },
-                {
-                  id: 'chatgpt',
-                  label: 'ChatGPT',
-                  title: 'ChatGPT',
-                  body: (
-                    <ol className="landing-list">
-                      <li>
-                        ChatGPT needs a plan with developer mode (Plus, Pro, Business or
-                        Enterprise). Turn it on under Settings → Apps &amp; Connectors → Advanced
-                        settings → Developer mode.
-                      </li>
-                      <li>
-                        Choose Create (or Add app), name it {BRAND}, paste {urlWord} as the MCP
-                        server URL and pick OAuth as the authentication.
-                      </li>
-                      <li>
-                        In the OAuth settings, paste {idWord} and leave the client secret empty.
-                        Create it, sign in, and in a chat turn the app on from the + menu (Developer
-                        mode). If ChatGPT shows a redirect URI your sign-in is rejected with, that
-                        URI has to be registered by whoever runs this deployment.
-                      </li>
-                    </ol>
-                  ),
-                },
-                {
-                  id: 'other',
-                  label: 'Other clients',
-                  title: 'Any other MCP client',
-                  body: (
-                    <p className="landing-note">
-                      Add a remote (Streamable HTTP) server at {urlWord}, with OAuth, using {idWord}{' '}
-                      and no secret. Loopback clients such as Claude Code use callback port 33418.
-                    </p>
-                  ),
-                },
-              ]}
-            />
-
-            <div className="landing-callout">
-              <h3>Approve the connection</h3>
-              <p>
-                The first time an AI client uses your prompts, approve the connection under{' '}
-                <strong>Settings → Claude connections</strong> after signing in. Claude asks you to
-                sign in again about once a month; approve that new connection too. Revoke any
-                connection you don’t recognise.
-              </p>
-            </div>
+              <div className="landing-callout">
+                <h3>What a connected AI can do</h3>
+                <div className="landing-can">
+                  <ul>
+                    <li>Search</li>
+                    <li>Read</li>
+                    <li>Create</li>
+                    <li>Update</li>
+                  </ul>
+                  <ul className="landing-cannot">
+                    <li>Delete anything</li>
+                    <li>Change sharing</li>
+                  </ul>
+                </div>
+                <p className="landing-small">You can revoke a client at any time.</p>
+              </div>
+            </aside>
           </>,
         )}
 
         {section(
           'ask',
           'What to ask',
+          'Ask in your own words.',
           'Once connected, talk to your AI the way you’d ask a colleague.',
           <ul className="landing-asks">
-            <li>“What prompts do I have?”</li>
-            <li>“Run my apply prompt” — or just “prompt apply”</li>
-            <li>“Use my cover-letters skill for this job”</li>
-            <li>“Save this as a prompt called weekly review”</li>
-            <li>“Add this to today’s note”</li>
-            <li>“What tasks are open in Jobs?”</li>
+            <li>
+              <span className="landing-ask-bubble">“What prompts do I have?”</span>
+            </li>
+            <li>
+              <span className="landing-ask-bubble">
+                “Run my apply prompt” — or just “prompt apply”
+              </span>
+            </li>
+            <li>
+              <span className="landing-ask-bubble">“Use my cover-letters skill for this job”</span>
+            </li>
+            <li>
+              <span className="landing-ask-bubble">
+                “Save this as a prompt called weekly review”
+              </span>
+            </li>
+            <li>
+              <span className="landing-ask-bubble">“Add this to today’s note”</span>
+            </li>
+            <li>
+              <span className="landing-ask-bubble">“What tasks are open in Jobs?”</span>
+            </li>
           </ul>,
         )}
 
         {section(
           'faq',
           'Questions',
+          'The short answers.',
           'How to get going, and what to do when a sign-in is blocked.',
           <div className="landing-faq">
             <Question title="How do I get started?" open>
@@ -442,8 +513,18 @@ export function Landing({
       </main>
 
       <section className="landing-cta" aria-labelledby="landing-cta-title">
-        <h2 id="landing-cta-title">Start with one prompt you reuse every week.</h2>
-        {signInButtons(true)}
+        <div className="landing-band">
+          <span className="landing-band-mark" aria-hidden="true">
+            {'{ }'}
+          </span>
+          <div className="landing-band-text">
+            <h2 id="landing-cta-title">Your best prompts, one name away.</h2>
+            <p>
+              Make a library, save the prompt you keep retyping, and connect the AI you already use.
+            </p>
+          </div>
+          {signInButtons(true)}
+        </div>
       </section>
 
       <footer className="landing-footer">
@@ -473,7 +554,9 @@ function Feature({
 }) {
   return (
     <li className="landing-feature">
-      <Icon name={icon} size={20} />
+      <span className="landing-icon-tile">
+        <Icon name={icon} size={20} />
+      </span>
       <div>
         <h3>{title}</h3>
         <p>{children}</p>

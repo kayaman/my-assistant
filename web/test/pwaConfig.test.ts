@@ -66,8 +66,8 @@ describe('PWA config', () => {
   it('the installed app opens on the sheet (light --bg), with a stable id', () => {
     // The splash screen and the title bar of the installed app; the page then sets
     // theme-color per light/dark scheme itself (src/theme.ts).
-    expect(manifest.background_color).toBe('#FFFFFF');
-    expect(manifest.theme_color).toBe('#FFFFFF');
+    expect(manifest.background_color).toBe('#F7F8FC');
+    expect(manifest.theme_color).toBe('#F7F8FC');
     expect(manifest.id).toBe('/');
   });
 });

@@ -12,8 +12,8 @@ export const manifest: Partial<ManifestOptions> = {
   scope: '/',
   display: 'standalone',
   // The sheet (light --bg); the page sets theme-color per scheme.
-  theme_color: '#FFFFFF',
-  background_color: '#FFFFFF',
+  theme_color: '#F7F8FC',
+  background_color: '#F7F8FC',
   icons: [
     { src: 'icon.svg', sizes: 'any', type: 'image/svg+xml' },
     { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },

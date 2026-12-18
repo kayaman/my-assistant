@@ -53,8 +53,8 @@ export const FONT_SIZES: Record<FontSize, { label: string; rem: string }> = {
   L: { label: 'Large', rem: '1.25rem' },
 };
 
-/** The sheet (`--bg`); the browser chrome (theme-color) matches it. */
-export const PAPER = { light: '#FFFFFF', dark: '#0B1446' } as const;
+/** The page (`--bg`); the browser chrome (theme-color) matches it. */
+export const PAPER = { light: '#F7F8FC', dark: '#060A22' } as const;
 
 export const THEME_KEY = 'notes.theme';
 export const DEFAULT_THEME: ThemePrefs = { mode: 'system', pen: 'orange', fontSize: 'M' };
@@ -93,6 +93,15 @@ export function saveTheme(storage: KV | undefined, prefs: ThemePrefs): void {
 
 export function resolvedScheme(mode: ThemeMode, systemDark: boolean): 'light' | 'dark' {
   return mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
+}
+
+/**
+ * The sun/moon button: flip the scheme the user sees now and pin it. From System that means the
+ * opposite of what the OS asks for, so the click always changes the screen; Settings → Appearance
+ * offers System again.
+ */
+export function toggleMode(mode: ThemeMode, systemDark: boolean): 'light' | 'dark' {
+  return resolvedScheme(mode, systemDark) === 'dark' ? 'light' : 'dark';
 }
 
 /** What applyTheme touches; the DOM in the app, a fake in tests. */
