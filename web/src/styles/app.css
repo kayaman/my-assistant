@@ -97,17 +97,17 @@
   --fs-xl: 1.5rem; /* 24: pane heads */
   --fs-2xl: 1.75rem; /* 28: empty-state heads */
 
-  /* Sizes, heading tier: fluid between a phone (~360px) and a desktop (~1280px).
-     TODO(you): these are today's static values so nothing breaks; replace them with clamp() lines.
-     Pick a ratio (1.2 or 1.25) above --fs-body and write min / preferred / max for each, e.g.
-     --fs-title: clamp(2rem, 1.6rem + 1.8vw, 2.5rem). Keep --fs-display in cqi: the hero sizes to
-     its container, not the viewport. */
-  --fs-title-phone: 2rem; /* 32 */
-  --fs-title: 2.5rem; /* 40: page and note titles */
-  --fs-intro: clamp(1.1rem, 1rem + 0.4vw, 1.3rem);
-  --fs-section: clamp(1.75rem, 1.35rem + 1.5vw, 2.5rem);
-  --fs-section-lg: clamp(2rem, 1.4rem + 2.4vw, 3.25rem);
-  --fs-display: min(4.75rem, 10.6cqi);
+  /* Sizes, heading tier: a major-third scale (x1.25) up from the 17px body, as in Bringhurst:
+     17 / 21.25 / 26.6 / 33.2 / 41.5 / 51.9 / 64.9 / 81. Each heading is fluid between a phone
+     (360px) and a desktop (1280px) and moves a set number of steps across that range: titles one
+     step, so a note title never crowds its 38rem column; landing heads two, since they head a
+     whole page. The hero is the one large thing: sized to its container (cqi), capped at step 7. */
+  --fs-intro: clamp(1.0625rem, 0.9586rem + 0.462vw, 1.328rem); /* steps 0-1: landing lede */
+  --fs-title: clamp(2.075rem, 1.872rem + 0.9023vw, 2.594rem); /* steps 3-4: page and note titles */
+  --fs-title-phone: 2.075rem; /* step 3: the title's phone size, for rules that pin it */
+  --fs-section: clamp(1.66rem, 1.295rem + 1.624vw, 2.594rem); /* steps 2-4: landing section heads */
+  --fs-section-lg: clamp(2.075rem, 1.618rem + 2.03vw, 3.242rem); /* steps 3-5: closing call */
+  --fs-display: min(5.0625rem, 10.6cqi); /* up to step 7: the landing headline */
 
   /* Leading and tracking. Large type closes up; small capitals open out. */
   --lh-tight: 1.1;
