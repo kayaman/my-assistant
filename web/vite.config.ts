@@ -92,10 +92,10 @@ export default defineConfig({
       manifest,
       workbox: {
         importScripts: workboxImportScripts,
-        // App shell only: the entry chunk and CSS in assets/ and the latin font files; the
+        // App shell only: the entry chunk and CSS in assets/ and the latin font files (each face upright and italic); the
         // manifest icons and includeAssets are added by the plugin.
         // Lazily loaded chunks (code-block languages) live in assets/c/ and aren't precached.
-        globPatterns: ['index.html', 'assets/*.{js,css}', 'assets/*latin-standard*.woff2'],
+        globPatterns: ['index.html', 'assets/*.{js,css}', 'assets/*-latin-{opsz,wght}-*.woff2'],
         globIgnores: ['**/*latin-ext*'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist,
