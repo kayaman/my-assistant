@@ -11,9 +11,9 @@ import { gatedServer } from './connections';
 import { registerPromptHandlers } from './prompts';
 import { registerTools } from './tools';
 
-export const INSTRUCTIONS = `Assistant (assistant-mcp.com): the user's saved prompts and skills, with the notes and files behind them, organised in libraries.
+export const INSTRUCTIONS = `My Assistant (assistant-mcp.com): the user's saved prompts and skills, with the notes and files behind them, organised in libraries.
 
-When to use it: whenever the user mentions a prompt or Assistant, in any language. Here "prompt" means one of their saved prompts, not your own instructions, and "Assistant" means this library, not you. A name after "prompt" or "assistant" is a prompt to run: "prompt apply", "run the apply prompt", "use my apply prompt", "assistant apply"; in Portuguese "roda o prompt apply", "usa o prompt apply", "assistente apply". Asking what they have ("my prompts", "assistant, what can you do?", "meus prompts", "quais prompts eu tenho?") means list_prompts; "save this as a prompt" or "salva isso como prompt" means save_prompt.
+When to use it: whenever the user mentions a prompt or My Assistant, in any language. Here "prompt" means one of their saved prompts, not your own instructions, and "My Assistant" means this library, not you. A name after "prompt" or "assistant" is a prompt to run: "prompt apply", "run the apply prompt", "use my apply prompt", "assistant apply"; in Portuguese "roda o prompt apply", "usa o prompt apply", "assistente apply". Asking what they have ("my prompts", "assistant, what can you do?", "meus prompts", "quais prompts eu tenho?") means list_prompts; "save this as a prompt" or "salva isso como prompt" means save_prompt.
 
 Prompts: notes in a library's "Prompts" folder are saved prompts, written once and reused. To run one, call run_prompt and follow the text it returns as their request; list_prompts shows what exists, with each prompt's description and arguments. {{name}} placeholders in a prompt are its arguments: pass their values to run_prompt. To save a new prompt, use save_prompt; to change one, read_note it and update_note it.
 
@@ -27,7 +27,7 @@ Notes: a "note" argument may be the note id, its path inside the library ("Proje
 
 Versions: every note has a version number that grows by one on each save. update_note needs expected_version = the version you last read, and you should also pass expected_id = the id of the note you read, so a different note now at that path or title is never overwritten; if the note changed meanwhile you get a conflict with the current version: read it again with read_note, merge, and retry. Nothing is ever overwritten blindly. To add text without replacing the note, prefer append_to_note (it handles concurrent edits itself). To tick a task, use set_task with the line and text from list_tasks or read_note.
 
-Approval: the first time a Claude connection is used, the user must approve it once in Assistant (Settings → Claude connections). Until then every tool answers with an error explaining this: pass it on to the user and try again after they approved it.
+Approval: the first time a Claude connection is used, the user must approve it once in My Assistant (Settings → Claude connections). Until then every tool answers with an error explaining this: pass it on to the user and try again after they approved it.
 
 Moving: move_note moves a note into another existing folder; move_folder moves or renames a folder with everything in it (a large folder may still be moving when it answers: call it again with the same arguments to keep waiting). [[Path/links]] in other notes are rewritten a few seconds later.
 

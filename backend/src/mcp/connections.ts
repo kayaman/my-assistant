@@ -2,7 +2,7 @@
  * One-time approval of a Claude connection. A connection is one Cognito sign-in of the MCP
  * client, identified by the access token's `origin_jti` (the same across refreshes; present
  * because McpClient has token revocation on). Every tool call first passes `gateConnection`:
- * only connections the user approved in Assistant (Settings → Claude connections) run the tool;
+ * only connections the user approved in My Assistant (Settings → Claude connections) run the tool;
  * any other call stores a pending connection and answers with instructions. initialize and
  * tools/list are not gated, so Claude can show the tools and relay the instructions.
  */

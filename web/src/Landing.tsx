@@ -8,7 +8,7 @@ import { type CopyKey, claudeCodeCommand, type McpConfig } from './workspace/Con
 import { copyText } from './workspace/PublishDialog';
 
 /**
- * The public landing page: what Assistant is, a prompt you can fill in right here, how it works,
+ * The public landing page: what My Assistant is, a prompt you can fill in right here, how it works,
  * how to connect an AI client (Claude on the web / desktop / mobile, Claude Code, ChatGPT or any
  * MCP client) and answers to the usual questions. Rendered at /landing for everyone, and at / as
  * the signed-out screen. The Connect AI values come from the build's MCP config (stack outputs),
@@ -25,7 +25,7 @@ export function Landing({
   apple?: boolean;
   /** Server URL + client ID of this deployment; undefined shows the "after sign-in" pointer. */
   mcp?: McpConfig;
-  /** This browser already has a session: offer "Open Assistant" instead of signing in again. */
+  /** This browser already has a session: offer "Open My Assistant" instead of signing in again. */
   signedIn?: boolean;
   onSignIn: (provider: IdentityProvider) => void;
   copy?: (text: string) => Promise<boolean>;
@@ -141,8 +141,11 @@ export function Landing({
         <div className="landing-bar-actions">
           <ThemeToggle />
           {signedIn ? (
-            <a className="btn btn-primary" href="/">
-              Open {BRAND}
+            // On a phone the bar has no room for the name: the hero's button below carries it.
+            <a className="btn btn-primary" href="/" aria-label={`Open ${BRAND}`}>
+              <span>
+                Open<span className="landing-bar-name"> {BRAND}</span>
+              </span>
             </a>
           ) : apple ? (
             // Two providers: the hero's buttons choose between them.

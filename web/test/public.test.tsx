@@ -38,7 +38,7 @@ describe('public page', () => {
     );
     expect(html).toContain('<h1');
     expect(html).toContain('Recipe');
-    expect(html).toContain('Published with Assistant');
+    expect(html).toContain('Published with My Assistant');
     expect(html).toContain('noindex');
   });
 

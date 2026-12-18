@@ -76,7 +76,7 @@ describe('landing page', () => {
 
   it('offers to open the app instead when this browser is already signed in', () => {
     const html = render({ signedIn: true });
-    expect(html).toContain('Open Assistant');
+    expect(html).toContain('Open My Assistant');
     expect(html).toContain('href="/"');
     expect(html).not.toContain('Sign in with');
   });

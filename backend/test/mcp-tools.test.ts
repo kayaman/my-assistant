@@ -838,9 +838,9 @@ describe('move_folder', () => {
     expect(res.text).toMatch(/editor/i);
   });
 
-  it('the instructions introduce Assistant by its prompts and skills, prompts first', () => {
+  it('the instructions introduce My Assistant by its prompts and skills, prompts first', () => {
     expect(INSTRUCTIONS).toMatch(
-      /^Assistant \(assistant-mcp\.com\): the user's saved prompts and skills/,
+      /^My Assistant \(assistant-mcp\.com\): the user's saved prompts and skills/,
     );
     expect(INSTRUCTIONS).toMatch(/save_prompt/);
     // Skills: use_skill when a request matches a skill's description.
@@ -853,7 +853,7 @@ describe('move_folder', () => {
     expect(INSTRUCTIONS).not.toMatch(/\bin Notes\b/);
   });
 
-  it('the words that call Assistant: "prompt" and "assistant", in English and Portuguese', async () => {
+  it('the words that call My Assistant: "prompt" and "assistant", in English and Portuguese', async () => {
     for (const phrase of [
       'prompt apply',
       'assistant apply',

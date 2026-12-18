@@ -89,7 +89,7 @@ export function ConnectClaudeView({
       <h4>Claude on the web, desktop and mobile</h4>
       <ol className="connect-steps">
         <li>
-          On claude.ai, open Settings → Connectors → Add custom connector. Name it Assistant and
+          On claude.ai, open Settings → Connectors → Add custom connector. Name it My Assistant and
           paste the server URL.
         </li>
         <li>
@@ -116,8 +116,8 @@ export function ConnectClaudeView({
           under Settings → Apps &amp; Connectors → Advanced settings → Developer mode.
         </li>
         <li>
-          Choose Create (or Add app), name it Assistant, paste the server URL as the MCP server URL
-          and pick OAuth as the authentication.
+          Choose Create (or Add app), name it My Assistant, paste the server URL as the MCP server
+          URL and pick OAuth as the authentication.
         </li>
         <li>
           In the OAuth settings, paste the client ID and leave the client secret empty. ChatGPT

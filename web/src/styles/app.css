@@ -1,5 +1,5 @@
 /*
- * Assistant, "Blank": one sheet of paper, one blue ink, and a highlighter
+ * My Assistant, "Blank": one sheet of paper, one blue ink, and a highlighter
  * (docs/superpowers/specs/2026-12-11-assistant-look-design.md). Everything is printed in the
  * ink; the highlighter marks only the blanks you fill in and the row you are on. 2px ink rules
  * divide the sheet; nothing on it floats except menus, dialogs, the palette and toasts. Type is
@@ -437,6 +437,7 @@ kbd {
   font-size: 1.3125rem;
   letter-spacing: -0.02em;
   text-decoration: none;
+  white-space: nowrap;
 }
 .landing-nav {
   display: flex;
@@ -464,12 +465,22 @@ a.btn {
     display: none;
   }
 }
+.landing-bar .btn {
+  white-space: nowrap;
+}
 @media (max-width: 420px) {
   .landing-bar {
     gap: 0.5rem;
   }
   .landing-bar .btn {
     padding-inline: 0.75rem;
+  }
+  /* The two-word name and "Open My Assistant" do not both fit: the bar's button says "Open". */
+  .landing-brand {
+    font-size: 1.125rem;
+  }
+  .landing-bar-name {
+    display: none;
   }
 }
 

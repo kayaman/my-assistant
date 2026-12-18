@@ -4,7 +4,7 @@
          (lib/auth/token_store.dart). allowBackup/fullBackupContent cover Android <= 11;
          dataExtractionRules covers cloud backup and device-to-device transfer on 12+. -->
     <application
-        android:label="Assistant"
+        android:label="My Assistant"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
@@ -30,7 +30,7 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- Share into Assistant (lib/features/share_in): text and images, one or several.
+            <!-- Share into My Assistant (lib/features/share_in): text and images, one or several.
                  singleTop above delivers a share made while the app runs to this activity. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

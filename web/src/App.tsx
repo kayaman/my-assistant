@@ -92,7 +92,7 @@ export function App({ mock = false, pathname }: { mock?: boolean; pathname?: str
 
 /**
  * /landing for everyone. A browser that already holds a session (read from storage, no network)
- * gets "Open Assistant" in place of the sign-in buttons.
+ * gets "Open My Assistant" in place of the sign-in buttons.
  */
 function LandingRoute({ mock }: { mock: boolean }) {
   const [signedIn, setSignedIn] = useState(mock);

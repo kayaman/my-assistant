@@ -194,7 +194,7 @@ const VIEW_LABELS: Record<View, string> = {
 };
 
 /** What the first library is called unless the user types another name. */
-export const DEFAULT_LIBRARY_NAME = 'Assistant';
+export const DEFAULT_LIBRARY_NAME = BRAND;
 
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
