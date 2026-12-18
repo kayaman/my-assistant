@@ -2,8 +2,9 @@
  * Assistant, "Blank": one sheet of paper, one blue ink, and a highlighter
  * (docs/superpowers/specs/2026-12-11-assistant-look-design.md). Everything is printed in the
  * ink; the highlighter marks only the blanks you fill in and the row you are on. 2px ink rules
- * divide the sheet; nothing on it floats except menus, dialogs, the palette and toasts. One
- * family, Archivo: wide and heavy for titles, the standard width for everything else.
+ * divide the sheet; nothing on it floats except menus, dialogs, the palette and toasts. Type is
+ * the Editorial pairing: Fraunces titles, Source Serif 4 for what you read, Inter for the
+ * interface, JetBrains Mono for code (the Type tokens below).
  *
  * Light and dark are defined once: every colour token is a light-dark() pair, and the
  * scheme comes from color-scheme. data-theme="light" / "dark" (src/theme.ts) pins it; with
@@ -70,22 +71,52 @@
   --r-pane: 0px;
   --r-pill: 3px;
 
-  /* Type: one family. Titles are wide and heavy, row titles and heads a little wide. */
-  --font-ui: "Archivo Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-text: var(--font-ui);
-  --font-display: var(--font-ui);
-  --wd-title: 125%;
-  --wd-head: 112%;
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-  --fs-xs: 12px;
-  --fs-sm: 13px;
-  --fs-md: 15px;
-  --fs-body: 17px;
-  --fs-lg: 20px;
-  --fs-h2: 24px;
-  --fs-title-phone: 32px;
-  --fs-title: 40px;
-  --lh-body: 1.65;
+  /* Type: the Editorial pairing. Fraunces sets titles, Source Serif 4 sets what you read,
+     Inter sets the interface, JetBrains Mono sets code. Fallbacks are chosen for close metrics
+     so the page barely shifts while the faces load. */
+  --font-display: "Fraunces Variable", "Iowan Old Style", Georgia, serif;
+  --font-text: "Source Serif 4 Variable", "Iowan Old Style", Charter, Georgia, serif;
+  --font-ui: "Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Weights: four for the interface, one for titles. */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --fw-display: 600;
+
+  /* Sizes, interface tier: fixed steps, read at arm's length, never fluid. */
+  --fs-xs: 0.75rem; /* 12: kbd, counts, meta */
+  --fs-sm: 0.8125rem; /* 13: secondary text, small buttons */
+  --fs-ui: 0.875rem; /* 14: buttons, rows, menus */
+  --fs-md: 1rem; /* 16: inputs, large buttons, empty-state text */
+  --fs-body: 1.0625rem; /* 17: note body */
+  --fs-lead: 1.125rem; /* 18: row titles, lead lines */
+  --fs-lg: 1.25rem; /* 20 */
+  --fs-xl: 1.5rem; /* 24: pane heads */
+  --fs-2xl: 1.75rem; /* 28: empty-state heads */
+
+  /* Sizes, heading tier: fluid between a phone (~360px) and a desktop (~1280px).
+     TODO(you): these are today's static values so nothing breaks; replace them with clamp() lines.
+     Pick a ratio (1.2 or 1.25) above --fs-body and write min / preferred / max for each, e.g.
+     --fs-title: clamp(2rem, 1.6rem + 1.8vw, 2.5rem). Keep --fs-display in cqi: the hero sizes to
+     its container, not the viewport. */
+  --fs-title-phone: 2rem; /* 32 */
+  --fs-title: 2.5rem; /* 40: page and note titles */
+  --fs-intro: clamp(1.1rem, 1rem + 0.4vw, 1.3rem);
+  --fs-section: clamp(1.75rem, 1.35rem + 1.5vw, 2.5rem);
+  --fs-section-lg: clamp(2rem, 1.4rem + 2.4vw, 3.25rem);
+  --fs-display: min(4.75rem, 10.6cqi);
+
+  /* Leading and tracking. Large type closes up; small capitals open out. */
+  --lh-tight: 1.1;
+  --lh-snug: 1.3;
+  --lh-body: 1.6;
+  --tr-tight: -0.01em;
+  --tr-display: -0.02em;
+  --tr-wide: 0.02em;
+  --tr-caps: 0.06em;
 
   /* Motion (all off under prefers-reduced-motion, below). */
   --t-press: 120ms;
@@ -98,7 +129,7 @@
   --folders-w: 280px;
   --spine-w: 52px;
   --strip-h: 52px;
-  --measure: 44rem;
+  --measure: 38rem; /* about 70 characters of Source Serif at 17px */
   --left-w: var(--folders-w);
 
   font-family: var(--font-ui);
@@ -106,6 +137,8 @@
   color: var(--ink);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
+  font-optical-sizing: auto;
+  text-rendering: optimizeLegibility;
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -171,7 +204,7 @@ input {
 }
 kbd {
   font-family: var(--font-ui);
-  font-size: 0.72rem;
+  font-size: var(--fs-xs);
   color: var(--muted);
   border: 1px solid var(--rule);
   border-bottom-width: 2px;
@@ -191,8 +224,8 @@ kbd {
   border-radius: var(--r-ctl);
   background: var(--pane);
   color: var(--ink);
-  font-size: 0.875rem;
-  font-weight: 650;
+  font-size: var(--fs-ui);
+  font-weight: var(--fw-semibold);
   cursor: pointer;
 }
 .btn:hover {
@@ -232,12 +265,12 @@ kbd {
 .btn-small {
   min-height: 1.6rem;
   padding: 0.1rem 0.55rem;
-  font-size: 0.8rem;
+  font-size: var(--fs-sm);
 }
 .btn-large {
   min-height: 2.75rem;
   padding: 0.5rem 1.4rem;
-  font-size: 1rem;
+  font-size: var(--fs-md);
 }
 .icon-btn {
   display: inline-grid;
@@ -279,16 +312,15 @@ kbd {
 .gate h1 {
   margin: 0.25rem 0 0.75rem;
   font-family: var(--font-display);
-  font-stretch: var(--wd-title);
-  font-weight: 800;
-  font-size: 2.25rem;
-  letter-spacing: -0.02em;
+  font-weight: var(--fw-display);
+  font-size: var(--fs-title-phone);
+  letter-spacing: var(--tr-display);
 }
 .gate-text {
   margin: 0 0 1.75rem;
   color: var(--ink-2);
   font-family: var(--font-text);
-  font-size: 1.15rem;
+  font-size: var(--fs-lead);
   line-height: 1.5;
 }
 
@@ -314,8 +346,13 @@ kbd {
   overflow-y: auto;
   background: var(--pane);
   color: var(--ink);
-  font-family: var(--font-text);
+  font-family: var(--font-ui);
   line-height: 1.55;
+}
+/* The landing's prose reads in the text face; its chrome (nav, buttons, fields, small print) stays
+   in the interface face. */
+.landing p:not(.landing-works, .landing-note, .field-hint, .field-error) {
+  font-family: var(--font-text);
 }
 @media (prefers-reduced-motion: no-preference) {
   .landing {
@@ -359,10 +396,9 @@ kbd {
   gap: 0.55rem;
   color: var(--ink);
   font-family: var(--font-display);
-  font-stretch: var(--wd-title);
-  font-weight: 800;
-  font-size: 1.2rem;
-  letter-spacing: -0.01em;
+  font-weight: var(--fw-display);
+  font-size: var(--fs-lg);
+  letter-spacing: var(--tr-tight);
   text-decoration: none;
 }
 .landing-nav {
@@ -372,8 +408,8 @@ kbd {
 }
 .landing-nav a {
   color: var(--ink-2);
-  font-size: 0.95rem;
-  font-weight: 550;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-medium);
   text-decoration: none;
 }
 .landing-nav a:hover {
@@ -403,7 +439,7 @@ a.btn {
   border-radius: var(--r-chip);
   background: var(--hl);
   color: var(--hl-ink);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   white-space: nowrap;
 }
 
@@ -422,11 +458,10 @@ a.btn {
 .landing-hero h1 {
   margin: 0;
   font-family: var(--font-display);
-  font-stretch: var(--wd-title);
-  font-weight: 800;
-  font-size: min(4.75rem, 10.6cqi);
-  line-height: 0.96;
-  letter-spacing: -0.035em;
+  font-weight: var(--fw-display);
+  font-size: var(--fs-display);
+  line-height: 1.02;
+  letter-spacing: var(--tr-display);
 }
 .landing-hero h1 span {
   display: block;
@@ -435,7 +470,7 @@ a.btn {
   max-width: 34rem;
   margin: 1.75rem 0 0;
   color: var(--ink-2);
-  font-size: clamp(1.1rem, 1rem + 0.4vw, 1.3rem);
+  font-size: var(--fs-intro);
   line-height: 1.5;
 }
 .landing-actions {
@@ -448,7 +483,7 @@ a.btn {
   max-width: 32rem;
   margin: 1.75rem 0 0;
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: var(--fs-ui);
 }
 
 /* The demo: a working "Use this prompt" panel on a prompt's page. */
@@ -468,9 +503,8 @@ a.btn {
   border-bottom: 1px solid var(--rule);
 }
 .demo-title {
-  font-stretch: var(--wd-head);
-  font-weight: 700;
-  font-size: 1.15rem;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-lead);
 }
 .demo-head small {
   margin-left: auto;
@@ -485,15 +519,13 @@ a.btn {
 }
 .demo-panel legend {
   padding: 0 0.4rem;
-  font-stretch: var(--wd-head);
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
 }
 .demo-panel legend small {
   margin-left: 0.4rem;
   color: var(--muted);
-  font-stretch: 100%;
   font-size: var(--fs-sm);
-  font-weight: 400;
+  font-weight: var(--fw-regular);
 }
 .demo-field {
   display: grid;
@@ -504,7 +536,7 @@ a.btn {
 }
 .demo-field > span {
   font-size: var(--fs-sm);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .demo-field input {
   min-width: 0;
@@ -514,7 +546,7 @@ a.btn {
   border-radius: 0;
   background: var(--accent-softer);
   color: var(--ink);
-  font-size: 1rem;
+  font-size: var(--fs-md);
 }
 .demo-field input::placeholder {
   color: var(--muted);
@@ -529,12 +561,12 @@ a.btn {
 }
 .demo-text {
   margin: 1.1rem 1.25rem 0;
-  font-size: 1.1rem;
+  font-size: var(--fs-lead);
   line-height: 1.75;
 }
 /* A filled blank reads as ink with an ink underline, like a built-in placeholder. */
 .demo-filled {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   box-shadow: inset 0 -2px 0 var(--ink);
 }
 /* An embedded file: ink with the highlighter stroke under the lower part, like a [[link]]. */
@@ -554,7 +586,7 @@ a.btn {
 }
 .demo-ask q {
   color: var(--ink);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .landing-demo figcaption {
   margin-top: 0.9rem;
@@ -595,11 +627,10 @@ a.btn {
 .landing-section-head h2 {
   margin: 0;
   font-family: var(--font-display);
-  font-stretch: var(--wd-title);
-  font-weight: 800;
-  font-size: clamp(1.75rem, 1.35rem + 1.5vw, 2.5rem);
+  font-weight: var(--fw-display);
+  font-size: var(--fs-section);
   line-height: 1.05;
-  letter-spacing: -0.02em;
+  letter-spacing: var(--tr-display);
 }
 /* On wide screens the title stays in view beside a long section. */
 @media (min-width: 861px) {
@@ -616,9 +647,8 @@ a.btn {
 }
 .landing-section h3 {
   margin: 0;
-  font-stretch: var(--wd-head);
-  font-weight: 700;
-  font-size: 1.1rem;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-lead);
   line-height: 1.3;
 }
 .landing-section-body p {
@@ -651,6 +681,7 @@ a.btn {
   counter-increment: step;
 }
 .landing-steps li::before {
+  font-family: var(--font-display);
   content: counter(step);
   display: grid;
   place-items: center;
@@ -659,9 +690,8 @@ a.btn {
   margin-bottom: 1rem;
   background: var(--ink);
   color: var(--pane);
-  font-stretch: var(--wd-title);
-  font-weight: 800;
-  font-size: 1.1rem;
+  font-weight: var(--fw-display);
+  font-size: var(--fs-lead);
 }
 .landing-steps p {
   margin-top: 0.45rem;
@@ -729,7 +759,7 @@ a.btn {
   flex: 1;
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: 0.9rem;
+  font-size: var(--fs-ui);
 }
 .landing-note {
   max-width: 42rem;
@@ -755,7 +785,7 @@ a.btn {
   border-radius: var(--r-ctl) var(--r-ctl) 0 0;
   background: none;
   color: var(--ink-2);
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   cursor: pointer;
 }
 .landing-tablist [role="tab"]:hover {
@@ -805,7 +835,7 @@ a.btn {
   padding: 0.55rem 0.95rem;
   border: 1.5px solid var(--ink);
   border-radius: 1rem 1rem 1rem var(--r-chip);
-  font-size: 1.05rem;
+  font-size: var(--fs-body);
 }
 
 /* Questions. */
@@ -819,9 +849,8 @@ a.btn {
 .landing-question > summary {
   position: relative;
   padding: 1rem 2.5rem 1rem 0;
-  font-stretch: var(--wd-head);
-  font-weight: 700;
-  font-size: 1.05rem;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-body);
   list-style: none;
   cursor: pointer;
 }
@@ -833,8 +862,8 @@ a.btn {
   position: absolute;
   top: 0.8rem;
   right: 0.25rem;
-  font-size: 1.4rem;
-  font-weight: 400;
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-regular);
   line-height: 1;
 }
 .landing-question[open] > summary::after {
@@ -867,11 +896,10 @@ a.btn {
   max-width: 18ch;
   margin: 0;
   font-family: var(--font-display);
-  font-stretch: var(--wd-title);
-  font-weight: 800;
-  font-size: clamp(2rem, 1.4rem + 2.4vw, 3.25rem);
+  font-weight: var(--fw-display);
+  font-size: var(--fs-section-lg);
   line-height: 1.02;
-  letter-spacing: -0.03em;
+  letter-spacing: var(--tr-display);
 }
 .landing-cta .landing-actions {
   margin: 0;
@@ -904,7 +932,7 @@ a.btn {
   font-size: var(--fs-sm);
 }
 .landing-footer .landing-brand {
-  font-size: 1rem;
+  font-size: var(--fs-md);
 }
 .landing-footer p {
   margin: 0;
@@ -923,7 +951,7 @@ a.btn {
   align-items: center;
   gap: 0.4rem;
   flex: none;
-  font-size: 0.8rem;
+  font-size: var(--fs-sm);
   color: var(--muted);
   min-width: 4.5rem;
 }
@@ -951,7 +979,7 @@ a.btn {
   flex: none;
   padding: 0.1rem 0.55rem;
   border-radius: var(--r-pill);
-  font-size: 0.75rem;
+  font-size: var(--fs-xs);
   color: var(--muted);
   white-space: nowrap;
 }
@@ -983,7 +1011,7 @@ a.btn {
 .sync-chip-btn {
   border: 0;
   font: inherit;
-  font-size: 0.75rem;
+  font-size: var(--fs-xs);
   cursor: pointer;
 }
 .sync-chip-btn:hover {
@@ -1031,9 +1059,9 @@ a.btn {
   background: var(--pane);
   color: var(--ink);
   box-shadow: inset 0 0 0 1.5px var(--ink);
-  font-size: 0.72rem;
-  font-weight: 650;
-  letter-spacing: 0.02em;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--tr-wide);
   cursor: pointer;
 }
 
@@ -1066,7 +1094,7 @@ a.btn {
 }
 .menu-heading {
   padding: 0.35rem 0.6rem 0.2rem;
-  font-size: 0.75rem;
+  font-size: var(--fs-xs);
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1082,7 +1110,7 @@ a.btn {
   border-radius: var(--r-chip);
   background: none;
   text-align: left;
-  font-size: 0.875rem;
+  font-size: var(--fs-ui);
   cursor: pointer;
 }
 .menu-item:hover,
@@ -1092,10 +1120,10 @@ a.btn {
 }
 .menu-item small {
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-xs);
 }
 .menu-item.current {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .menu-item.current::after {
   content: "";
@@ -1135,7 +1163,7 @@ a.btn {
   min-height: 0;
   background: var(--pane);
   border-right: 2px solid var(--line);
-  font-size: 0.875rem;
+  font-size: var(--fs-ui);
 }
 .sidebar-head {
   display: flex;
@@ -1158,9 +1186,8 @@ a.btn {
   border: 0;
   border-radius: var(--r-ctl);
   background: none;
-  font-stretch: var(--wd-head);
-  font-weight: 700;
-  font-size: 0.9rem;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-ui);
   text-align: left;
   cursor: pointer;
 }
@@ -1184,9 +1211,8 @@ a.btn {
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--ink);
   color: var(--ink);
-  font-stretch: 100%;
-  font-size: 0.7rem;
-  font-weight: 600;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
 }
 .sidebar-actions {
   display: flex;
@@ -1205,9 +1231,9 @@ a.btn {
   margin: 0.5rem 0 0.15rem;
   padding: 0 0.25rem;
   color: var(--muted);
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--tr-caps);
   text-transform: uppercase;
 }
 .sidebar-actions .btn-quiet {
@@ -1232,7 +1258,7 @@ a.btn {
   border-radius: var(--r-ctl);
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 0.82rem;
+  font-size: var(--fs-sm);
 }
 .filter-chip .icon-btn {
   width: 1.6rem;
@@ -1277,7 +1303,7 @@ a.btn {
 .tree-row.note.current {
   background: var(--hl);
   color: var(--hl-ink);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .tree-row.note.current > .icon,
 .tree-row-li:has(> .tree-row.note.current) .row-more,
@@ -1293,7 +1319,7 @@ a.btn {
   border: 0;
   background: none;
   font: inherit;
-  font-size: 0.82rem;
+  font-size: var(--fs-sm);
   text-align: left;
   cursor: pointer;
 }
@@ -1388,14 +1414,14 @@ a.btn {
   border: 1.5px dashed var(--rule);
   border-radius: var(--r-ctl);
   color: var(--muted);
-  font-size: 0.85rem;
+  font-size: var(--fs-ui);
   text-align: center;
 }
 .tree-empty {
   --depth: 0;
   margin: 0;
   padding: 0.2rem 0 0.3rem calc(var(--depth) * 0.9rem + 1.45rem);
-  font-size: 0.8rem;
+  font-size: var(--fs-sm);
   font-style: italic;
   color: var(--muted);
 }
@@ -1422,7 +1448,6 @@ a.btn {
 .tags h2 {
   margin: 0 0 0.25rem;
   font-size: inherit;
-  font-stretch: var(--wd-head);
 }
 .section-toggle {
   display: flex;
@@ -1433,8 +1458,8 @@ a.btn {
   border: 0;
   background: none;
   color: var(--muted);
-  font-size: 0.8rem;
-  font-weight: 600;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
   cursor: pointer;
 }
 .section-toggle .icon {
@@ -1457,7 +1482,7 @@ a.btn {
   border-radius: var(--r-pill);
   background: var(--pane);
   color: var(--ink-2);
-  font-size: 0.8rem;
+  font-size: var(--fs-sm);
   cursor: pointer;
 }
 .tag small {
@@ -1508,10 +1533,9 @@ a.btn {
   border: 0;
   background: none;
   font-family: var(--font-display);
-  font-size: clamp(2rem, 4vw, 2.6rem);
-  font-stretch: var(--wd-title);
-  font-weight: 800;
-  letter-spacing: -0.02em;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-display);
+  letter-spacing: var(--tr-display);
   line-height: 1.15;
   color: var(--ink);
 }
@@ -1541,7 +1565,7 @@ a.btn {
   border-radius: var(--r-ctl);
   background: var(--danger-soft);
   color: var(--danger);
-  font-size: 0.875rem;
+  font-size: var(--fs-ui);
 }
 .pane-message,
 .empty {
@@ -1554,15 +1578,15 @@ a.btn {
 .pane-message h2 {
   margin: 0 0 0.5rem;
   font-family: var(--font-display);
-  font-weight: 800;
-  font-size: 1.9rem;
+  font-weight: var(--fw-bold);
+  font-size: var(--fs-2xl);
 }
 .empty p,
 .pane-message p {
   margin: 0 0 1.5rem;
   color: var(--ink-2);
   font-family: var(--font-text);
-  font-size: 1.1rem;
+  font-size: var(--fs-lead);
   line-height: 1.55;
 }
 .empty-actions {
@@ -1596,7 +1620,7 @@ a.btn {
 }
 .panel-list a span {
   font-family: var(--font-text);
-  font-size: 1rem;
+  font-size: var(--fs-md);
 }
 .panel-list small {
   color: var(--muted);
@@ -1650,9 +1674,8 @@ a.btn {
 .modal-head h2 {
   margin: 0;
   font-family: var(--font-display);
-  font-stretch: var(--wd-head);
-  font-weight: 700;
-  font-size: 1.35rem;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-lg);
 }
 .modal-text {
   margin: 0 0 1rem;
@@ -1692,7 +1715,7 @@ a.btn {
 .field {
   display: grid;
   gap: 0.35rem;
-  font-size: 0.85rem;
+  font-size: var(--fs-ui);
   color: var(--ink-2);
 }
 /* Inputs: no box, a 2px ink underline. */
@@ -1703,7 +1726,7 @@ a.btn {
   border-bottom: 2px solid var(--ink);
   border-radius: 0;
   background: transparent;
-  font-size: 1rem;
+  font-size: var(--fs-md);
   color: var(--ink);
 }
 .field input:focus-visible {
@@ -1715,12 +1738,12 @@ a.btn {
 }
 .field-hint {
   margin: 0.4rem 0 0;
-  font-size: 0.8rem;
+  font-size: var(--fs-sm);
   color: var(--muted);
 }
 .field-error {
   margin: 0.5rem 0 0;
-  font-size: 0.85rem;
+  font-size: var(--fs-ui);
   color: var(--danger);
 }
 .conflict-cols {
@@ -1730,8 +1753,8 @@ a.btn {
 }
 .conflict-cols h3 {
   margin: 0 0 0.35rem;
-  font-size: 0.8rem;
-  font-weight: 600;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
   color: var(--muted);
 }
 .conflict-cols pre,
@@ -1744,7 +1767,7 @@ a.btn {
   border-radius: var(--r-pane);
   background: var(--pane-2);
   font-family: var(--font-text);
-  font-size: 1rem;
+  font-size: var(--fs-md);
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1802,17 +1825,17 @@ a.btn {
   background: var(--accent-soft);
 }
 .history-v {
-  font-size: 0.875rem;
-  font-weight: 550;
+  font-size: var(--fs-ui);
+  font-weight: var(--fw-medium);
 }
 .history-v em {
   font-style: normal;
-  font-weight: 400;
+  font-weight: var(--fw-regular);
   color: var(--accent);
 }
 .history-list small {
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
 }
 .history-preview {
   display: flex;
@@ -1838,8 +1861,8 @@ a.btn {
   border: 0;
   border-bottom: 2px solid var(--ink);
   background: none;
-  font-family: var(--font-text);
-  font-size: 1.25rem;
+  font-family: var(--font-ui);
+  font-size: var(--fs-lg);
 }
 .palette-input:focus-visible {
   outline: none;
@@ -1872,7 +1895,7 @@ a.btn {
 .palette-list small {
   flex: none;
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
 }
 .palette-create {
   color: var(--accent);
@@ -1885,7 +1908,7 @@ a.btn {
   margin: 0;
   padding: 0.5rem 1rem;
   border-top: 1px solid var(--rule);
-  font-size: 0.75rem;
+  font-size: var(--fs-xs);
   color: var(--muted);
 }
 .palette-help kbd {
@@ -1905,7 +1928,7 @@ a.btn {
   border: 1px dashed var(--busy);
   border-radius: var(--r-ctl);
   background: var(--pane);
-  font-size: 0.75rem;
+  font-size: var(--fs-xs);
   color: var(--busy);
 }
 .mock-panel button {
@@ -1913,7 +1936,7 @@ a.btn {
   border-radius: var(--r-ctl);
   background: var(--pane-2);
   padding: 0.2rem 0.5rem;
-  font-size: 0.75rem;
+  font-size: var(--fs-xs);
   cursor: pointer;
 }
 
@@ -2033,9 +2056,8 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   background: var(--pane);
   color: var(--ink);
   font-family: var(--font-display);
-  font-stretch: var(--wd-head);
-  font-weight: 700;
-  font-size: 14px;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-ui);
   cursor: pointer;
 }
 .rail-vault:hover {
@@ -2229,9 +2251,8 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   border-radius: var(--r-chip);
   background: none;
   font-family: var(--font-display);
-  font-stretch: var(--wd-head);
-  font-weight: 700;
-  font-size: 15px;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-md);
   color: var(--muted);
 }
 button.column-num {
@@ -2276,7 +2297,7 @@ button.column-num:hover {
   background: transparent;
   color: var(--ink-2);
   font-size: var(--fs-sm);
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   cursor: pointer;
 }
 .tool-btn:hover {
@@ -2314,7 +2335,7 @@ button.column-num:hover {
   padding-top: var(--sp-5);
   border-top: 1px solid var(--rule);
   font-size: var(--fs-sm);
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--muted);
 }
 .column-foot .panel-note {
@@ -2372,17 +2393,16 @@ button.column-num:hover {
 }
 .spine-num {
   font-family: var(--font-display);
-  font-stretch: var(--wd-head);
-  font-weight: 700;
-  font-size: 15px;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-md);
   color: var(--muted);
 }
 .spine-title {
   min-height: 0;
   writing-mode: vertical-rl;
   font-family: var(--font-display);
-  font-weight: 600;
-  font-size: 15px;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-md);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2418,10 +2438,9 @@ button.column-num:hover {
 .note-title {
   font-family: var(--font-display) !important;
   font-size: var(--fs-title) !important;
-  font-stretch: var(--wd-title);
-  font-weight: 800 !important;
+  font-weight: var(--fw-display) !important;
   font-variation-settings: normal !important;
-  letter-spacing: -0.02em !important;
+  letter-spacing: var(--tr-display) !important;
   line-height: 1.1 !important;
 }
 
@@ -2437,19 +2456,17 @@ button.column-num:hover {
   display: block;
   margin-bottom: var(--sp-4);
   font-family: var(--font-display);
-  font-stretch: var(--wd-title);
-  font-weight: 800;
-  font-size: 28px;
+  font-weight: var(--fw-display);
+  font-size: var(--fs-2xl);
   letter-spacing: -0.06em;
   color: var(--ink);
 }
 .empty h1,
 .pane-message h2 {
   font-family: var(--font-display) !important;
-  font-stretch: var(--wd-title);
-  font-weight: 800 !important;
-  font-size: 28px !important;
-  letter-spacing: -0.02em;
+  font-weight: var(--fw-display) !important;
+  font-size: var(--fs-2xl) !important;
+  letter-spacing: var(--tr-display);
   font-variation-settings: normal !important;
 }
 .empty p,
@@ -2474,7 +2491,7 @@ button.column-num:hover {
   background: var(--ink);
   color: var(--pane);
   font-size: var(--fs-md);
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   box-shadow:
     0 0 0 2px var(--pane),
     0 8px 20px var(--shadow-color);
@@ -2504,7 +2521,7 @@ button.column-num:hover {
   border-radius: var(--r-ctl);
   background: var(--ink);
   color: var(--pane);
-  font-size: 14px;
+  font-size: var(--fs-ui);
   box-shadow: var(--shadow-float);
   animation: toast-in var(--t-open) var(--ease);
 }
@@ -2544,7 +2561,7 @@ button.column-num:hover {
   padding: 4px 10px;
   background: color-mix(in srgb, currentColor 14%, transparent);
   color: inherit;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   cursor: pointer;
 }
 @keyframes toast-in {
@@ -2589,8 +2606,7 @@ button.column-num:hover {
 }
 .strip-empty {
   font-family: var(--font-display);
-  font-stretch: var(--wd-head);
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
   font-size: var(--fs-lg);
   padding-left: var(--sp-1);
 }
@@ -2605,8 +2621,8 @@ button.column-num:hover {
   border-radius: var(--r-pill);
   background: var(--pane);
   color: var(--ink-2);
-  font-size: 14px;
-  font-weight: 550;
+  font-size: var(--fs-ui);
+  font-weight: var(--fw-medium);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -2619,9 +2635,8 @@ button.column-num:hover {
   border-radius: var(--r-chip);
   background: var(--pane-2);
   font-family: var(--font-display);
-  font-stretch: var(--wd-head);
-  font-weight: 700;
-  font-size: 12px;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-xs);
 }
 .pill-title {
   overflow: hidden;

@@ -4,13 +4,13 @@
   padding: 0.5rem 0.75rem 0.25rem;
   border-top: 1px solid var(--rule);
   color: var(--muted);
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--tr-caps);
   text-transform: uppercase;
 }
 .palette-section-busy {
-  font-weight: 400;
+  font-weight: var(--fw-regular);
   letter-spacing: normal;
   text-transform: none;
 }
@@ -34,7 +34,7 @@
   overflow: hidden;
   color: var(--ink-2);
   font-family: var(--font-text);
-  font-size: 0.9rem;
+  font-size: var(--fs-ui);
   line-height: 1.4;
 }
 /* Undo the palette's one-line ellipsis for the snippet; it clamps to two lines instead. */
@@ -52,12 +52,12 @@
   border-radius: var(--r-chip);
   background: var(--selection);
   color: var(--ink);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .palette-lag {
   margin: 0.25rem 0 0;
   padding: 0.25rem 0.75rem 0.35rem;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-xs);
   font-style: italic;
 }

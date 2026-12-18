@@ -23,7 +23,8 @@ fill in** (a prompt's `{{placeholder}}`) and **the thing you are on**. Nothing e
 ## Goals
 - Assistant is recognisable as its own product in the browser tab, on the phone's home screen and inside the
   app, in light and dark.
-- Web and the Flutter app carry the same tokens, typeface and logo geometry, as they do today.
+- Web and the Flutter app carry the same tokens and logo geometry, as they do today. The typeface is shared
+  again once Flutter takes the Editorial faces (see Type); until then Flutter keeps Archivo.
 - Every text and background pair meets WCAG AA (4.5:1), in light and dark, and a test keeps it so.
 
 ## Non-goals / anti-goals
@@ -85,17 +86,28 @@ Scale tokens:
   takes the light value).
 
 ## Type
-One family: **Archivo** (SIL OFL), variable on weight (100-900) and width (62-125). Web:
-`@fontsource-variable/archivo` (`standard.css` and `standard-italic.css`, which carry both axes). Flutter:
-the variable TTFs with their OFL text in `app/assets/fonts/`, width set with `FontVariation('wdth', …)`
-beside the weight. Figtree and Bricolage Grotesque are retired: drop the packages and the font files once
-nothing references them. Code keeps the system mono stack.
+Revised 2026-12-18 (branch `web-editorial-type`): the **Editorial** pairing replaces Archivo on web. All four
+faces are SIL OFL variable fonts from `@fontsource-variable`, imported in `web/src/main.tsx`; each
+`@font-face` is split by unicode-range and fetched only when a page uses it. Every size, weight, leading
+and tracking value goes through the Type tokens in `web/src/styles/app.css` (`--font-*`, `--fw-*`,
+`--fs-*`, `--lh-*`, `--tr-*`); stylesheets do not write raw values, except em sizes relative to the
+editor's font size and the brand glyphs.
 
-| role | width | weight | notes |
-|---|---|---|---|
-| page title (library, views), note title, the name on sign-in | 125 | 800 | tracking -0.02em; library title 44px desktop / 32px phone, note title 40 / 32 as today |
-| row titles, the vault name, section heads in the sidebar, "Use this prompt", column and spine numbers | 112 | 700 | |
-| everything else, including the note body | 100 | 400 to 650 | body stays 17px on 1.65 |
+| role | face | file (axes) | weight | used for |
+|---|---|---|---|---|
+| display | Fraunces | `opsz.css` (wght, opsz) | 600 (`--fw-display`) | page and note titles, the name on sign-in, landing headline and section heads, editor h1-h2, empty-state heads |
+| text | Source Serif 4 | `opsz.css` (wght, opsz) | 400, 600 | the note body, landing prose, previews of note text, the printed PDF |
+| ui | Inter | `wght.css` (wght) | 400 / 500 / 600 / 700 | rails, rows, buttons, menus, fields, the palette, editor h3 and below |
+| mono | JetBrains Mono | `wght.css` (wght) | 400, 600 | code, `{{arguments}}` |
+
+- Body stays 17px (`--fs-body`), now on 1.6; the reading measure is 38rem (about 70 characters).
+- `font-optical-sizing: auto` on the root, so Fraunces and Source Serif 4 adjust their detail to the size.
+- Note text uses old-style figures, `text-wrap: pretty`, and hanging punctuation where supported; headings
+  use lining figures and `text-wrap: balance`.
+- The printed PDF (`printDocument` in `web/src/download.ts`) embeds Source Serif 4 for text and Fraunces
+  for h1-h2, at 11pt on 1.5.
+- **Flutter stays on Archivo for now** (`app/assets/fonts/`, `app_theme.dart`), so web and app differ in
+  type until a follow-up brings the Editorial faces to Flutter. Colours, logo and parts stay shared.
 
 ## Parts
 - **The sheet.** The ground and the panes are the same colour. The rail, the folders column and each column

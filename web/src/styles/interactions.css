@@ -12,7 +12,7 @@
   background: var(--pane-2);
   color: var(--muted);
   font-family: var(--font-ui);
-  font-size: 0.75rem;
+  font-size: var(--fs-xs);
   line-height: 1.4;
   white-space: nowrap;
 }
@@ -27,7 +27,7 @@
 .shortcuts-table td {
   padding: 0.45rem 0.25rem;
   border-bottom: 1px solid var(--rule);
-  font-weight: 400;
+  font-weight: var(--fw-regular);
   text-align: left;
 }
 .shortcuts-table td {
@@ -40,12 +40,12 @@
   border-radius: var(--r-chip);
   background: var(--pane-2);
   font-family: var(--font-ui);
-  font-size: 0.8rem;
+  font-size: var(--fs-sm);
   white-space: nowrap;
 }
 .shortcuts-note {
   color: var(--muted);
-  font-size: 0.85rem;
+  font-size: var(--fs-ui);
 }
 
 /* ---------- Link preview card ---------- */
@@ -72,9 +72,8 @@
 .peek-title {
   margin: 0 0 var(--space-2, 8px);
   font-family: var(--font-display);
-  font-size: 1.15rem;
-  font-stretch: var(--wd-head);
-  font-weight: 700;
+  font-size: var(--fs-lead);
+  font-weight: var(--fw-semibold);
   line-height: 1.25;
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -86,7 +85,7 @@
 .peek-text {
   margin: 0;
   color: var(--ink-2);
-  font-size: 0.9rem;
+  font-size: var(--fs-ui);
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
@@ -117,7 +116,7 @@
 }
 .link-card-hint {
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
   line-height: 1.4;
 }
 .link-card-foot .btn {
@@ -160,10 +159,10 @@
   background: var(--rule);
 }
 .peek-title {
-  font-size: 1.4rem;
+  font-size: var(--fs-xl);
 }
 .peek-text {
-  font-size: 1rem;
+  font-size: var(--fs-md);
   display: -webkit-box;
   -webkit-line-clamp: 8;
   -webkit-box-orient: vertical;
