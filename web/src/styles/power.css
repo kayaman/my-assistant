@@ -188,7 +188,7 @@
   margin: 0;
   font-family: var(--font-display);
   font-weight: var(--fw-display);
-  font-size: var(--fs-title-phone);
+  font-size: var(--fs-title);
   letter-spacing: var(--tr-display);
   line-height: 1.1;
 }
