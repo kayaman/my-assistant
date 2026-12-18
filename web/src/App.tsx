@@ -5,7 +5,14 @@ import { useEffect, useState } from 'react';
 import { clearDeletedNotice, endDeletedSession, onAccountDeleted, wasDeleted } from './account';
 import { clearDeletedOnDevice, deletedOnDevice, onDeletedOnOtherTab } from './accountEvents';
 import { AccountDeletedError, ApiError, api } from './api';
-import { appleSignInEnabled, signIn, signOut, signOutLocally, userManager } from './auth';
+import {
+  appleSignInEnabled,
+  currentUser,
+  signIn,
+  signOut,
+  signOutLocally,
+  userManager,
+} from './auth';
 import { Gate } from './Gate';
 import { Landing } from './Landing';
 import { browserOffline, isNetworkError } from './offline/net';
@@ -61,7 +68,8 @@ async function load(mock: boolean): Promise<State> {
     history.replaceState(null, '', takeShareReturn(session()) ?? '/');
     clearDeletedNotice(session());
   }
-  const user: User | null = await um.getUser();
+  // An expired access token is renewed with the refresh token before deciding anything.
+  const user: User | null = await currentUser();
   // Offline, an expired session still opens the local copy; it renews once back online.
   if (!user || (user.expired && !browserOffline())) {
     rememberShareReturn(session(), location.pathname, location.search);
@@ -99,8 +107,7 @@ function LandingRoute({ mock }: { mock: boolean }) {
   useEffect(() => {
     if (mock) return;
     let live = true;
-    userManager()
-      .getUser()
+    currentUser()
       .then((u) => {
         if (live) setSignedIn(!!u && !u.expired && !deletedOnDevice());
       })

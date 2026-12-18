@@ -1,4 +1,9 @@
-import { UserManager, type UserManagerSettings, WebStorageStateStore } from 'oidc-client-ts';
+import {
+  type User,
+  UserManager,
+  type UserManagerSettings,
+  WebStorageStateStore,
+} from 'oidc-client-ts';
 import { clearDeletedOnDevice, deletedOnDevice } from './accountEvents';
 import { browserOffline } from './offline/net';
 import { wipeUserOffline } from './offline/session';
@@ -41,6 +46,39 @@ export function userManager(): UserManager {
     userStore: new WebStorageStateStore({ store: globalThis.localStorage }),
   });
   return manager;
+}
+
+let renewing: Promise<User | null> | undefined;
+
+/**
+ * Trades the refresh token for new tokens (one exchange at a time, however many callers ask).
+ * Null when there is nothing to trade or Cognito refuses it (refresh token expired or revoked).
+ */
+export function renewSession(): Promise<User | null> {
+  renewing ??= (async () => {
+    try {
+      const user = await userManager().getUser();
+      if (!user?.refresh_token || browserOffline()) return null;
+      return await userManager().signinSilent();
+    } catch {
+      return null;
+    } finally {
+      renewing = undefined;
+    }
+  })();
+  return renewing;
+}
+
+/**
+ * The stored user, renewed first if its access token has expired. automaticSilentRenew only
+ * fires on a timer, which a sleeping laptop or a background tab misses: without this, the
+ * first request after that sent the user through sign-in although the 30-day refresh token
+ * was still good. Offline, an expired user comes back as it is (the local copy still opens).
+ */
+export async function currentUser(): Promise<User | null> {
+  const user = await userManager().getUser();
+  if (!user?.expired) return user;
+  return (await renewSession()) ?? user;
 }
 
 /** Cognito federated identity providers the sign-in screen can start at. */
@@ -154,14 +192,26 @@ export async function isAccountDeletedResponse(res: Response): Promise<boolean> 
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   // No stale token goes out either; the API client turns this into AccountDeletedError.
   if (deletedOnDevice()) return accountDeletedResponse();
-  const user = await userManager().getUser();
+  const user = await currentUser();
   if (!user || user.expired) return redirectToSignIn();
-  const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${user.access_token}`);
-  const res = await fetch(path, { ...init, headers });
+  const send = (token: string) => {
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', `Bearer ${token}`);
+    return fetch(path, { ...init, headers });
+  };
+  let res = await send(user.access_token);
   // A deleted account must not bounce through sign-in (Google SSO would silently create a
   // fresh account): hand the 401 to the API client, which ends the session locally.
   if (await isAccountDeletedResponse(res)) return res;
+  // A token the API rejects before its stated expiry (clock skew, revoked elsewhere): renew
+  // once and send again, unless the body was a stream that cannot be sent twice.
+  if (res.status === 401 && !(init.body instanceof ReadableStream)) {
+    const renewed = await renewSession();
+    if (renewed && !renewed.expired) {
+      res = await send(renewed.access_token);
+      if (await isAccountDeletedResponse(res)) return res;
+    }
+  }
   if (res.status === 401) return redirectToSignIn();
   resetRedirect(globalThis.sessionStorage);
   return res;
