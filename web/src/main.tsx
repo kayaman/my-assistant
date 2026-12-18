@@ -1,9 +1,9 @@
-// The Editorial faces. Each @font-face is split by unicode-range and fetched only when a page uses it.
-// Fraunces: titles (weight + optical size). Source Serif 4: reading text (weight + optical size).
+// The faces. Each @font-face is split by unicode-range and fetched only when a page uses it.
+// Bricolage Grotesque: titles (weight + optical size). Source Serif 4: reading text (weight + optical size).
+// (Fraunces stays a dependency: printed and downloaded notes still set their titles in it.)
 // Inter: the interface (weight only; UI sizes are small, so the optical-size file isn't worth its bytes).
 // JetBrains Mono: code and {{arguments}}.
-import '@fontsource-variable/fraunces/opsz.css';
-import '@fontsource-variable/fraunces/opsz-italic.css';
+import '@fontsource-variable/bricolage-grotesque/opsz.css';
 import '@fontsource-variable/source-serif-4/opsz.css';
 import '@fontsource-variable/source-serif-4/opsz-italic.css';
 import '@fontsource-variable/inter/wght.css';

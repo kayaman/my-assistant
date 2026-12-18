@@ -101,6 +101,20 @@ const PAIRS: [fg: string, bgs: string[]][] = [
   ['--code-keyword', ['--pane', '--pane-2']],
   ['--code-string', ['--pane', '--pane-2']],
   ['--code-number', ['--pane', '--pane-2']],
+  // The redesign's pairs (2026-12-18): text on the page, the second background and cards.
+  ['--ink', ['--bg', '--bg-2', '--surface', '--surface-2', '--code-bg']],
+  ['--muted', ['--bg', '--bg-2', '--surface', '--surface-2']],
+  ['--faint', ['--bg', '--bg-2', '--surface', '--surface-2']],
+  ['--accent', ['--bg', '--bg-2', '--surface']],
+  ['--accent-2', ['--bg', '--bg-2', '--surface']],
+  ['--ok', ['--bg', '--surface']],
+  ['--on-cta', ['--cta']],
+  ['--accent-ink', ['--accent']],
+  ['--blank-ink', ['--blank-bg']],
+  ['--ink', ['--notice']],
+  ['--on-band', ['--band']],
+  ['--band-muted', ['--band']],
+  ['--on-band-cta', ['--band-cta']],
 ];
 
 describe('contrast (WCAG AA, 4.5:1)', () => {

@@ -10,6 +10,7 @@ import {
   saveTheme,
   THEME_KEY,
   type ThemeTarget,
+  toggleMode,
 } from '../src/theme';
 
 function memory(initial: Record<string, string> = {}) {
@@ -116,7 +117,7 @@ describe('applyTheme', () => {
     expect(t.attrs.has('data-theme')).toBe(false);
     expect(t.props.get('--hl')).toBe('#FF9A2E');
     expect(t.props.get('--editor-font-size')).toBe('1.0625rem');
-    expect(t.metas.map((m) => m.content)).toEqual(['#FFFFFF', '#0B1446']);
+    expect(t.metas.map((m) => m.content)).toEqual(['#F7F8FC', '#060A22']);
   });
 
   it('dark: data-theme=dark, both metas dark, pen and size applied', () => {
@@ -125,13 +126,22 @@ describe('applyTheme', () => {
     expect(t.attrs.get('data-theme')).toBe('dark');
     expect(t.props.get('--hl')).toBe('#86E29B');
     expect(t.props.get('--editor-font-size')).toBe('0.9375rem');
-    expect(t.metas.map((m) => m.content)).toEqual(['#0B1446', '#0B1446']);
+    expect(t.metas.map((m) => m.content)).toEqual(['#060A22', '#060A22']);
   });
 
   it('light: both metas light', () => {
     const t = target();
     applyTheme(t, { mode: 'light', pen: 'yellow', fontSize: 'L' });
     expect(t.attrs.get('data-theme')).toBe('light');
-    expect(t.metas.map((m) => m.content)).toEqual(['#FFFFFF', '#FFFFFF']);
+    expect(t.metas.map((m) => m.content)).toEqual(['#F7F8FC', '#F7F8FC']);
+  });
+});
+
+describe('toggleMode (the sun/moon button)', () => {
+  it('flips the scheme on screen and pins it', () => {
+    expect(toggleMode('system', true)).toBe('light');
+    expect(toggleMode('system', false)).toBe('dark');
+    expect(toggleMode('dark', false)).toBe('light');
+    expect(toggleMode('light', true)).toBe('dark');
   });
 });

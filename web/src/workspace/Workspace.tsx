@@ -1511,6 +1511,11 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       onSearch={() => setDialog({ kind: 'switcher' })}
       onView={goView}
       onSettings={() => setDialog({ kind: 'settings' })}
+      theme={theme}
+      onTheme={(next) => {
+        setThemeState(next);
+        setTheme(next);
+      }}
       onInstall={installApp}
       onSignOut={() => {
         // Refused writes are lost on sign-out too.

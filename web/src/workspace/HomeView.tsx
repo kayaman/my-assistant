@@ -114,7 +114,7 @@ function NoteList(p: {
   onOpen: (id: string) => void;
 }) {
   return (
-    <section className="home-card" aria-labelledby={p.id}>
+    <section className={`home-card ${p.id}`} aria-labelledby={p.id}>
       <header className="home-card-head">
         <h2 id={p.id}>{p.title}</h2>
         {p.more && (
@@ -132,7 +132,9 @@ function NoteList(p: {
             return (
               <li key={n.id}>
                 <button type="button" className="home-row" onClick={() => p.onOpen(n.id)}>
-                  <Icon name={p.icon} size={14} />
+                  <span className="home-tile" aria-hidden="true">
+                    <Icon name={p.icon} size={16} />
+                  </span>
                   <span className="home-row-title">{n.title}</span>
                   {folder && <small>{folder}</small>}
                 </button>
@@ -171,7 +173,9 @@ export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }
 
       {waiting && (
         <aside className="home-attention" role="status" aria-labelledby="home-waiting">
-          <Icon name="link" size={18} />
+          <span className="home-tile home-tile-lg" aria-hidden="true">
+            <Icon name="link" size={20} />
+          </span>
           <div>
             <h2 id="home-waiting">
               {waiting.pending === 1
@@ -257,7 +261,9 @@ export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }
 
       {suggestConnect && (
         <aside className="home-card home-connect">
-          <Icon name="link" size={18} />
+          <span className="home-tile home-tile-lg" aria-hidden="true">
+            <Icon name="link" size={20} />
+          </span>
           <div>
             <h2>Use your prompts in Claude and ChatGPT</h2>
             <p className="home-empty">
