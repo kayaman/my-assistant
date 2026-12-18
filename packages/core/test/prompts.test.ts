@@ -163,7 +163,7 @@ describe('prompts', () => {
   });
 
   it('names the product in one place', () => {
-    expect(BRAND).toBe('Assistant');
+    expect(BRAND).toBe('My Assistant');
     expect(BRAND_SCHEME).toBe('assistant');
   });
 });

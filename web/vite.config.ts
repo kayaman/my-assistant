@@ -5,8 +5,8 @@ import { type ManifestOptions, VitePWA, type VitePWAOptions } from 'vite-plugin-
 export const manifest: Partial<ManifestOptions> = {
   // A stable identity for the installed app, whatever start_url becomes.
   id: '/',
-  name: 'Assistant',
-  short_name: 'Assistant',
+  name: 'My Assistant',
+  short_name: 'My Assistant',
   description: 'Your reusable prompts, with their files, ready to fill in and send to Claude.',
   start_url: '/',
   scope: '/',
@@ -25,7 +25,7 @@ export const manifest: Partial<ManifestOptions> = {
       purpose: 'maskable',
     },
   ],
-  // M9: "Share to Assistant" from other apps (Android) opens /share, which saves an Inbox note.
+  // M9: "Share to My Assistant" from other apps (Android) opens /share, which saves an Inbox note.
   // M9 + share files: Android shares text, links and files as a multipart POST. The site is
   // static, so public/share-target-sw.js (imported into the service worker) takes it in.
   share_target: {

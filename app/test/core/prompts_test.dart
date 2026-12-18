@@ -134,6 +134,6 @@ void main() {
   });
 
   test('names the product in one place', () {
-    expect(brand, 'Assistant');
+    expect(brand, 'My Assistant');
   });
 }
