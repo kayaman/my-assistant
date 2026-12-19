@@ -16,6 +16,7 @@ import {
 } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { type NoteMeta, placeholderKind } from '@notes/core';
+import { t } from '../i18n';
 import { parseWikilink } from '../links';
 import { safeHref } from '../safeHref';
 
@@ -55,7 +56,7 @@ class WikiChip extends WidgetType {
     el.className = this.exists ? 'cm-wikilink' : 'cm-wikilink cm-wikilink-missing';
     el.textContent = alias ?? (heading ? `${target} › ${heading}` : target);
     el.dataset.target = this.raw;
-    el.title = this.exists ? `Open “${target}”` : `Create “${target}”`;
+    el.title = this.exists ? t('note.link.open', { target }) : t('note.link.create', { target });
     return el;
   }
   ignoreEvent() {
@@ -92,7 +93,10 @@ class CheckboxWidget extends WidgetType {
     el.className = this.checked ? 'cm-lp-task cm-lp-task-done' : 'cm-lp-task';
     el.setAttribute('role', 'checkbox');
     el.setAttribute('aria-checked', String(this.checked));
-    el.setAttribute('aria-label', this.checked ? 'Mark task not done' : 'Mark task done');
+    el.setAttribute(
+      'aria-label',
+      this.checked ? t('note.task.markUndone') : t('note.task.markDone'),
+    );
     return el;
   }
   ignoreEvent() {
@@ -284,7 +288,10 @@ function build(view: EditorView, ctx: LinkContextRef): DecorationSet {
       Decoration.mark(
         href
           ? { class: 'cm-lp-link', attributes: { 'data-href': href, title: href } }
-          : { class: 'cm-lp-link-blocked', attributes: { title: `Link not opened: ${raw}` } },
+          : {
+              class: 'cm-lp-link-blocked',
+              attributes: { title: t('note.link.blocked', { url: raw }) },
+            },
       ).range(open.to, close.from),
     );
     if (!isActive(node.from)) {

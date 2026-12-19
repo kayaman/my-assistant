@@ -6,6 +6,7 @@
  */
 import type { FileMeta, TreeFile } from '@notes/core';
 import { NotFoundError, PathTakenError } from '../api';
+import { t } from '../i18n';
 
 export function mergeFiles(
   treeFiles: readonly TreeFile[] | undefined,
@@ -37,7 +38,7 @@ export function fileFolders(files: readonly { folder: string }[]): string[] {
   );
 }
 
-export const folderLabel = (folder: string) => folder || 'Library root';
+export const folderLabel = (folder: string) => folder || t('note.file.libraryRoot');
 
 /** The folder of a note path ('' at the root). */
 export const noteFolderOf = (path: string | undefined) =>
@@ -46,11 +47,11 @@ export const noteFolderOf = (path: string | undefined) =>
 /** What a refused move (PATCH files/{id}) means for the user. */
 export function moveErrorText(e: unknown, name: string, folder: string): string {
   if (e instanceof PathTakenError) {
-    const where = folder ? `“${folder}”` : 'The library root';
-    return `${where} already has a file named “${name}”.`;
+    const where = folder ? `“${folder}”` : t('note.file.libraryRootWhere');
+    return t('note.file.taken', { where, name });
   }
   if (e instanceof NotFoundError && e.code === 'folder_not_found') {
-    return `The folder “${folder}” no longer exists.`;
+    return t('note.file.folderGone', { folder });
   }
   return e instanceof Error ? e.message : String(e);
 }

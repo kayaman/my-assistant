@@ -2,8 +2,9 @@ import { filterSkills, isSkillPath, MAX_SKILLS, type SkillRow, type Tree } from 
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '../api';
+import { useT } from '../i18n';
 import type { SyncEngine } from '../offline/sync';
-import { OFFLINE_HINT } from '../offline/ui';
+import { offlineHint } from '../offline/ui';
 import { Icon } from '../ui/Icon';
 import { loadSkillRows } from './skillRows';
 
@@ -20,68 +21,65 @@ export type SkillLibraryProps = {
   onDownload: (row: SkillRow) => void;
 };
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
 /**
  * The vault's skills (Skills/<dir>/SKILL.md), like the prompt library: a filter, one row per
  * skill with its description and file count, a warning chip when Claude would refuse its
  * frontmatter, and a download for Claude. Pure: the rows come from SkillLibraryView.
  */
 export function SkillLibrary(p: SkillLibraryProps) {
+  const { t, tn, tx } = useT();
   const [query, setQuery] = useState('');
   const shown = p.rows ? filterSkills(p.rows, query) : [];
   const total = p.rows?.length ?? 0;
   return (
     <section className="view-page prompt-library skill-library" aria-labelledby="skills-h">
       <header className="view-head">
-        <h1 id="skills-h">Skills</h1>
+        <h1 id="skills-h">{t('dialogs.skills.heading')}</h1>
         {total > 0 && (
           <input
             type="search"
             className="prompt-filter"
-            aria-label="Filter skills"
-            placeholder="Filter skills…"
+            aria-label={t('dialogs.skills.filter')}
+            placeholder={t('dialogs.skills.filterPlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         )}
         {p.canEdit && total > 0 && (
           <button type="button" className="btn btn-primary" onClick={p.onNewSkill}>
-            New skill
+            {t('dialogs.skills.new')}
           </button>
         )}
       </header>
       {total > 0 && (
         <p className="view-intro">
-          {plural(total, 'skill')} in {p.vaultName}. Claude uses one when your request matches its
-          description; download one to upload it to Claude.
-          {total > MAX_SKILLS && ` Claude sees the first ${MAX_SKILLS}.`}
+          {t('dialogs.skills.intro', {
+            count: tn('dialogs.skills.count', total),
+            library: p.vaultName,
+          })}
+          {total > MAX_SKILLS && t('dialogs.prompts.first', { n: MAX_SKILLS })}
         </p>
       )}
       {p.error ? (
         <p className="panel-note" role="alert">
-          Couldn’t load the skills. {String(p.error)}
+          {t('dialogs.skills.loadFailed', { error: String(p.error) })}
         </p>
       ) : !p.rows ? (
-        <p className="panel-note">Loading…</p>
+        <p className="panel-note">{t('common.loading')}</p>
       ) : total === 0 ? (
         <div className="prompt-empty">
-          <h2>{p.canEdit ? 'Make your first skill' : 'No skills here yet'}</h2>
-          <p>
-            A skill teaches Claude one kind of task: a <code>SKILL.md</code> with a name, a
-            description of when to use it, and the steps. Notes and files in its folder come with
-            it. Claude finds it through the connector, or download it and upload it to Claude.
-          </p>
+          <h2>{p.canEdit ? t('dialogs.skills.emptyEditor') : t('dialogs.skills.emptyViewer')}</h2>
+          <p>{tx('dialogs.skills.emptyText', { file: <code>SKILL.md</code> })}</p>
           {p.canEdit && (
             <div className="empty-actions">
               <button type="button" className="btn btn-primary" onClick={p.onNewSkill}>
-                New skill
+                {t('dialogs.skills.new')}
               </button>
             </div>
           )}
         </div>
       ) : shown.length === 0 ? (
-        <p className="view-empty">No skill matches “{query}”.</p>
+        <p className="view-empty">{t('dialogs.skills.noMatch', { query })}</p>
       ) : (
         <ul className="prompt-rows">
           {shown.map((r) => (
@@ -94,12 +92,13 @@ export function SkillLibrary(p: SkillLibraryProps) {
                     {r.dir !== r.name && <small> {r.dir}</small>}
                   </span>
                   <span className="prompt-row-desc">
-                    {r.loaded ? r.description : p.offline ? 'Not on this device yet.' : '…'}
+                    {r.loaded ? r.description : p.offline ? t('dialogs.prompts.notOnDevice') : '…'}
                   </span>
                   {r.problems.length > 0 && (
                     <span className="prompt-chips">
                       <span className="skill-warning" title={r.problems.join(' ')}>
-                        Needs fixing<span className="sr-only">: {r.problems.join(' ')}</span>
+                        {t('dialogs.skills.needsFixing')}
+                        <span className="sr-only">: {r.problems.join(' ')}</span>
                       </span>
                     </span>
                   )}
@@ -107,15 +106,15 @@ export function SkillLibrary(p: SkillLibraryProps) {
                 {r.files > 0 && (
                   <span className="prompt-row-files">
                     <Icon name="paperclip" size={14} />
-                    {plural(r.files, 'file')}
+                    {tn('dialogs.prompts.files', r.files)}
                   </span>
                 )}
               </button>
               <button
                 type="button"
                 className="icon-btn skill-download"
-                aria-label={`Download ${r.name} for Claude (.zip)`}
-                title={p.offline ? OFFLINE_HINT : 'Download for Claude (.zip)'}
+                aria-label={t('dialogs.skills.downloadAria', { name: r.name })}
+                title={p.offline ? offlineHint() : t('dialogs.skills.download')}
                 disabled={p.offline}
                 onClick={() => p.onDownload(r)}
               >

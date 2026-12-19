@@ -9,6 +9,7 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '../api';
+import { useT } from '../i18n';
 import type { SyncEngine } from '../offline/sync';
 import { Icon } from '../ui/Icon';
 import { loadPromptRows } from './promptRows';
@@ -29,80 +30,78 @@ export type PromptLibraryProps = {
   newButton?: boolean;
 };
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
 /** The vault's prompts: its home screen. Pure: the rows come from PromptLibraryView. */
 export function PromptLibrary(p: PromptLibraryProps) {
+  const { t, tn, tx } = useT();
   const [query, setQuery] = useState('');
   const shown = p.rows ? filterPrompts(p.rows, query) : [];
   const total = p.rows?.length ?? 0;
   return (
     <section className="view-page prompt-library" aria-labelledby="prompts-h">
       <header className="view-head">
-        <h1 id="prompts-h">Prompts</h1>
+        <h1 id="prompts-h">{t('dialogs.prompts.heading')}</h1>
         {total > 0 && (
           <input
             type="search"
             className="prompt-filter"
-            aria-label="Filter prompts"
-            placeholder="Filter prompts…"
+            aria-label={t('dialogs.prompts.filter')}
+            placeholder={t('dialogs.prompts.filterPlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         )}
         {p.canEdit && total > 0 && p.newButton !== false && (
           <button type="button" className="btn btn-primary" onClick={p.onNewPrompt}>
-            New prompt
+            {t('dialogs.prompts.new')}
           </button>
         )}
       </header>
       {total > 0 && (
         <p className="view-intro">
-          {plural(total, 'prompt')} in {p.vaultName}. Open one to fill it in and send it to Claude,
-          or ask Claude to run it by name.
-          {total > MAX_PROMPTS && ` Claude sees the first ${MAX_PROMPTS}.`}
+          {t('dialogs.prompts.intro', {
+            count: tn('dialogs.prompts.count', total),
+            library: p.vaultName,
+          })}
+          {total > MAX_PROMPTS && t('dialogs.prompts.first', { n: MAX_PROMPTS })}
         </p>
       )}
       {p.error ? (
         <p className="panel-note" role="alert">
-          Couldn’t load the prompts. {String(p.error)}
+          {t('dialogs.prompts.loadFailed', { error: String(p.error) })}
         </p>
       ) : !p.rows ? (
-        <p className="panel-note">Loading…</p>
+        <p className="panel-note">{t('common.loading')}</p>
       ) : total === 0 ? (
         <div className="prompt-empty">
-          <h2>{p.canEdit ? 'Write your first prompt' : 'No prompts here yet'}</h2>
-          <p>
-            A prompt is something you ask Claude again and again. Words in double braces, like{' '}
-            <code>{'{{topic}}'}</code>, become fields you fill in each time; files you drop in
-            travel with it.
-          </p>
+          <h2>{p.canEdit ? t('dialogs.prompts.emptyEditor') : t('dialogs.prompts.emptyViewer')}</h2>
+          <p>{tx('dialogs.prompts.emptyText', { code: <code>{'{{topic}}'}</code> })}</p>
           <div className="empty-actions">
             {p.canEdit && (
               <button type="button" className="btn btn-primary" onClick={p.onNewPrompt}>
-                New prompt
+                {t('dialogs.prompts.new')}
               </button>
             )}
             {p.noteCount > 0 && (
               <button type="button" className="btn" onClick={p.onGoToNote}>
-                Go to a note
+                {t('dialogs.prompts.goToNote')}
               </button>
             )}
           </div>
           <figure className="prompt-example">
-            <figcaption>For example</figcaption>
-            <span className="prompt-row-title">Explain simply</span>
+            <figcaption>{t('dialogs.prompts.example')}</figcaption>
+            <span className="prompt-row-title">{t('dialogs.prompts.exampleTitle')}</span>
             <p>
-              Explain <span className="prompt-example-blank">{'{{topic}}'}</span> to me as if I’m
-              new to it, in under 200 words, with one everyday example.
+              {tx('dialogs.prompts.exampleText', {
+                topic: <span className="prompt-example-blank">{'{{topic}}'}</span>,
+              })}
             </p>
           </figure>
           {p.noteCount > 0 && (
-            <p className="prompt-notes">{plural(p.noteCount, 'note')} in this library.</p>
+            <p className="prompt-notes">{tn('dialogs.prompts.notes', p.noteCount)}</p>
           )}
         </div>
       ) : shown.length === 0 ? (
-        <p className="view-empty">No prompt matches “{query}”.</p>
+        <p className="view-empty">{t('dialogs.prompts.noMatch', { query })}</p>
       ) : (
         <ul className="prompt-rows">
           {shown.map((r) => (
@@ -115,7 +114,7 @@ export function PromptLibrary(p: PromptLibraryProps) {
                     {r.folder && <small> {r.folder}</small>}
                   </span>
                   <span className="prompt-row-desc">
-                    {r.loaded ? r.description : p.offline ? 'Not on this device yet.' : '…'}
+                    {r.loaded ? r.description : p.offline ? t('dialogs.prompts.notOnDevice') : '…'}
                   </span>
                   {r.args.length > 0 && (
                     <span className="prompt-chips">
@@ -130,7 +129,7 @@ export function PromptLibrary(p: PromptLibraryProps) {
                 {r.files.length > 0 && (
                   <span className="prompt-row-files">
                     <Icon name="paperclip" size={14} />
-                    {plural(r.files.length, 'file')}
+                    {tn('dialogs.prompts.files', r.files.length)}
                   </span>
                 )}
               </button>

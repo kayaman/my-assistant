@@ -3,26 +3,34 @@
  * its Share menu. This says how, in the words Safari itself uses.
  */
 import { BRAND } from '@notes/core';
+import { useT } from '../i18n';
 import { Modal } from '../ui/Modal';
 
 export function InstallIosDialog({ onClose }: { onClose: () => void }) {
+  const { t, tx } = useT();
   return (
-    <Modal title={`Install ${BRAND} on this device`} onClose={onClose}>
+    <Modal title={t('dialogs.installIos.title', { brand: BRAND })} onClose={onClose}>
       <ol className="install-steps">
         <li>
-          Tap <strong>Share</strong> in Safari’s toolbar (the square with an arrow pointing up).
+          {tx('dialogs.installIos.1', {
+            share: <strong>{t('dialogs.installIos.share')}</strong>,
+          })}
         </li>
         <li>
-          Scroll down and tap <strong>Add to Home Screen</strong>.
+          {tx('dialogs.installIos.2', {
+            add: <strong>{t('dialogs.installIos.addHome')}</strong>,
+          })}
         </li>
         <li>
-          Tap <strong>Add</strong>. {BRAND} then opens from its icon, full screen, and works
-          offline.
+          {tx('dialogs.installIos.3', {
+            add: <strong>{t('dialogs.installIos.add')}</strong>,
+            brand: BRAND,
+          })}
         </li>
       </ol>
       <div className="modal-actions">
         <button type="button" className="btn btn-primary" onClick={onClose}>
-          Done
+          {t('common.done')}
         </button>
       </div>
     </Modal>

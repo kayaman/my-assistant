@@ -34,6 +34,7 @@ describe('MCP connection approval', () => {
     expect(res.isError).toBe(true);
     expect(res.text).toMatch(/approv/i);
     expect(res.text).toMatch(/Settings → Claude connections/);
+    expect(res.text).toContain('Configurações → Conexões do Claude');
     expect(conn('jti-new')).toMatchObject({ status: 'pending', createdAt: T0.toISOString() });
   });
 

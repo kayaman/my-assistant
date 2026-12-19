@@ -4,6 +4,7 @@
  * trashing need the server.
  */
 import type { TreeFile } from '@notes/core';
+import { t } from '../i18n';
 import { onlineOnly } from '../offline/ui';
 import type { MenuItem } from '../ui/Menu';
 
@@ -16,16 +17,17 @@ export function fileMenuItems(
 ): MenuItem[] {
   const away = s.offline && !s.held;
   const items: MenuItem[] = [
-    onlineOnly({ label: 'Open', onSelect: () => a.open(file) }, away),
-    onlineOnly({ label: 'Download', onSelect: () => a.download(file) }, away),
+    onlineOnly({ label: t('common.open'), onSelect: () => a.open(file) }, away),
+    onlineOnly({ label: t('note.file.download'), onSelect: () => a.download(file) }, away),
   ];
-  if (s.canShare) items.push(onlineOnly({ label: 'Share…', onSelect: () => a.share(file) }, away));
+  if (s.canShare)
+    items.push(onlineOnly({ label: t('note.share'), onSelect: () => a.share(file) }, away));
   if (s.canEdit) {
     items.push(
       { separator: true },
-      onlineOnly({ label: 'Move to folder…', onSelect: () => a.move(file) }, s.offline),
+      onlineOnly({ label: t('note.file.moveToFolder'), onSelect: () => a.move(file) }, s.offline),
       onlineOnly(
-        { label: 'Move to trash', danger: true, onSelect: () => a.trash(file) },
+        { label: t('note.file.moveToTrash'), danger: true, onSelect: () => a.trash(file) },
         s.offline,
       ),
     );

@@ -4,13 +4,14 @@
  */
 import type { Trail } from '@notes/core';
 import { useEffect, useRef } from 'react';
+import { useT } from '../../i18n';
 import { Icon } from '../../ui/Icon';
 
 export function TrailStrip({
   trail,
   title,
   menuOpen,
-  emptyLabel = 'Home',
+  emptyLabel,
   onMenu,
   onSearch,
   onActivate,
@@ -27,6 +28,7 @@ export function TrailStrip({
   /** Shown only when given (a note is open). */
   onBack?: () => void;
 }) {
+  const { t } = useT();
   const activeRef = useRef<HTMLButtonElement>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when the active pill or the trail changes
   useEffect(() => {
@@ -35,22 +37,27 @@ export function TrailStrip({
   return (
     <header className="strip">
       {onBack && (
-        <button type="button" className="icon-btn strip-btn" aria-label="Back" onClick={onBack}>
+        <button
+          type="button"
+          className="icon-btn strip-btn"
+          aria-label={t('common.back')}
+          onClick={onBack}
+        >
           <Icon name="back" size={20} />
         </button>
       )}
       <button
         type="button"
         className="icon-btn strip-btn"
-        aria-label="Folders"
+        aria-label={t('note.rail.folders')}
         aria-expanded={menuOpen}
         onClick={onMenu}
       >
         <Icon name="menu" size={20} />
       </button>
-      <nav className="strip-pills" aria-label="Trail">
+      <nav className="strip-pills" aria-label={t('note.strip.trail')}>
         {trail.ids.length === 0 ? (
-          <span className="strip-empty">{emptyLabel}</span>
+          <span className="strip-empty">{emptyLabel ?? t('note.rail.home')}</span>
         ) : (
           <ol>
             {trail.ids.map((id, i) => {
@@ -76,7 +83,7 @@ export function TrailStrip({
       <button
         type="button"
         className="icon-btn strip-btn"
-        aria-label="Go to or do anything"
+        aria-label={t('note.rail.anything')}
         onClick={onSearch}
       >
         <Icon name="search" size={20} />

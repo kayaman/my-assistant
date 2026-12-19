@@ -7,6 +7,7 @@ import { clearDeletedOnDevice, deletedOnDevice, onDeletedOnOtherTab } from './ac
 import { AccountDeletedError, ApiError, api } from './api';
 import { appleSignInEnabled, signIn, signOut, signOutLocally, userManager } from './auth';
 import { Gate } from './Gate';
+import { t } from './i18n';
 import { Landing } from './Landing';
 import { browserOffline, isNetworkError } from './offline/net';
 import { loadMe, wipeUserOffline } from './offline/session';
@@ -41,10 +42,7 @@ async function me(account: string): Promise<State> {
     if (e instanceof AccountDeletedError) return { kind: 'deleted' };
     if (e instanceof ApiError) return { kind: 'error', message: `GET /api/me → ${e.status}` };
     if (isNetworkError(e)) {
-      return {
-        kind: 'error',
-        message: 'You’re offline, and this device has no copy of your notes yet.',
-      };
+      return { kind: 'error', message: t('landing.gate.offline') };
     }
     throw e;
   }

@@ -6,6 +6,7 @@ import type { Extension } from '@codemirror/state';
 import { useQuery } from '@tanstack/react-query';
 import { Editor } from '../../editor/Editor';
 import type { LinkContext } from '../../editor/livePreview';
+import { useT } from '../../i18n';
 import type { SyncEngine } from '../../offline/sync';
 
 export const noteViewKey = (vaultId: string | undefined, noteId?: string) =>
@@ -26,6 +27,7 @@ export function ReadView({
   linksKey: unknown;
   extensions?: Extension[];
 }) {
+  const { t } = useT();
   const q = useQuery({
     queryKey: noteViewKey(vaultId, noteId),
     queryFn: () => sync.loadNote(vaultId, noteId),
@@ -34,9 +36,9 @@ export function ReadView({
   if (q.isError) {
     return (
       <div className="pane-message" role="alert">
-        <h2>Couldn’t open this note</h2>
+        <h2>{t('note.read.openFailed')}</h2>
         <button type="button" className="btn" onClick={() => q.refetch()}>
-          Try again
+          {t('common.retry')}
         </button>
       </div>
     );
@@ -45,7 +47,7 @@ export function ReadView({
   if (!note) {
     return (
       <div className="note-loading" aria-busy="true">
-        <span className="sr-only">Loading note…</span>
+        <span className="sr-only">{t('note.pane.loading')}</span>
       </div>
     );
   }
@@ -59,7 +61,7 @@ export function ReadView({
         links={links}
         linksKey={linksKey}
         onChange={() => {}}
-        label={`Note text: ${note.title}`}
+        label={t('note.pane.textLabel', { title: note.title })}
         extensions={extensions}
       />
     </article>

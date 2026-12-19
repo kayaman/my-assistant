@@ -13,13 +13,15 @@ import {
   linkPreview,
   type PreviewRequest,
 } from '../editor/linkPreview';
+import { t } from '../i18n';
 import { parseWikilink } from '../links';
 import { LinkPreviewCard, PREVIEW_CHARS, type PreviewContent } from './LinkPreviewCard';
 import { PeekSheet } from './PeekSheet';
 
 /** How long the card waits for the mouse to move from the link into it. */
 export const LEAVE_GRACE = 150;
-export const NOT_OFFLINE = 'This note isn’t available offline yet.';
+/** Read at use time, so it follows the language. */
+export const notOfflineText = (): string => t('workspace.preview.notOffline');
 
 /**
  * A note's text for a preview: the copy on this device first (works offline), else the API.
@@ -35,7 +37,7 @@ export async function loadPreviewBody(
 ): Promise<string> {
   const local = await src.readLocal?.(id).catch(() => undefined);
   if (local !== undefined) return local;
-  if (src.offline || !src.fetchRemote) throw new Error(NOT_OFFLINE);
+  if (src.offline || !src.fetchRemote) throw new Error(notOfflineText());
   return src.fetchRemote(id);
 }
 
@@ -95,7 +97,7 @@ export function useLinkInteractions(opts: LinkInteractionOptions): {
       })
       .catch((e: unknown) => {
         if (seq.current !== n) return;
-        const error = e instanceof Error && e.message ? e.message : NOT_OFFLINE;
+        const error = e instanceof Error && e.message ? e.message : notOfflineText();
         setShown({ via, req, content: { kind: 'note', title: meta.title, error } });
       });
   }, []);

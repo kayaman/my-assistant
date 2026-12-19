@@ -1,7 +1,8 @@
 import type { McpConnection } from '@notes/core';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useState } from 'react';
 import { type Api, ApiError, api } from '../api';
-import { OFFLINE_HINT } from '../offline/ui';
+import { type MessageKey, type PluralKey, t, tn, tx, useT } from '../i18n';
+import { offlineHint } from '../offline/ui';
 import { copyText } from './PublishDialog';
 
 /** The notes MCP server and its pre-registered public OAuth client (stack outputs). */
@@ -32,6 +33,26 @@ export type CopyKey = 'url' | 'clientId' | 'command';
 const row = { display: 'flex', gap: '0.5rem' } as const;
 const grow = { flex: 1, minWidth: 0 } as const;
 
+const WEB_STEPS: MessageKey[] = [
+  'dialogs.connect.web.1',
+  'dialogs.connect.web.2',
+  'dialogs.connect.web.3',
+  'dialogs.connect.web.4',
+];
+const GPT_STEPS: MessageKey[] = [
+  'dialogs.connect.gpt.1',
+  'dialogs.connect.gpt.2',
+  'dialogs.connect.gpt.3',
+  'dialogs.connect.gpt.4',
+];
+const ASK: MessageKey[] = [
+  'dialogs.connect.ask.1',
+  'dialogs.connect.ask.2',
+  'dialogs.connect.ask.3',
+  'dialogs.connect.ask.4',
+  'dialogs.connect.ask.5',
+];
+
 /** Stateless: the copy result comes back in through `status`. */
 export function ConnectClaudeView({
   config,
@@ -47,18 +68,14 @@ export function ConnectClaudeView({
   /** Rendered at the end of the section (the connections list). */
   children?: ReactNode;
 }) {
+  // No hooks: tests call this as a plain function. ConnectClaude re-renders it on a language change.
   const command = claudeCodeCommand(config);
-  const copyButton = (key: CopyKey, text: string, what: string) => (
-    <button
-      type="button"
-      className="btn"
-      aria-label={`Copy ${what}`}
-      onClick={() => onCopy(key, text)}
-    >
-      {status?.ok && status.key === key ? 'Copied' : 'Copy'}
+  const copyButton = (key: CopyKey, text: string, aria: string) => (
+    <button type="button" className="btn" aria-label={aria} onClick={() => onCopy(key, text)}>
+      {status?.ok && status.key === key ? t('common.copied') : t('common.copy')}
     </button>
   );
-  const field = (key: CopyKey, label: string, value: string, what: string) => (
+  const field = (key: CopyKey, label: string, value: string, aria: string) => (
     <div className="field">
       <label htmlFor={ids[key]}>{label}</label>
       <div style={row}>
@@ -70,81 +87,53 @@ export function ConnectClaudeView({
           style={grow}
           onFocus={(e) => e.currentTarget.select()}
         />
-        {copyButton(key, value, what)}
+        {copyButton(key, value, aria)}
       </div>
     </div>
   );
 
   return (
     <section className="settings-section" aria-labelledby="set-claude">
-      <h3 id="set-claude">Connect Claude</h3>
-      <p className="field-hint">
-        Connect an AI assistant to this app once, and it can use every library you belong to: run
-        your saved prompts, follow your skills, and search, read, create and update notes, tasks and
-        attachments. It can’t delete anything or change who a library is shared with.
-      </p>
-      {field('url', 'Server URL', config.url, 'server URL')}
-      {field('clientId', 'Client ID', config.clientId, 'client ID')}
+      <h3 id="set-claude">{t('dialogs.connect.heading')}</h3>
+      <p className="field-hint">{t('dialogs.connect.intro')}</p>
+      {field('url', t('dialogs.connect.serverUrl'), config.url, t('dialogs.connect.copyUrl'))}
+      {field(
+        'clientId',
+        t('dialogs.connect.clientId'),
+        config.clientId,
+        t('dialogs.connect.copyClientId'),
+      )}
 
-      <h4>Claude on the web, desktop and mobile</h4>
+      <h4>{t('dialogs.connect.web.heading')}</h4>
       <ol className="connect-steps">
-        <li>
-          On claude.ai, open Settings → Connectors → Add custom connector. Name it My Assistant and
-          paste the server URL.
-        </li>
-        <li>
-          Open Advanced settings, paste the client ID and leave the client secret empty. Add it.
-        </li>
-        <li>Choose Connect and sign in with the same account you use here.</li>
-        <li>
-          The connector then works in the Claude desktop and mobile apps too. In a chat, turn it on
-          from the tools menu if it isn’t already.
-        </li>
+        {WEB_STEPS.map((k) => (
+          <li key={k}>{t(k)}</li>
+        ))}
       </ol>
 
       <h4>Claude Code</h4>
-      {field('command', 'Claude Code', command, 'Claude Code command')}
-      <p className="field-hint">
-        Run this in a terminal, then run <code>/mcp</code> in Claude Code, pick assistant and sign
-        in.
-      </p>
+      {field('command', 'Claude Code', command, t('dialogs.connect.copyCommand'))}
+      <p className="field-hint">{tx('dialogs.connect.code.hint', { mcp: <code>/mcp</code> })}</p>
 
       <h4>ChatGPT</h4>
       <ol className="connect-steps">
-        <li>
-          ChatGPT needs a plan with developer mode (Plus, Pro, Business or Enterprise). Turn it on
-          under Settings → Apps &amp; Connectors → Advanced settings → Developer mode.
-        </li>
-        <li>
-          Choose Create (or Add app), name it My Assistant, paste the server URL as the MCP server
-          URL and pick OAuth as the authentication.
-        </li>
-        <li>
-          In the OAuth settings, paste the client ID and leave the client secret empty. ChatGPT
-          shows the redirect URI it will use: the server must accept it, so send it to whoever runs
-          this app if signing in fails with a redirect error.
-        </li>
-        <li>Create it, sign in, and in a chat turn the app on from the + menu (Developer mode).</li>
+        {GPT_STEPS.map((k) => (
+          <li key={k}>{t(k)}</li>
+        ))}
       </ol>
 
-      <h4>Approve the connection</h4>
-      <p className="field-hint">
-        The first time Claude uses your prompts, approve the connection under Claude connections
-        below. Claude asks you to sign in again about once a month; approve that new connection too.
-        ChatGPT connections show up in the same list.
-      </p>
+      <h4>{t('dialogs.connect.approve.heading')}</h4>
+      <p className="field-hint">{t('dialogs.connect.approve.hint')}</p>
 
-      <h4>What to ask</h4>
+      <h4>{t('dialogs.connect.ask.heading')}</h4>
       <ul className="connect-examples">
-        <li>“What prompts do I have?”</li>
-        <li>“Run my apply prompt” or just “prompt apply”</li>
-        <li>“Use my cover-letters skill for this job”</li>
-        <li>“Save this as a prompt called weekly review”</li>
-        <li>“Add this to today’s note” · “What tasks are open in Jobs?”</li>
+        {ASK.map((k) => (
+          <li key={k}>{t(k)}</li>
+        ))}
       </ul>
       {status && !status.ok && (
         <p className="field-error" role="alert">
-          Couldn’t copy. Select the text and copy it.
+          {t('dialogs.connect.copyFailed')}
         </p>
       )}
       {children}
@@ -152,10 +141,10 @@ export function ConnectClaudeView({
   );
 }
 
-const UNITS: [number, string][] = [
-  [86_400_000, 'day'],
-  [3_600_000, 'hour'],
-  [60_000, 'minute'],
+const UNITS: [number, PluralKey][] = [
+  [86_400_000, 'dialogs.connect.daysAgo'],
+  [3_600_000, 'dialogs.connect.hoursAgo'],
+  [60_000, 'dialogs.connect.minutesAgo'],
 ];
 
 /** "just now", "5 minutes ago", "1 hour ago", "3 days ago". */
@@ -163,33 +152,45 @@ export function relativeTime(iso: string, now: Date = new Date()): string {
   const ms = now.getTime() - Date.parse(iso);
   for (const [size, unit] of UNITS) {
     const n = Math.floor(ms / size);
-    if (n >= 1) return `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+    if (n >= 1) return tn(unit, n);
   }
-  return 'just now';
+  return t('dialogs.connect.justNow');
 }
 
 /** What went wrong with an approve / revoke, for the user. */
 export function connectionErrorText(err: unknown): string {
   const code = err instanceof ApiError ? err.code : undefined;
   if (code === 'connection_expired') {
-    return 'This request expired. Use Claude again to make a new one, then approve it.';
+    return t('dialogs.connect.err.expired');
   }
-  if (code === 'connection_state') return 'This connection changed meanwhile. The list is updated.';
-  if (code === 'connection_not_found') return 'This connection no longer exists.';
-  return 'Couldn’t update the connection. Try again.';
+  if (code === 'connection_state') return t('dialogs.connect.err.state');
+  if (code === 'connection_not_found') return t('dialogs.connect.err.notFound');
+  return t('dialogs.connect.err.other');
 }
 
 function summary(c: McpConnection, now: Date): { state: string; when: string } {
   if (c.status === 'pending') {
-    return { state: 'Waiting for approval', when: `Requested ${relativeTime(c.createdAt, now)}` };
+    return {
+      state: t('dialogs.connect.state.pending'),
+      when: t('dialogs.connect.requested', { when: relativeTime(c.createdAt, now) }),
+    };
   }
   if (c.status === 'revoked') {
-    return { state: 'Revoked', when: `Revoked ${relativeTime(c.revokedAt ?? c.createdAt, now)}` };
+    return {
+      state: t('dialogs.connect.state.revoked'),
+      when: t('dialogs.connect.revokedWhen', {
+        when: relativeTime(c.revokedAt ?? c.createdAt, now),
+      }),
+    };
   }
-  const approved = `Approved ${relativeTime(c.approvedAt ?? c.createdAt, now)}`;
+  const approved = t('dialogs.connect.approvedWhen', {
+    when: relativeTime(c.approvedAt ?? c.createdAt, now),
+  });
   return {
-    state: 'Approved',
-    when: c.lastUsedAt ? `${approved} · Last used ${relativeTime(c.lastUsedAt, now)}` : approved,
+    state: t('dialogs.connect.state.approved'),
+    when: c.lastUsedAt
+      ? t('dialogs.connect.lastUsed', { approved, when: relativeTime(c.lastUsedAt, now) })
+      : approved,
   };
 }
 
@@ -230,28 +231,26 @@ export function ClaudeConnectionsView({
   onApprove: (id: string) => void;
   onRevoke: (id: string) => void;
 }) {
-  const title = offline ? OFFLINE_HINT : undefined;
+  // No hooks (called as a plain function in tests); ClaudeConnections re-renders on a language change.
+  const title = offline ? offlineHint() : undefined;
   return (
     <div className="mcp-connections">
       <div style={itemStyle}>
-        <h4 style={{ margin: 0, flex: 1 }}>Claude connections</h4>
+        <h4 style={{ margin: 0, flex: 1 }}>{t('dialogs.connect.list.heading')}</h4>
         <button
           type="button"
           className="btn"
-          aria-label="Refresh Claude connections"
+          aria-label={t('dialogs.connect.list.refreshAria')}
           disabled={offline}
           title={title}
           onClick={onRefresh}
         >
-          Refresh
+          {t('dialogs.connect.list.refresh')}
         </button>
       </div>
-      <p className="field-hint">
-        Approve a connection only if you just connected Claude yourself. Revoke any you don’t
-        recognise.
-      </p>
-      {connections === undefined && !error && <p className="field-hint">Loading…</p>}
-      {connections?.length === 0 && <p className="field-hint">No Claude connections yet.</p>}
+      <p className="field-hint">{t('dialogs.connect.list.hint')}</p>
+      {connections === undefined && !error && <p className="field-hint">{t('common.loading')}</p>}
+      {connections?.length === 0 && <p className="field-hint">{t('dialogs.connect.list.empty')}</p>}
       {connections && connections.length > 0 && (
         <ul style={listStyle}>
           {connections.map((c) => {
@@ -259,8 +258,10 @@ export function ClaudeConnectionsView({
             const busy = offline || busyId === c.id;
             const what =
               c.status === 'pending'
-                ? `connection requested ${relativeTime(c.createdAt, now)}`
-                : `connection approved ${relativeTime(c.approvedAt ?? c.createdAt, now)}`;
+                ? t('dialogs.connect.what.requested', { when: relativeTime(c.createdAt, now) })
+                : t('dialogs.connect.what.approved', {
+                    when: relativeTime(c.approvedAt ?? c.createdAt, now),
+                  });
             return (
               <li key={c.id} style={itemStyle}>
                 <span style={{ flex: 1, minWidth: '12rem' }}>
@@ -272,24 +273,24 @@ export function ClaudeConnectionsView({
                   <button
                     type="button"
                     className="btn btn-primary"
-                    aria-label={`Approve ${what}`}
+                    aria-label={t('dialogs.connect.approveAria', { what })}
                     disabled={busy}
                     title={title}
                     onClick={() => onApprove(c.id)}
                   >
-                    Approve
+                    {t('dialogs.connect.approve')}
                   </button>
                 )}
                 {c.status !== 'revoked' && (
                   <button
                     type="button"
                     className="btn"
-                    aria-label={`Revoke ${what}`}
+                    aria-label={t('dialogs.connect.revokeAria', { what })}
                     disabled={busy}
                     title={title}
                     onClick={() => onRevoke(c.id)}
                   >
-                    Revoke
+                    {t('dialogs.connect.revoke')}
                   </button>
                 )}
               </li>
@@ -315,6 +316,7 @@ export function ClaudeConnections({
   /** Defaults to the app-wide client (the dev mock swaps it before the app renders). */
   client?: Api;
 }) {
+  useT(); // re-render the list on a language change
   const [connections, setConnections] = useState<McpConnection[]>();
   const [error, setError] = useState<string>();
   const [busyId, setBusyId] = useState<string>();
@@ -325,7 +327,7 @@ export function ClaudeConnections({
       setConnections((await cl.mcpConnections()).connections);
       setError(undefined);
     } catch {
-      setError('Couldn’t load the Claude connections. Try Refresh.');
+      setError(t('dialogs.connect.err.load'));
     }
   }, [cl]);
 
@@ -371,6 +373,7 @@ export function ConnectClaude({
   offline?: boolean;
   copy?: (text: string) => Promise<boolean>;
 }) {
+  useT(); // re-render the view on a language change
   const [status, setStatus] = useState<{ key: CopyKey; ok: boolean }>();
   const base = useId();
   const ids = { url: `${base}-url`, clientId: `${base}-client`, command: `${base}-command` };

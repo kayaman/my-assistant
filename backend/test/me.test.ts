@@ -17,7 +17,10 @@ vi.mock('../src/repo/users', () => ({
   bootstrapUser: vi.fn(),
 }));
 vi.mock('../src/db/guards', () => ({ isDeleted: vi.fn() }));
-vi.mock('../src/repo/starter', () => ({ seedStarterPrompt: vi.fn() }));
+vi.mock('../src/repo/starter', async (orig) => ({
+  starterLocale: (await orig<typeof import('../src/repo/starter')>()).starterLocale,
+  seedStarterPrompt: vi.fn(),
+}));
 const users = await import('../src/repo/users');
 const guards = await import('../src/db/guards');
 const starter = await import('../src/repo/starter');
@@ -81,7 +84,17 @@ describe('GET /api/me', () => {
       emailVerified: true,
       name: 'Marco',
     });
-    expect(starter.seedStarterPrompt).toHaveBeenCalledWith(me);
+    expect(starter.seedStarterPrompt).toHaveBeenCalledWith(me, 'en');
+  });
+
+  it('seeds the starter prompt in the language the web app asks for', async () => {
+    vi.mocked(users.getProfile).mockResolvedValue(null);
+    vi.mocked(users.bootstrapUser).mockResolvedValue(me);
+    cognito.on(AdminGetUserCommand).resolves({ UserAttributes: [] });
+    await handler({ ...event, queryStringParameters: { locale: 'pt-BR' } } as typeof event);
+    expect(starter.seedStarterPrompt).toHaveBeenCalledWith(me, 'pt-BR');
+    await handler({ ...event, queryStringParameters: { locale: 'fr' } } as typeof event);
+    expect(starter.seedStarterPrompt).toHaveBeenLastCalledWith(me, 'en');
   });
 
   it('a starter prompt that fails does not fail the first sign-in', async () => {

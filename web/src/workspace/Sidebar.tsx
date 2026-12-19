@@ -12,8 +12,9 @@ import {
 import { type ReactNode, useMemo, useState } from 'react';
 import { formatBytes } from '../files/upload';
 import { dropRule, type MoveItem } from '../folderMove';
+import { t, useT } from '../i18n';
 import type { PinState } from '../offline/attachments';
-import { OFFLINE_HINT, onlineOnly } from '../offline/ui';
+import { offlineHint, onlineOnly } from '../offline/ui';
 import type { VaultView, View } from '../route';
 import { SharedBadge } from '../sharing/SharedBadge';
 import { buildTree, type TreeNode } from '../tree';
@@ -101,21 +102,23 @@ export type FolderPin = { state: PinState; size: number; onToggle: () => void };
 
 /** The "Keep attachments offline" toggle of a folder's menu (or the vault menu). */
 export function pinItem(pin: FolderPin, what: 'folder' | 'vault' = 'folder'): MenuItem {
-  const label = what === 'vault' ? 'Keep all attachments offline' : 'Keep attachments offline';
+  const label = what === 'vault' ? t('sidebar.pin.keepAll') : t('sidebar.pin.keep');
   const { state } = pin;
   if (state.pinned && state.via !== undefined) {
     return {
       label,
       checked: true,
       disabled: true,
-      hint: state.via ? `Kept with “${state.via}”` : 'Kept with the whole library',
+      hint: state.via
+        ? t('sidebar.pin.keptWith', { name: state.via })
+        : t('sidebar.pin.keptWithLibrary'),
       onSelect: pin.onToggle,
     };
   }
   return {
     label,
     checked: state.pinned,
-    hint: pin.size > 0 ? formatBytes(pin.size) : 'No attachments yet',
+    hint: pin.size > 0 ? formatBytes(pin.size) : t('sidebar.pin.none'),
     onSelect: pin.onToggle,
   };
 }
@@ -134,8 +137,6 @@ export type FolderEdit = {
   busy?: boolean;
 };
 
-export const FOLDER_MOVE_BUSY = 'Another folder is being moved';
-
 /**
  * The tree's per-folder menu. `onSkillZip`: the folder is a skill (`Skills/<dir>` holding a
  * SKILL.md), downloaded for Claude.
@@ -149,29 +150,49 @@ export function folderMenuItems(
   onSkillZip?: (path: string) => void,
 ): MenuItem[] {
   const waits = <T extends object>(item: T) =>
-    edit?.busy && !offline ? { ...item, disabled: true as const, hint: FOLDER_MOVE_BUSY } : item;
+    edit?.busy && !offline
+      ? { ...item, disabled: true as const, hint: t('sidebar.folder.moveBusy') }
+      : item;
   const structure: MenuItem[] = edit
     ? [
         ...(edit.onNewNote
-          ? [{ label: 'New note here', onSelect: () => edit.onNewNote?.(path) }]
+          ? [{ label: t('sidebar.folder.newNoteHere'), onSelect: () => edit.onNewNote?.(path) }]
           : []),
         ...(edit.onUpload
-          ? [onlineOnly({ label: 'Upload here…', onSelect: () => edit.onUpload?.(path) }, offline)]
+          ? [
+              onlineOnly(
+                { label: t('sidebar.folder.uploadHere'), onSelect: () => edit.onUpload?.(path) },
+                offline,
+              ),
+            ]
           : []),
         waits(
-          onlineOnly({ label: 'Rename folder…', onSelect: () => edit.onRename(path) }, offline),
+          onlineOnly(
+            { label: t('sidebar.folder.rename'), onSelect: () => edit.onRename(path) },
+            offline,
+          ),
         ),
-        waits(onlineOnly({ label: 'Move to folder…', onSelect: () => edit.onMove(path) }, offline)),
+        waits(
+          onlineOnly(
+            { label: t('sidebar.moveToFolder'), onSelect: () => edit.onMove(path) },
+            offline,
+          ),
+        ),
       ]
     : [];
   const download: MenuItem[] = [
     ...(onDownload
-      ? [onlineOnly({ label: 'Download folder (.zip)', onSelect: () => onDownload(path) }, offline)]
+      ? [
+          onlineOnly(
+            { label: t('sidebar.folder.download'), onSelect: () => onDownload(path) },
+            offline,
+          ),
+        ]
       : []),
     ...(onSkillZip
       ? [
           onlineOnly(
-            { label: 'Download for Claude (.zip)', onSelect: () => onSkillZip(path) },
+            { label: t('sidebar.folder.downloadSkill'), onSelect: () => onSkillZip(path) },
             offline,
           ),
         ]
@@ -187,7 +208,11 @@ export function folderMenuItems(
           { separator: true as const },
           waits(
             onlineOnly(
-              { label: 'Delete folder…', danger: true, onSelect: () => edit.onDelete?.(path) },
+              {
+                label: t('sidebar.folder.delete'),
+                danger: true,
+                onSelect: () => edit.onDelete?.(path),
+              },
               offline && !edit.empty,
             ),
           ),
@@ -332,27 +357,35 @@ export function vaultMenuItems(
   const { vault } = props;
   const offline = !!props.offline;
   return [
-    { heading: 'Switch library' },
+    { heading: t('sidebar.library.switch') },
     ...props.vaults.map((v) => ({
       label: v.name,
-      hint: v.role === 'owner' ? undefined : v.role,
+      hint: v.role === 'owner' ? undefined : t(`sidebar.role.${v.role}`),
       current: v.id === vault?.id,
       onSelect: () => props.onSwitchVault(v.id),
     })),
     { separator: true },
     ...(vault && props.onShare
-      ? [onlineOnly({ label: 'Share…', onSelect: props.onShare }, offline)]
+      ? [onlineOnly({ label: t('sidebar.library.share'), onSelect: props.onShare }, offline)]
       : []),
-    onlineOnly({ label: 'New library…', onSelect: props.onNewVault }, offline),
+    onlineOnly({ label: t('sidebar.library.new'), onSelect: props.onNewVault }, offline),
     ...(vault?.role === 'owner'
-      ? [onlineOnly({ label: `Rename “${vault.name}”…`, onSelect: props.onRenameVault }, offline)]
+      ? [
+          onlineOnly(
+            {
+              label: t('sidebar.library.rename', { name: vault.name }),
+              onSelect: props.onRenameVault,
+            },
+            offline,
+          ),
+        ]
       : []),
     ...(vault && (props.onExport || props.onImport) ? [{ separator: true as const }] : []),
     ...(vault && props.onExport
-      ? [onlineOnly({ label: 'Export as .zip…', onSelect: props.onExport }, offline)]
+      ? [onlineOnly({ label: t('sidebar.library.export'), onSelect: props.onExport }, offline)]
       : []),
     ...(vault && props.onImport
-      ? [onlineOnly({ label: 'Import a .zip…', onSelect: props.onImport }, offline)]
+      ? [onlineOnly({ label: t('sidebar.importZip'), onSelect: props.onImport }, offline)]
       : []),
     ...(vault && props.pinFor
       ? [{ separator: true as const }, pinItem(props.pinFor(''), 'vault')]
@@ -382,24 +415,33 @@ export function newMenuItems(o: {
   onDaily?: () => void;
   onUpload?: (folder: string) => void;
 }): MenuItem[] {
-  const where = o.folder ? ` in “${o.folder}”` : '';
   return [
-    { label: 'Note', hint: where ? where.trim() : undefined, onSelect: () => o.onNote(o.folder) },
-    { label: 'Prompt', onSelect: o.onPrompt },
-    ...(o.onSkill ? [{ label: 'Skill', onSelect: o.onSkill }] : []),
-    ...(o.onDaily ? [{ label: 'Today’s note', onSelect: o.onDaily }] : []),
+    {
+      label: t('sidebar.new.note'),
+      hint: o.folder ? t('sidebar.new.in', { folder: o.folder }) : undefined,
+      onSelect: () => o.onNote(o.folder),
+    },
+    { label: t('sidebar.new.prompt'), onSelect: o.onPrompt },
+    ...(o.onSkill ? [{ label: t('sidebar.new.skill'), onSelect: o.onSkill }] : []),
+    ...(o.onDaily ? [{ label: t('sidebar.todaysNote'), onSelect: o.onDaily }] : []),
     { separator: true as const },
-    { label: 'Folder…', onSelect: () => o.onFolder(o.folder) },
+    { label: t('sidebar.new.folder'), onSelect: () => o.onFolder(o.folder) },
     ...(o.onUpload
-      ? [onlineOnly({ label: 'Upload files…', onSelect: () => o.onUpload?.(o.folder) }, o.offline)]
+      ? [
+          onlineOnly(
+            { label: t('sidebar.new.upload'), onSelect: () => o.onUpload?.(o.folder) },
+            o.offline,
+          ),
+        ]
       : []),
   ];
 }
 
 export function Sidebar(props: Props) {
+  const { tx } = useT();
   const { vault, tree, tagFilter } = props;
   const offline = !!props.offline;
-  const offlineAttrs = offline ? { disabled: true, title: OFFLINE_HINT } : {};
+  const offlineAttrs = offline ? { disabled: true, title: offlineHint() } : {};
   const hideFeatures = !!props.hideFeatureFolders && !tagFilter;
   const nodes = useMemo(() => {
     const all = tree ? buildTree(tree.folders, tree.notes, tagFilter, tree.files) : [];
@@ -443,7 +485,7 @@ export function Sidebar(props: Props) {
   return (
     <nav
       className="sidebar"
-      aria-label="Library"
+      aria-label={t('sidebar.label')}
       // A file dragged in but dropped off every folder row is ignored, not opened in this tab.
       onDragOver={(e) => {
         if (!isFileDrag(e)) return;
@@ -456,11 +498,11 @@ export function Sidebar(props: Props) {
     >
       <div className="sidebar-head">
         <Menu
-          label="Libraries"
+          label={t('sidebar.libraries')}
           buttonClassName="vault-switch"
           button={
             <>
-              <span className="vault-name">{vault?.name ?? 'No library'}</span>
+              <span className="vault-name">{vault?.name ?? t('sidebar.noLibrary')}</span>
               {vault && <SharedBadge vault={vault} />}
               <Icon name="chevron" size={14} />
             </>
@@ -471,7 +513,7 @@ export function Sidebar(props: Props) {
           type="button"
           className="icon-btn only-narrow"
           onClick={props.onClose}
-          aria-label="Close sidebar"
+          aria-label={t('sidebar.close')}
         >
           <Icon name="close" />
         </button>
@@ -480,11 +522,11 @@ export function Sidebar(props: Props) {
       {vault && props.canEdit && (
         <div className="sidebar-actions">
           <Menu
-            label="New"
+            label={t('sidebar.new')}
             buttonClassName="btn btn-primary sidebar-new"
             button={
               <>
-                <Icon name="plus" /> New
+                <Icon name="plus" /> {t('sidebar.new')}
               </>
             }
             items={newMenuItems({
@@ -502,7 +544,7 @@ export function Sidebar(props: Props) {
       )}
 
       {vault && (
-        <ul className="sidebar-nav" aria-label="Views">
+        <ul className="sidebar-nav" aria-label={t('sidebar.views')}>
           {props.onHome && (
             <li>
               <button
@@ -511,7 +553,7 @@ export function Sidebar(props: Props) {
                 aria-current={props.atHome ? 'page' : undefined}
                 onClick={props.onHome}
               >
-                <Icon name="home" /> Home
+                <Icon name="home" /> {t('sidebar.home')}
               </button>
             </li>
           )}
@@ -523,7 +565,7 @@ export function Sidebar(props: Props) {
                 aria-current={props.view === 'prompts' ? 'page' : undefined}
                 onClick={() => props.onView?.('prompts')}
               >
-                <Icon name="prompt" /> Prompts
+                <Icon name="prompt" /> {t('sidebar.prompts')}
               </button>
             </li>
           )}
@@ -535,7 +577,7 @@ export function Sidebar(props: Props) {
                 aria-current={props.view === 'skills' ? 'page' : undefined}
                 onClick={() => props.onView?.('skills')}
               >
-                <Icon name="skill" /> Skills
+                <Icon name="skill" /> {t('sidebar.skills')}
               </button>
             </li>
           )}
@@ -549,7 +591,7 @@ export function Sidebar(props: Props) {
                   {...offlineAttrs}
                   onClick={() => props.onView?.('tasks')}
                 >
-                  <Icon name="check" /> Tasks
+                  <Icon name="check" /> {t('sidebar.tasks')}
                 </button>
               </li>
               <li>
@@ -560,7 +602,7 @@ export function Sidebar(props: Props) {
                   {...offlineAttrs}
                   onClick={() => props.onView?.('trash')}
                 >
-                  <Icon name="trash" /> Trash
+                  <Icon name="trash" /> {t('sidebar.trash')}
                 </button>
               </li>
             </>
@@ -572,7 +614,7 @@ export function Sidebar(props: Props) {
         {!tagFilter && props.pinned && props.pinned.length > 0 && (
           <NoteSection
             id="pins-h"
-            title="Pinned"
+            title={t('sidebar.pinned')}
             notes={props.pinned}
             open={pinsOpen}
             onToggle={() => setPinsOpen((o) => !o)}
@@ -583,7 +625,7 @@ export function Sidebar(props: Props) {
         {!tagFilter && props.recent && props.recent.length > 0 && (
           <NoteSection
             id="recent-h"
-            title="Recent"
+            title={t('sidebar.recent')}
             notes={props.recent}
             open={recentOpen}
             onToggle={() => setRecentOpen((o) => !o)}
@@ -593,13 +635,11 @@ export function Sidebar(props: Props) {
         )}
         {tagFilter && (
           <div className="filter-chip" role="status">
-            <span>
-              Showing <strong>#{tagFilter}</strong>
-            </span>
+            <span>{tx('sidebar.filter.showing', { tag: <strong>#{tagFilter}</strong> })}</span>
             <button
               type="button"
               className="icon-btn"
-              aria-label={`Clear the #${tagFilter} filter`}
+              aria-label={t('sidebar.filter.clear', { tag: tagFilter })}
               onClick={() => props.onTag(undefined)}
             >
               <Icon name="close" size={14} />
@@ -608,28 +648,28 @@ export function Sidebar(props: Props) {
         )}
         {props.treeError ? (
           <p className="sidebar-note" role="alert">
-            Couldn't load the notes: {String(props.treeError)}
+            {t('sidebar.loadError', { error: String(props.treeError) })}
           </p>
         ) : !tree ? (
           <div className="tree-skeleton" aria-busy="true">
-            <span className="sr-only">Loading notes…</span>
+            <span className="sr-only">{t('sidebar.loadingNotes')}</span>
             <i />
             <i />
             <i />
           </div>
         ) : nodes.length === 0 && !tagFilter ? (
           <div className="sidebar-empty">
-            <p>No notes yet.</p>
+            <p>{t('sidebar.noNotesYet')}</p>
             {props.canEdit && (
               <button type="button" className="btn" onClick={() => props.onNewNote('')}>
-                <Icon name="notePlus" /> New note
+                <Icon name="notePlus" /> {t('sidebar.newNote')}
               </button>
             )}
           </div>
         ) : (
           <>
-            {hideFeatures && <h2 className="sidebar-section-title">Notes</h2>}
-            <ul className="tree" aria-label="Notes and folders">
+            {hideFeatures && <h2 className="sidebar-section-title">{t('sidebar.notes')}</h2>}
+            <ul className="tree" aria-label={t('sidebar.tree')}>
               {nodes.map((n) => (
                 <TreeItem
                   key={n.path}
@@ -660,7 +700,7 @@ export function Sidebar(props: Props) {
             aria-hidden="true"
             {...dnd.target('')}
           >
-            Move to the library root
+            {t('sidebar.rootDrop')}
           </div>
         )}
 
@@ -673,7 +713,7 @@ export function Sidebar(props: Props) {
                 aria-expanded={tagsOpen}
                 onClick={() => setTagsOpen((o) => !o)}
               >
-                <Icon name="chevron" size={12} /> Tags
+                <Icon name="chevron" size={12} /> {t('sidebar.tags')}
               </button>
             </h2>
             {tagsOpen && (
@@ -821,7 +861,7 @@ function TreeItem({
         {noteMenu ? (
           <span className="row-more note-actions">
             <Menu
-              label={`Actions for note ${node.name}`}
+              label={t('sidebar.noteActions', { name: node.name })}
               button={<Icon name="more" size={14} />}
               items={noteMenu(node.note)}
               align="end"
@@ -831,9 +871,11 @@ function TreeItem({
           edit && (
             <span className="row-more note-actions">
               <Menu
-                label={`Actions for note ${node.name}`}
+                label={t('sidebar.noteActions', { name: node.name })}
                 button={<Icon name="more" size={14} />}
-                items={[{ label: 'Move to folder…', onSelect: () => edit.onMoveItem(item) }]}
+                items={[
+                  { label: t('sidebar.moveToFolder'), onSelect: () => edit.onMoveItem(item) },
+                ]}
                 align="end"
               />
             </span>
@@ -880,7 +922,7 @@ function TreeItem({
           className="tree-toggle"
           aria-expanded={open}
           onClick={() => toggle(node.path, !open)}
-          aria-label={`Folder ${node.name}`}
+          aria-label={t('sidebar.folderToggle', { name: node.name })}
         >
           <Icon name="chevron" size={12} />
           <span className="tree-label" aria-hidden="true">
@@ -893,8 +935,8 @@ function TreeItem({
               <button
                 type="button"
                 className="icon-btn"
-                aria-label={`Upload files to ${node.name}`}
-                title={offline ? OFFLINE_HINT : 'Upload files here'}
+                aria-label={t('sidebar.uploadTo', { name: node.name })}
+                title={offline ? offlineHint() : t('sidebar.uploadHereTitle')}
                 disabled={offline}
                 onClick={() => edit.onUpload?.(node.path)}
               >
@@ -904,8 +946,8 @@ function TreeItem({
             <button
               type="button"
               className="icon-btn"
-              aria-label={`New note in ${node.name}`}
-              title="New note here"
+              aria-label={t('sidebar.newNoteIn', { name: node.name })}
+              title={t('sidebar.folder.newNoteHere')}
               onClick={() => onNewNote(node.path)}
             >
               <Icon name="plus" size={14} />
@@ -915,7 +957,7 @@ function TreeItem({
         {menuItems.length > 0 && (
           <span className="row-more">
             <Menu
-              label={`Actions for folder ${node.name}`}
+              label={t('sidebar.folderActions', { name: node.name })}
               button={<Icon name="more" size={14} />}
               items={menuItems}
               align="end"
@@ -949,10 +991,10 @@ function TreeItem({
       )}
       {open && node.children.length === 0 && (
         <p className="tree-empty" style={{ '--depth': depth + 1 } as React.CSSProperties}>
-          <span>Empty folder</span>
+          <span>{t('sidebar.emptyFolder')}</span>
           {canEdit && (
             <button type="button" className="link-btn" onClick={() => onNewNote(node.path)}>
-              New note here
+              {t('sidebar.folder.newNoteHere')}
             </button>
           )}
           {edit?.onUpload && (
@@ -960,10 +1002,10 @@ function TreeItem({
               type="button"
               className="link-btn"
               disabled={offline}
-              title={offline ? OFFLINE_HINT : undefined}
+              title={offline ? offlineHint() : undefined}
               onClick={() => edit.onUpload?.(node.path)}
             >
-              Upload files
+              {t('sidebar.uploadFiles')}
             </button>
           )}
         </p>
@@ -1013,12 +1055,15 @@ function FileRow({
         type="button"
         className={held?.has(file.id) ? 'tree-row file kept' : 'tree-row file'}
         style={indent}
-        aria-label={`Attachment ${file.name}`}
+        aria-label={t('sidebar.file.label', { name: file.name })}
         disabled={unavailable || !onOpen}
         title={
           unavailable
-            ? OFFLINE_HINT
-            : `${file.name}, ${formatBytes(file.size)}${held?.has(file.id) ? ', kept offline' : ''}`
+            ? offlineHint()
+            : t(held?.has(file.id) ? 'sidebar.file.titleKept' : 'sidebar.file.title', {
+                name: file.name,
+                size: formatBytes(file.size),
+              })
         }
         onClick={() => onOpen?.(file)}
       >
@@ -1028,7 +1073,7 @@ function FileRow({
       {menu && (
         <span className="row-more note-actions">
           <Menu
-            label={`Actions for attachment ${file.name}`}
+            label={t('sidebar.fileActions', { name: file.name })}
             button={<Icon name="more" size={14} />}
             items={menu(file)}
             align="end"

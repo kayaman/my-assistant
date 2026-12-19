@@ -11,6 +11,7 @@
 import type { Role } from '@notes/core';
 import { roleAtLeast } from '@notes/core';
 import { fuzzyScore } from './fuzzy';
+import { type MessageKey, t } from './i18n';
 import { needsServerFor } from './offline/ui';
 import type { ThemeMode } from './theme';
 
@@ -80,7 +81,8 @@ export type CommandContext = CommandCallbacks & {
 
 export type Command = {
   id: string;
-  label: string | ((ctx: CommandContext) => string);
+  /** A catalog key, or a function of the context; resolved when the commands are built. */
+  label: MessageKey | ((ctx: CommandContext) => string);
   group: CommandGroup;
   /** CodeMirror-style key spec: `Mod-E`, `Mod-Alt-D`, `Mod-.`, `?`. */
   shortcut?: string;
@@ -113,9 +115,9 @@ const noteOnline = (c: CommandContext) => hasNote(c) && !needsServerFor(c.offlin
 /** Rename, move and trash: editors, offline too, but not on a note with a refused change. */
 const noteEdit = (c: CommandContext) => hasNote(c) && canEdit(c) && !c.blocked;
 
-const theme = (mode: ThemeMode, label: string): Command => ({
+const theme = (mode: ThemeMode): Command => ({
   id: `theme:${mode}`,
-  label: `Theme: ${label}`,
+  label: `sidebar.cmd.theme.${mode}`,
   group: 'App',
   keywords: ['appearance', 'colour', 'color', mode === 'system' ? 'auto' : 'mode'],
   needs: 'setTheme',
@@ -126,7 +128,7 @@ const theme = (mode: ThemeMode, label: string): Command => ({
 export const COMMANDS: readonly Command[] = [
   {
     id: 'newNote',
-    label: 'New note',
+    label: 'sidebar.newNote',
     group: 'Create',
     keywords: ['create', 'add'],
     needs: 'newNote',
@@ -135,7 +137,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'newPrompt',
-    label: 'New prompt',
+    label: 'sidebar.newPrompt',
     group: 'Create',
     keywords: ['create', 'add', 'template', 'saved prompt'],
     needs: 'newPrompt',
@@ -144,7 +146,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'newSkill',
-    label: 'New skill',
+    label: 'sidebar.newSkill',
     group: 'Create',
     keywords: ['create', 'add', 'claude', 'agent skill', 'SKILL.md'],
     needs: 'newSkill',
@@ -153,7 +155,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'newFolder',
-    label: 'New folder…',
+    label: 'sidebar.cmd.newFolder',
     group: 'Create',
     keywords: ['create', 'directory'],
     needs: 'newFolder',
@@ -162,7 +164,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'daily',
-    label: 'Daily note',
+    label: 'sidebar.cmd.daily',
     group: 'Create',
     shortcut: 'Mod-Alt-D',
     keywords: ['today', 'journal'],
@@ -172,7 +174,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'rename',
-    label: 'Rename note…',
+    label: 'sidebar.cmd.rename',
     group: 'Note',
     keywords: ['title', 'move'],
     needs: 'rename',
@@ -181,7 +183,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'moveTo',
-    label: 'Move to folder…',
+    label: 'sidebar.moveToFolder',
     group: 'Note',
     needs: 'moveTo',
     when: noteEdit,
@@ -189,7 +191,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'pin',
-    label: (c) => (c.pinned ? 'Unpin note' : 'Pin note'),
+    label: (c) => (c.pinned ? t('sidebar.cmd.unpin') : t('sidebar.cmd.pin')),
     group: 'Note',
     keywords: ['favourite', 'favorite', 'sidebar'],
     needs: 'togglePin',
@@ -198,7 +200,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'trash',
-    label: 'Move note to trash',
+    label: 'sidebar.cmd.trash',
     group: 'Note',
     keywords: ['delete', 'remove'],
     needs: 'trash',
@@ -207,7 +209,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'read',
-    label: 'Read mode',
+    label: 'sidebar.cmd.read',
     group: 'View',
     shortcut: 'Mod-E',
     keywords: ['preview', 'reading', 'edit'],
@@ -217,7 +219,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'focus',
-    label: 'Focus mode',
+    label: 'sidebar.cmd.focus',
     group: 'View',
     shortcut: 'Mod-.',
     keywords: ['zen', 'distraction'],
@@ -227,7 +229,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'openBeside',
-    label: 'Open link beside…',
+    label: 'sidebar.cmd.openBeside',
     group: 'View',
     keywords: ['column', 'split', 'wikilink'],
     needs: 'openBeside',
@@ -236,7 +238,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'goToHeading',
-    label: 'Go to heading…',
+    label: 'sidebar.cmd.goToHeading',
     group: 'View',
     keywords: ['outline', 'section', 'jump'],
     needs: 'goToHeading',
@@ -245,7 +247,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'closeColumn',
-    label: 'Close column',
+    label: 'sidebar.cmd.closeColumn',
     group: 'View',
     shortcut: 'Mod-W',
     needs: 'closeColumn',
@@ -255,7 +257,7 @@ export const COMMANDS: readonly Command[] = [
   {
     id: 'keepOffline',
     label: (c) =>
-      c.keptOffline?.pinned ? 'Stop keeping attachments offline' : 'Keep attachments offline',
+      c.keptOffline?.pinned ? t('sidebar.cmd.stopKeepOffline') : t('sidebar.pin.keep'),
     group: 'Note',
     keywords: ['download', 'files', 'folder'],
     needs: 'toggleKeptOffline',
@@ -266,7 +268,11 @@ export const COMMANDS: readonly Command[] = [
   {
     id: 'publish',
     label: (c) =>
-      !c.published ? 'Publish to web…' : canEdit(c) ? 'Unpublish…' : 'Published link…',
+      !c.published
+        ? t('sidebar.cmd.publish')
+        : canEdit(c)
+          ? t('sidebar.cmd.unpublish')
+          : t('sidebar.cmd.published'),
     group: 'Note',
     keywords: ['public', 'link', 'share'],
     needs: 'publish',
@@ -275,7 +281,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'shareNote',
-    label: 'Share note…',
+    label: 'sidebar.cmd.shareNote',
     group: 'Note',
     keywords: ['send', 'copy', 'markdown'],
     needs: 'shareNote',
@@ -284,7 +290,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'history',
-    label: 'Version history',
+    label: 'sidebar.cmd.history',
     group: 'Note',
     keywords: ['versions', 'restore', 'undo'],
     needs: 'history',
@@ -293,7 +299,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'searchText',
-    label: 'Search in notes',
+    label: 'sidebar.searchInNotes',
     group: 'Library',
     shortcut: 'Mod-Shift-F',
     keywords: ['find', 'full text'],
@@ -303,7 +309,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'skills',
-    label: 'Skills',
+    label: 'sidebar.skills',
     group: 'Library',
     keywords: ['claude', 'agent skills', 'SKILL.md', 'download for claude'],
     needs: 'skills',
@@ -312,7 +318,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'shareVault',
-    label: 'Share library…',
+    label: 'sidebar.cmd.shareLibrary',
     group: 'Library',
     keywords: ['members', 'invite'],
     needs: 'shareVault',
@@ -321,7 +327,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'exportVault',
-    label: 'Export library (.zip)…',
+    label: 'sidebar.cmd.exportLibrary',
     group: 'Library',
     keywords: ['download', 'backup'],
     needs: 'exportVault',
@@ -330,7 +336,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'importVault',
-    label: 'Import a .zip…',
+    label: 'sidebar.importZip',
     group: 'Library',
     keywords: ['upload', 'obsidian'],
     needs: 'importVault',
@@ -339,18 +345,18 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'switchVault',
-    label: 'Switch library…',
+    label: 'sidebar.cmd.switchLibrary',
     group: 'Library',
     needs: 'switchVault',
     when: (c) => (c.vaultCount ?? 0) > 1,
     run: (c) => c.switchVault?.(),
   },
-  theme('light', 'light'),
-  theme('dark', 'dark'),
-  theme('system', 'system'),
+  theme('light'),
+  theme('dark'),
+  theme('system'),
   {
     id: 'settings',
-    label: 'Settings',
+    label: 'sidebar.cmd.settings',
     group: 'App',
     keywords: ['preferences', 'options', 'accent'],
     needs: 'settings',
@@ -358,7 +364,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'installApp',
-    label: 'Install app',
+    label: 'sidebar.cmd.installApp',
     group: 'App',
     keywords: ['pwa', 'home screen', 'desktop', 'offline'],
     needs: 'installApp',
@@ -366,7 +372,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     id: 'shortcuts',
-    label: 'Show keyboard shortcuts',
+    label: 'sidebar.cmd.shortcuts',
     group: 'App',
     shortcut: '?',
     keywords: ['keys', 'help', 'hotkeys'],
@@ -383,7 +389,7 @@ export function buildCommands(ctx: CommandContext): ReadyCommand[] {
     if (c.when && !c.when(ctx)) continue;
     out.push({
       id: c.id,
-      label: typeof c.label === 'function' ? c.label(ctx) : c.label,
+      label: typeof c.label === 'function' ? c.label(ctx) : t(c.label),
       group: c.group,
       shortcut: c.shortcut,
       shortcutLabel: c.shortcut ? shortcutLabel(c.shortcut, ctx.platform) : undefined,
@@ -462,9 +468,9 @@ export function matchesShortcut(e: KeyboardEvent, spec: string, platform: Platfo
   return e.key === key;
 }
 
-/** Shortcuts that are not palette commands, for the shortcuts dialog. */
-export const OTHER_SHORTCUTS: readonly { label: string; shortcut: string }[] = [
-  { label: 'Go to or do anything', shortcut: 'Mod-K' },
-  { label: 'Save now', shortcut: 'Mod-S' },
-  { label: 'Follow the link at the cursor', shortcut: 'Mod-Enter' },
+/** Shortcuts that are not palette commands, for the shortcuts dialog (labels are catalog keys). */
+export const OTHER_SHORTCUTS: readonly { label: MessageKey; shortcut: string }[] = [
+  { label: 'sidebar.shortcuts.goAnywhere', shortcut: 'Mod-K' },
+  { label: 'sidebar.shortcuts.saveNow', shortcut: 'Mod-S' },
+  { label: 'sidebar.shortcuts.followLink', shortcut: 'Mod-Enter' },
 ];

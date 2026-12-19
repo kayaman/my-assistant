@@ -8,8 +8,14 @@ import { resolveConflict } from '../conflict';
 import { clearDraft, type Draft, draftOnOpen, stashDraft, takeDraft } from '../drafts';
 import { Editor, type EditorHandle } from '../editor/Editor';
 import type { LinkContext } from '../editor/livePreview';
+import { t, useT } from '../i18n';
 import type { Failure } from '../offline/store';
-import { BLOCKED_MESSAGE, NotAvailableOffline, type SyncEngine } from '../offline/sync';
+import {
+  BLOCKED_MESSAGE,
+  blockedMessage,
+  NotAvailableOffline,
+  type SyncEngine,
+} from '../offline/sync';
 import { remoteUpdate } from '../offline/ui';
 import { dirname } from '../tree';
 import { Modal } from '../ui/Modal';
@@ -62,6 +68,7 @@ type Session = {
 
 export function NotePane(props: Props) {
   const { vaultId, noteId, readOnly, sync } = props;
+  const { locale } = useT();
   const latest = useRef(props);
   latest.current = props;
 
@@ -261,16 +268,16 @@ export function NotePane(props: Props) {
 
   async function moveTo(newPath: string): Promise<string | undefined> {
     const saver = saverRef.current;
-    if (!saver) return 'The note is still loading.';
+    if (!saver) return t('note.pane.stillLoading');
     await saver.flush();
-    if (saver.state.status === 'conflict') return 'Resolve the save conflict first.';
+    if (saver.state.status === 'conflict') return t('note.pane.resolveConflictFirst');
     const body = saver.text;
     try {
       // M11a: through the sync engine; offline (or with text still queued) it's queued and
       // the tree shows the new path at once.
       const r = await sync.move(vaultId, noteId, saver.state.version, newPath);
       if (r.kind === 'conflict') {
-        return 'This note was changed on another device. Reopen it, then try again.';
+        return t('note.pane.changedElsewhere');
       }
       if (r.kind === 'moved') {
         saver.setVersion(r.meta.version, body);
@@ -280,18 +287,18 @@ export function NotePane(props: Props) {
       return undefined;
     } catch (e) {
       if (e instanceof PathTakenError)
-        return `There’s already a note at “${newPath.replace(/\.md$/, '')}”.`;
-      if (e instanceof Error && e.message === BLOCKED_MESSAGE) return BLOCKED_MESSAGE;
-      return e instanceof Error ? `Couldn't rename: ${e.message}` : String(e);
+        return t('note.pane.pathTaken', { path: newPath.replace(/\.md$/, '') });
+      if (e instanceof Error && e.message === BLOCKED_MESSAGE) return blockedMessage();
+      return e instanceof Error ? t('note.pane.renameFailed', { error: e.message }) : String(e);
     }
   }
 
   async function restore(version: number): Promise<string | undefined> {
     const saver = saverRef.current;
-    if (!saver) return 'The note is still loading.';
+    if (!saver) return t('note.pane.stillLoading');
     await saver.flush();
     const r = await api.restore(vaultId, noteId, saver.state.version, { version });
-    if (r.kind === 'conflict') return 'This note changed meanwhile. Reopen it, then restore.';
+    if (r.kind === 'conflict') return t('note.pane.restoreConflict');
     latest.current.onMeta(r.meta);
     replaceWith(await api.getNote(vaultId, noteId));
     return undefined;
@@ -352,14 +359,10 @@ export function NotePane(props: Props) {
     const offlineMiss = q.error instanceof NotAvailableOffline;
     return (
       <div className="pane-message" role="alert">
-        <h2>{offlineMiss ? 'Not available offline yet' : "Couldn't open this note"}</h2>
-        <p>
-          {offlineMiss
-            ? 'This note hasn’t been downloaded to this device. It will be once you’re back online.'
-            : String(q.error)}
-        </p>
+        <h2>{offlineMiss ? t('note.pane.offlineMissTitle') : t('note.pane.openFailedTitle')}</h2>
+        <p>{offlineMiss ? t('note.pane.offlineMissText') : String(q.error)}</p>
         <button type="button" className="btn" onClick={() => q.refetch()}>
-          Try again
+          {t('common.retry')}
         </button>
       </div>
     );
@@ -367,7 +370,7 @@ export function NotePane(props: Props) {
   if (!session) {
     return (
       <div className="note-loading" aria-busy="true">
-        <span className="sr-only">Loading note…</span>
+        <span className="sr-only">{t('note.pane.loading')}</span>
       </div>
     );
   }
@@ -378,7 +381,7 @@ export function NotePane(props: Props) {
         key={`${session.key}:${path}`}
         path={path}
         readOnly={readOnly}
-        locked={failures.length > 0 ? BLOCKED_MESSAGE : undefined}
+        locked={failures.length > 0 ? blockedMessage() : undefined}
         autoFocus={props.focusTitle}
         onCommit={(title) => moveTo(dirname(path) ? `${dirname(path)}/${title}.md` : `${title}.md`)}
       />
@@ -386,11 +389,11 @@ export function NotePane(props: Props) {
         <div className="conflict-banner" role="status">
           <span>
             {recoveredAt
-              ? `Recovered unsaved changes from ${new Date(recoveredAt).toLocaleString()}. They aren't saved yet.`
-              : "This note has a save conflict. Your changes aren't saved yet."}
+              ? t('note.pane.recovered', { when: new Date(recoveredAt).toLocaleString(locale) })
+              : t('note.pane.conflictBanner')}
           </span>
           <button type="button" className="btn btn-small" onClick={() => setConflictOpen(true)}>
-            Resolve
+            {t('note.pane.resolve')}
           </button>
         </div>
       )}
@@ -399,10 +402,10 @@ export function NotePane(props: Props) {
           <span>{failureText(failures.at(-1)?.failed)}</span>
           <span className="banner-actions">
             <button type="button" className="btn btn-small" onClick={copyFailedText}>
-              {copied ? 'Copied' : 'Copy text'}
+              {copied ? t('common.copied') : t('note.pane.copyText')}
             </button>
             <button type="button" className="btn btn-small" onClick={discardFailed}>
-              Discard
+              {t('note.pane.discard')}
             </button>
           </span>
         </div>
@@ -423,7 +426,7 @@ export function NotePane(props: Props) {
             h.goToLine(line);
           }
         }}
-        label={`Note text: ${session.note.title}`}
+        label={t('note.pane.textLabel', { title: session.note.title })}
         extensions={props.editorExtensions}
       />
       {conflict && conflictOpen && (
@@ -449,11 +452,11 @@ export function NotePane(props: Props) {
 export function failureText(f: Failure | undefined): string {
   const why =
     f?.status === 403
-      ? 'you can no longer edit this library'
+      ? t('note.failure.forbidden')
       : f?.status === 413
-        ? 'the note got too large'
-        : `the server refused them (${f?.code ?? 'error'})`;
-  return `Changes made offline couldn’t sync: ${why}. Copy the text to keep it, or discard it.`;
+        ? t('note.failure.tooLarge')
+        : t('note.failure.refused', { code: f?.code ?? 'error' });
+  return t('note.failure.text', { why });
 }
 
 function TitleField({
@@ -476,6 +479,7 @@ function TitleField({
   const busy = useRef(false);
   const ref = useRef<HTMLInputElement>(null);
   const errId = useId();
+  useT();
 
   useEffect(() => {
     if (autoFocus && ref.current) {
@@ -497,7 +501,7 @@ function TitleField({
       return true;
     }
     if (next.includes('/')) {
-      setError('Titles can’t contain “/”. Use Move to put the note in another folder.');
+      setError(t('note.title.noSlash'));
       return false;
     }
     busy.current = true;
@@ -516,7 +520,7 @@ function TitleField({
         value={draft}
         readOnly={!!locked}
         title={locked}
-        aria-label="Note title"
+        aria-label={t('note.title.label')}
         aria-invalid={!!error}
         aria-describedby={error ? errId : undefined}
         onChange={(e) => {
@@ -565,43 +569,46 @@ function ConflictDialog({
   onTakeTheirs: () => void;
   onCopyMine: () => Promise<void>;
 }) {
-  const when = new Date(server.updatedAt).toLocaleString();
+  const { locale } = useT();
+  const when = new Date(server.updatedAt).toLocaleString(locale);
   return (
     <Modal
-      title={recoveredAt ? 'Recovered unsaved changes' : 'This note changed somewhere else'}
+      title={recoveredAt ? t('note.conflict.titleRecovered') : t('note.conflict.title')}
       onClose={onClose}
       wide
     >
       {recoveredAt ? (
         <p className="modal-text">
-          Changes you made on {new Date(recoveredAt).toLocaleString()} never reached the server. The
-          saved note is version {server.version} ({when}). Choose which text to keep.
+          {t('note.conflict.textRecovered', {
+            when: new Date(recoveredAt).toLocaleString(locale),
+            version: server.version,
+            saved: when,
+          })}
         </p>
       ) : (
-        <p className="modal-text">
-          Someone saved a newer version (v{server.version}, {when}) while you were editing. Choose
-          which text to keep.
-        </p>
+        <p className="modal-text">{t('note.conflict.text', { version: server.version, when })}</p>
       )}
       <div className="conflict-cols">
-        <section aria-label="Your version">
-          <h3>{recoveredAt ? 'Yours, recovered' : 'Yours, not saved'}</h3>
+        <section aria-label={t('note.conflict.yourVersion')}>
+          <h3>
+            {recoveredAt ? t('note.conflict.yoursRecovered') : t('note.conflict.yoursNotSaved')}
+          </h3>
           <pre>{local}</pre>
         </section>
-        <section aria-label="Saved version">
-          <h3>Saved version {server.version}</h3>
+        <section aria-label={t('note.conflict.savedVersion')}>
+          <h3>{t('note.conflict.savedVersionN', { version: server.version })}</h3>
           <pre>{server.body}</pre>
         </section>
       </div>
       <div className="modal-actions">
         <button type="button" className="btn" onClick={() => void onCopyMine()}>
-          Copy mine to a new note
+          {t('note.conflict.copyMine')}
         </button>
         <button type="button" className="btn" onClick={onTakeTheirs}>
-          {recoveredAt ? 'Discard mine' : 'Take theirs'}
+          {recoveredAt ? t('note.conflict.discardMine') : t('note.conflict.takeTheirs')}
         </button>
         <button type="button" className="btn btn-primary" onClick={onKeepMine}>
-          Keep mine
+          {t('note.conflict.keepMine')}
         </button>
       </div>
     </Modal>

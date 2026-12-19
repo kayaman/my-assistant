@@ -12,6 +12,7 @@ import {
   WidgetType,
 } from '@codemirror/view';
 import type { FileMeta } from '@notes/core';
+import { t } from '../i18n';
 import { checkFileSize, pastedName } from './upload';
 
 export type UploadContext = {
@@ -47,11 +48,14 @@ class UploadingWidget extends WidgetType {
     wrap.className = 'cm-embed-chip cm-embed-uploading';
     wrap.setAttribute('role', 'status');
     const label = document.createElement('span');
-    label.textContent = `Uploading ${this.name}… ${Math.round(this.progress * 100)}%`;
+    label.textContent = t('note.upload.progress', {
+      name: this.name,
+      pct: Math.round(this.progress * 100),
+    });
     const bar = document.createElement('progress');
     bar.max = 1;
     bar.value = this.progress;
-    bar.setAttribute('aria-label', `Uploading ${this.name}`);
+    bar.setAttribute('aria-label', t('note.upload.progressLabel', { name: this.name }));
     wrap.append(bar, label);
     return wrap;
   }
@@ -94,13 +98,18 @@ export function uploadInto(
   ctx: UploadContextRef,
 ): void {
   if (view.state.readOnly) {
-    ctx.current.notify('This library is read-only for you, so files can’t be attached.');
+    ctx.current.notify(t('note.upload.readOnly'));
     return;
   }
   for (const file of files) {
     const tooBig = checkFileSize(file);
     if (tooBig) {
-      ctx.current.notify(`“${file.name || 'File'}” wasn’t attached. ${tooBig}`);
+      ctx.current.notify(
+        t('note.upload.notAttached', {
+          name: file.name || t('note.file.fallbackName'),
+          error: tooBig,
+        }),
+      );
       continue;
     }
     const id = nextId++;
@@ -132,7 +141,10 @@ export function uploadInto(
         (e: unknown) => {
           if (live()) view.dispatch({ effects: removePending.of(id) });
           ctx.current.notify(
-            `“${name}” wasn’t attached. ${e instanceof Error ? e.message : String(e)}`,
+            t('note.upload.notAttached', {
+              name,
+              error: e instanceof Error ? e.message : String(e),
+            }),
           );
         },
       );

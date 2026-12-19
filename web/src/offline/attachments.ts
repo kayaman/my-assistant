@@ -5,6 +5,7 @@
  */
 import { isUnderFolder, remapPath, type TreeFile } from '@notes/core';
 import { formatBytes } from '../files/upload';
+import { t } from '../i18n';
 
 const key = (folder: string) => folder.toLowerCase();
 
@@ -61,7 +62,7 @@ export function checkPinSpace(
   if (needed <= free) return { ok: true, needed };
   return {
     ok: false,
-    message: `Not enough space on this device: these attachments need ${formatBytes(needed)}, and ${formatBytes(free)} is free.`,
+    message: t('note.file.noSpace', { needed: formatBytes(needed), free: formatBytes(free) }),
   };
 }
 

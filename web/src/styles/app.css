@@ -1242,7 +1242,8 @@ a.btn {
 }
 
 /* The sun/moon button (ThemeToggle.tsx), in the landing bar and the app's top bar. */
-.theme-toggle {
+.theme-toggle,
+.locale-toggle {
   width: 2.75rem;
   height: 2.75rem;
   flex: none;
@@ -1255,8 +1256,14 @@ a.btn {
   color: var(--ink);
   cursor: pointer;
 }
-.theme-toggle:hover {
+.theme-toggle:hover,
+.locale-toggle:hover {
   border-color: var(--line-strong);
+}
+/* The EN/PT button (LocaleToggle.tsx) wears the sun/moon frame above, with two letters in it. */
+.locale-toggle {
+  font: 600 0.8125rem / 1 var(--font-ui);
+  letter-spacing: 0.04em;
 }
 
 .save-status {
@@ -2356,7 +2363,8 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   box-shadow: 0 0 0 1px var(--line);
   color: var(--accent);
 }
-.rail .theme-toggle {
+.rail .theme-toggle,
+.rail .locale-toggle {
   width: 40px;
   height: 40px;
   border-color: transparent;
@@ -2364,7 +2372,8 @@ button:active:not(:disabled):not(.scrim):not(.tree-row) {
   background: transparent;
   color: var(--muted);
 }
-.rail .theme-toggle:hover {
+.rail .theme-toggle:hover,
+.rail .locale-toggle:hover {
   background: var(--accent-soft);
   color: var(--ink);
 }

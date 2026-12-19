@@ -13,6 +13,7 @@ import { EditorState, type Extension, Transaction } from '@codemirror/state';
 import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 import { useEffect, useRef } from 'react';
+import { t as tr } from '../i18n';
 import { wikilinkCompletion } from './completion';
 import { followLinkKeymap, type LinkContext, linksChanged, livePreview } from './livePreview';
 import { minimalChange } from './minimalChange';
@@ -99,7 +100,7 @@ export function Editor({
           autocompletion({ override: [wikilinkCompletion(linkRef)], icons: false }),
           search({ top: true }),
           highlightSelectionMatches(),
-          placeholder('Start writing…'),
+          placeholder(tr('note.editor.placeholder')),
           EditorState.readOnly.of(readOnly),
           EditorView.editable.of(!readOnly),
           EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'true' }),

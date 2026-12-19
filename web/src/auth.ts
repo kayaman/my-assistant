@@ -1,5 +1,6 @@
 import { UserManager, type UserManagerSettings, WebStorageStateStore } from 'oidc-client-ts';
 import { clearDeletedOnDevice, deletedOnDevice } from './accountEvents';
+import { t } from './i18n';
 import { browserOffline } from './offline/net';
 import { wipeUserOffline } from './offline/session';
 
@@ -132,9 +133,7 @@ async function redirectToSignIn(): Promise<Response> {
   // M10: offline, a redirect can only fail; act like the request did, so the app stays usable.
   if (browserOffline()) throw new TypeError('Failed to fetch (offline, session expired)');
   if (!takeRedirect(globalThis.sessionStorage)) {
-    throw new Error(
-      'Signed in, but the API still rejects the session (401). Sign out and try again.',
-    );
+    throw new Error(t('landing.gate.rejected'));
   }
   await userManager().signinRedirect(signinArgs(lastProvider()));
   throw new Error('redirecting to sign-in');

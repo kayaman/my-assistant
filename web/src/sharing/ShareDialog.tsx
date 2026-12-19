@@ -2,6 +2,7 @@ import type { Me, Member, MembersRes, VaultSummary } from '@notes/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { api } from '../api';
+import { useT } from '../i18n';
 import { Icon } from '../ui/Icon';
 import { ConfirmDialog, Modal } from '../ui/Modal';
 import { initials, membersKey, ROLE_LABEL, sharingError } from './model';
@@ -18,6 +19,7 @@ type Props = {
 
 /** Who can open this vault. The owner manages it; everyone else sees it and can leave. */
 export function ShareDialog({ vault, me, onClose, onLeft }: Props) {
+  const { t } = useT();
   const qc = useQueryClient();
   const isOwner = vault.role === 'owner';
   const q = useQuery({ queryKey: membersKey(vault.id), queryFn: () => api.members(vault.id) });
@@ -44,27 +46,32 @@ export function ShareDialog({ vault, me, onClose, onLeft }: Props) {
 
   return (
     <>
-      <Modal title={`Share “${vault.name}”`} onClose={onClose} className="share-dialog">
+      <Modal
+        title={t('dialogs.sharing.title', { name: vault.name })}
+        onClose={onClose}
+        className="share-dialog"
+      >
         {isOwner ? (
           <InviteForm vaultId={vault.id} onInvited={refresh} />
         ) : (
           <p className="share-note">
-            You’re {vault.role === 'editor' ? 'an editor' : 'a viewer'} here. Only the owner can
-            invite people or change access.
+            {vault.role === 'editor'
+              ? t('dialogs.sharing.youreEditor')
+              : t('dialogs.sharing.youreViewer')}
           </p>
         )}
 
-        <h3 className="share-subhead">People with access</h3>
+        <h3 className="share-subhead">{t('dialogs.sharing.people')}</h3>
         {q.error ? (
           <p className="field-error" role="alert">
-            Couldn’t load the members. {sharingError(q.error)}
+            {t('dialogs.sharing.loadFailed', { error: sharingError(q.error) })}
           </p>
         ) : !members ? (
           <p className="share-note" aria-busy="true">
-            Loading…
+            {t('common.loading')}
           </p>
         ) : (
-          <ul className="member-list" aria-label="Members">
+          <ul className="member-list" aria-label={t('dialogs.sharing.members')}>
             {members.map((m) => {
               const you = m.userId === me.id;
               const editable = isOwner && m.role !== 'owner';
@@ -80,32 +87,34 @@ export function ShareDialog({ vault, me, onClose, onLeft }: Props) {
                   <span className="member-who">
                     <span className="member-name">
                       {label}
-                      {you && <span className="member-you"> (you)</span>}
+                      {you && <span className="member-you">{t('dialogs.sharing.you')}</span>}
                     </span>
                     {m.status === 'active' && m.name && (
                       <span className="member-email">{m.email}</span>
                     )}
                     {m.status === 'invited' && (
-                      <span className="member-email">Hasn’t signed in yet</span>
+                      <span className="member-email">{t('dialogs.sharing.notSignedIn')}</span>
                     )}
                   </span>
-                  {m.status === 'invited' && <span className="status-pill">Invited</span>}
+                  {m.status === 'invited' && (
+                    <span className="status-pill">{t('dialogs.sharing.invited')}</span>
+                  )}
                   {editable ? (
                     <>
                       <select
                         className="role-select"
-                        aria-label={`Role for ${label}`}
+                        aria-label={t('dialogs.sharing.roleFor', { name: label })}
                         value={m.role}
                         onChange={(e) => void changeRole(m, e.target.value as GrantRole)}
                       >
-                        <option value="editor">Editor</option>
-                        <option value="viewer">Viewer</option>
+                        <option value="editor">{ROLE_LABEL.editor}</option>
+                        <option value="viewer">{ROLE_LABEL.viewer}</option>
                       </select>
                       <button
                         type="button"
                         className="icon-btn"
-                        aria-label={`Remove ${label}`}
-                        title="Remove"
+                        aria-label={t('dialogs.sharing.removeAria', { name: label })}
+                        title={t('dialogs.sharing.remove')}
                         onClick={() => setConfirm({ kind: 'remove', member: m })}
                       >
                         <Icon name="trash" size={14} />
@@ -132,7 +141,7 @@ export function ShareDialog({ vault, me, onClose, onLeft }: Props) {
               className="btn btn-danger"
               onClick={() => setConfirm({ kind: 'leave' })}
             >
-              Leave library
+              {t('dialogs.sharing.leave')}
             </button>
           </div>
         )}
@@ -140,15 +149,29 @@ export function ShareDialog({ vault, me, onClose, onLeft }: Props) {
 
       {confirm?.kind === 'remove' && (
         <ConfirmDialog
-          title={confirm.member.status === 'invited' ? 'Cancel invite?' : 'Remove access?'}
+          title={
+            confirm.member.status === 'invited'
+              ? t('dialogs.sharing.cancelInviteTitle')
+              : t('dialogs.sharing.removeTitle')
+          }
           message={
             <p>
               {confirm.member.status === 'invited'
-                ? `${confirm.member.email} won’t get access to “${vault.name}” when they sign in.`
-                : `${confirm.member.name ?? confirm.member.email} will lose access to “${vault.name}”.`}
+                ? t('dialogs.sharing.cancelInviteText', {
+                    email: confirm.member.email,
+                    name: vault.name,
+                  })
+                : t('dialogs.sharing.removeText', {
+                    who: confirm.member.name ?? confirm.member.email,
+                    name: vault.name,
+                  })}
             </p>
           }
-          confirmLabel={confirm.member.status === 'invited' ? 'Cancel invite' : 'Remove'}
+          confirmLabel={
+            confirm.member.status === 'invited'
+              ? t('dialogs.sharing.cancelInvite')
+              : t('dialogs.sharing.remove')
+          }
           danger
           onClose={() => setConfirm(null)}
           onConfirm={async () => {
@@ -165,13 +188,9 @@ export function ShareDialog({ vault, me, onClose, onLeft }: Props) {
       )}
       {confirm?.kind === 'leave' && (
         <ConfirmDialog
-          title="Leave library?"
-          message={
-            <p>
-              You’ll lose access to “{vault.name}”. To come back, the owner has to invite you again.
-            </p>
-          }
-          confirmLabel="Leave library"
+          title={t('dialogs.sharing.leaveTitle')}
+          message={<p>{t('dialogs.sharing.leaveText', { name: vault.name })}</p>}
+          confirmLabel={t('dialogs.sharing.leave')}
           danger
           onClose={() => setConfirm(null)}
           onConfirm={async () => {
@@ -190,6 +209,7 @@ export function ShareDialog({ vault, me, onClose, onLeft }: Props) {
 }
 
 function InviteForm({ vaultId, onInvited }: { vaultId: string; onInvited: () => unknown }) {
+  const { t } = useT();
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<GrantRole>('editor');
   const [busy, setBusy] = useState(false);
@@ -206,7 +226,7 @@ function InviteForm({ vaultId, onInvited }: { vaultId: string; onInvited: () => 
         e.preventDefault();
         if (busy) return;
         if (!email.trim()) {
-          setError('Enter an email address first.');
+          setError(t('dialogs.sharing.needEmail'));
           return;
         }
         setBusy(true);
@@ -226,7 +246,7 @@ function InviteForm({ vaultId, onInvited }: { vaultId: string; onInvited: () => 
     >
       <div className="invite-row">
         <label className="field invite-email" htmlFor={emailId}>
-          <span>Invite by email</span>
+          <span>{t('dialogs.sharing.inviteByEmail')}</span>
           <input
             id={emailId}
             type="email"
@@ -244,19 +264,19 @@ function InviteForm({ vaultId, onInvited }: { vaultId: string; onInvited: () => 
           />
         </label>
         <label className="field invite-role" htmlFor={roleId}>
-          <span>Role</span>
+          <span>{t('dialogs.sharing.role')}</span>
           <select
             id={roleId}
             className="role-select"
             value={role}
             onChange={(e) => setRole(e.target.value as GrantRole)}
           >
-            <option value="editor">Editor</option>
-            <option value="viewer">Viewer</option>
+            <option value="editor">{ROLE_LABEL.editor}</option>
+            <option value="viewer">{ROLE_LABEL.viewer}</option>
           </select>
         </label>
         <button type="submit" className="btn btn-primary invite-submit" disabled={busy}>
-          Invite
+          {t('dialogs.sharing.invite')}
         </button>
       </div>
       {error && (
@@ -267,8 +287,13 @@ function InviteForm({ vaultId, onInvited }: { vaultId: string; onInvited: () => 
       {done && (
         <p className="field-hint invite-done" role="status">
           {done.status === 'invited'
-            ? `They’ll get access the first time they sign in with Google using ${done.email}.`
-            : `${done.name ?? done.email} can now open this library as ${done.role === 'editor' ? 'an editor' : 'a viewer'}.`}
+            ? t('dialogs.sharing.doneInvited', { email: done.email })
+            : t(
+                done.role === 'editor'
+                  ? 'dialogs.sharing.doneEditor'
+                  : 'dialogs.sharing.doneViewer',
+                { who: done.name ?? done.email },
+              )}
         </p>
       )}
     </form>

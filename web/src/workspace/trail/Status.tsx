@@ -1,5 +1,6 @@
 /** The save status (column header) and the sync status (rail), moved from the old top bar. */
 import type { AutosaveStatus } from '../../autosave';
+import { useT } from '../../i18n';
 import type { SyncStatus } from '../../offline/sync';
 import { syncLabel } from '../../offline/ui';
 
@@ -12,21 +13,22 @@ export function SaveStatus({
   online: boolean;
   onRetry: () => void;
 }) {
+  const { t } = useT();
   if (!status || status === 'loading') return <span className="save-status" aria-live="polite" />;
   let label: string;
   let tone: 'ok' | 'busy' | 'bad';
-  if (status === 'saved') [label, tone] = ['Saved', 'ok'];
-  else if (status === 'queued') [label, tone] = ['Saved on this device', 'ok'];
-  else if (status === 'dirty' || status === 'saving') [label, tone] = ['Saving…', 'busy'];
-  else if (status === 'conflict') [label, tone] = ['Conflict', 'bad'];
-  else [label, tone] = [online ? 'Couldn’t save' : 'Offline, not saved', 'bad'];
+  if (status === 'saved') [label, tone] = [t('note.save.saved'), 'ok'];
+  else if (status === 'queued') [label, tone] = [t('note.save.queued'), 'ok'];
+  else if (status === 'dirty' || status === 'saving') [label, tone] = [t('common.saving'), 'busy'];
+  else if (status === 'conflict') [label, tone] = [t('note.save.conflict'), 'bad'];
+  else [label, tone] = [online ? t('note.save.failed') : t('note.save.offline'), 'bad'];
   return (
     <span className={`save-status ${tone}`} aria-live="polite">
       <i aria-hidden="true" />
       <span className="save-label">{label}</span>
       {status === 'error' && (
         <button type="button" className="btn btn-small" onClick={onRetry}>
-          Try again
+          {t('common.retry')}
         </button>
       )}
     </span>
@@ -50,15 +52,18 @@ export function SyncChip({
   /** The rail's dot: the text is only the tooltip and the accessible name. */
   compact?: boolean;
 }) {
+  const { t, locale } = useT();
   const { text, tone } = syncLabel(status, { movingFolder });
-  const folders = onFailedFolders ? ' Click here for folder changes.' : '';
+  const folders = onFailedFolders ? ` ${t('note.sync.foldersHint')}` : '';
   const detail =
     tone === 'offline'
-      ? `Changes made offline are kept on this device and sent when you’re back online.${folders}`
+      ? `${t('note.sync.offlineDetail')}${folders}`
       : tone === 'error'
-        ? `The server refused some changes made offline. Open the note to copy or discard them.${folders}`
+        ? `${t('note.sync.errorDetail')}${folders}`
         : status.lastSyncedAt
-          ? `Last synced ${new Date(status.lastSyncedAt).toLocaleTimeString()}`
+          ? t('note.sync.lastSynced', {
+              time: new Date(status.lastSyncedAt).toLocaleTimeString(locale),
+            })
           : undefined;
   const title = compact ? [text, detail].filter(Boolean).join('. ') : detail;
   const cls = `sync-chip${compact ? ' sync-dot' : ''} ${tone}`;

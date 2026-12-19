@@ -28,6 +28,7 @@ import {
 import DOMPurify from 'dompurify';
 import { strToU8, type Zippable, zipSync } from 'fflate';
 import { Marked, type TokenizerAndRendererExtension, type Tokens } from 'marked';
+import { getLocale, t } from './i18n';
 import { onlineOnly } from './offline/ui';
 import type { MenuItem } from './ui/Menu';
 
@@ -42,7 +43,7 @@ const MAX_NAME = 180;
 export function safeFileName(title: string): string {
   let name = title.replace(ILLEGAL, '_').trim().slice(0, MAX_NAME);
   name = name.replace(/[. ]+$/, '');
-  if (!name) return 'Untitled';
+  if (!name) return t('common.untitled');
   return RESERVED.test(name) ? `_${name}` : name;
 }
 
@@ -180,7 +181,9 @@ export async function downloadSkillZip(o: {
     readFile: async (id) => {
       const res = await fetch(await o.fileUrl(id));
       const name = o.files.find((f) => f.id === id)?.path ?? id;
-      if (!res.ok) throw new Error(`Couldn’t fetch “${name}” (${res.status}).`);
+      if (!res.ok) {
+        throw new Error(t('dialogs.download.fetchFailed', { name, status: res.status }));
+      }
       return new Uint8Array(await res.arrayBuffer());
     },
   });
@@ -278,10 +281,16 @@ export interface PrintFonts {
   display: string;
 }
 
-/** The page printed to PDF: the sanitized note in the reading style, A4/Letter margins. */
+/** A CSS string literal (single-quoted) holding `s`. */
+const cssString = (s: string) => `'${s.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
+
+/**
+ * The page printed to PDF: the sanitized note in the reading style, A4/Letter margins. The
+ * page's language is the interface's; the note's own text is left as written.
+ */
 export function printDocument(bodyHtml: string, title: string, fonts: PrintFonts): string {
   return `<!doctype html>
-<html lang="en">
+<html lang="${getLocale()}">
 <head>
 <meta charset="utf-8">
 <title>${escapeHtml(title)}</title>
@@ -336,7 +345,7 @@ th, td { border: 1px solid #ccc; padding: 0.3em 0.6em; text-align: left; }
 hr { border: 0; border-top: 1px solid #ccc; margin: 1.2em 0; }
 li > input[type='checkbox'] { margin-right: 0.4em; }
 .embed-file { display: block; font-style: italic; color: #555; }
-.embed-file::before { content: 'Attachment: '; }
+.embed-file::before { content: ${cssString(t('dialogs.download.attachment'))}; }
 </style>
 </head>
 <body>
@@ -373,7 +382,7 @@ export async function printHtml(doc: string, timeoutMs = 15_000): Promise<void> 
   await loaded;
   const win = frame.contentWindow;
   const d = frame.contentDocument;
-  if (!win || !d) throw new Error('Couldn’t prepare the page to print.');
+  if (!win || !d) throw new Error(t('dialogs.download.printFailed'));
   const ready = Promise.all([
     ...[...d.images].map((img) => img.decode().catch(() => {})),
     d.fonts?.ready.catch(() => {}),
@@ -423,7 +432,9 @@ export async function downloadZip(
   const data = await Promise.all(
     attachments.map(async (f) => {
       const res = await fetch(await fileUrl(f.id));
-      if (!res.ok) throw new Error(`Couldn’t fetch “${f.name}” (${res.status}).`);
+      if (!res.ok) {
+        throw new Error(t('dialogs.download.fetchFailed', { name: f.name, status: res.status }));
+      }
       return { name: f.name, data: new Uint8Array(await res.arrayBuffer()) };
     }),
   );
@@ -488,16 +499,19 @@ export function downloadItems(o: {
   const local = (list: FileMeta[] | undefined) =>
     !!list && list.every((f) => o.held?.has(f.id) ?? false);
   return [
-    { heading: 'Download' },
-    { label: 'Markdown (.md)', onSelect: o.onMarkdown },
+    { heading: t('dialogs.download.heading') },
+    { label: t('dialogs.download.markdown'), onSelect: o.onMarkdown },
     ...(hasFiles
       ? [
           onlineOnly(
-            { label: 'Markdown with attachments (.zip)', onSelect: o.onZip },
+            { label: t('dialogs.download.zip'), onSelect: o.onZip },
             o.offline && !local(attachments),
           ),
         ]
       : []),
-    onlineOnly({ label: 'PDF…', onSelect: o.onPdf }, o.offline && hasImages && !local(images)),
+    onlineOnly(
+      { label: t('dialogs.download.pdf'), onSelect: o.onPdf },
+      o.offline && hasImages && !local(images),
+    ),
   ];
 }

@@ -12,6 +12,7 @@ import {
   pathKey,
 } from '@notes/core';
 import { type Api, ApiError, NotFoundError, PathTakenError } from './api';
+import { t, tn } from './i18n';
 import { pollJob } from './transfer';
 
 export { folderExists, prunePins, remapPins } from './offline/attachments';
@@ -97,9 +98,7 @@ export const movedFolderPath = (path: string, folder: string): string =>
 export function renameTarget(path: string, name: string): string {
   const n = name.trim();
   if (n.includes('/') || n.includes('\\')) {
-    throw new Error(
-      'Folder names can’t contain a slash. To put it elsewhere, use Move to folder….',
-    );
+    throw new Error(t('workspace.folderMove.slash'));
   }
   const parent = parentFolder(path);
   return parent ? `${parent}/${n}` : n;
@@ -111,26 +110,27 @@ export function folderMoveErrorText(e: unknown, to: string): string {
     const job = e as Job;
     if (job.error === 'path_taken')
       return folderMoveErrorText(new PathTakenError(409, 'path_taken'), to);
-    return `The folder couldn’t be moved${job.error ? ` (${job.error})` : ''}. Try again later.`;
+    return t('workspace.folderMove.failed', { detail: job.error ? ` (${job.error})` : '' });
   }
-  if (e instanceof PathTakenError) return `There’s already a folder or note at “${to}”.`;
+  if (e instanceof PathTakenError) return t('workspace.folderMove.taken', { path: to });
   if (e instanceof NotFoundError && e.code === 'folder_not_found') {
-    return 'This folder no longer exists. It may have been moved or deleted on another device.';
+    return t('workspace.folderMove.gone');
   }
   if (e instanceof ApiError && e.code === 'invalid_path') {
-    return 'A folder can’t be moved into itself, and folder names can’t use : * ? " < > | or start with a dot.';
+    return t('workspace.folderMove.invalid');
   }
   if (e instanceof ApiError && e.code === 'job_running') {
-    return 'Another folder is being moved in this library. Try again when it’s done.';
+    return t('workspace.folderMove.busy');
   }
-  return `Couldn’t move the folder. ${e instanceof Error ? e.message : String(e)}`;
+  return t('workspace.folderMove.error', { detail: e instanceof Error ? e.message : String(e) });
 }
 
 /** M12: items whose name was taken at the target stay where they were (stats.skipped). */
 export const skippedText = (n: number, from: string): string =>
-  `${n} ${n === 1 ? 'item' : 'items'} stayed in “${from}” because the name was taken.`;
+  tn('workspace.folderMove.skipped', n, { from });
 
-export const NOT_FLUSHED = 'Some changes haven’t synced yet. Try again once they have.';
+/** The outbox still holds changes: the move waits for them (read at use time, for the locale). */
+export const notFlushedText = (): string => t('workspace.folderMove.notFlushed');
 
 type MoveClient = Pick<Api, 'moveFolder' | 'job'>;
 
@@ -146,7 +146,7 @@ export async function startFolderMove(
   flush: () => Promise<boolean>,
 ): Promise<Job> {
   if (checkFolderMove(from, to)) throw new ApiError(400, 'invalid_path');
-  if (!(await flush())) throw new Error(NOT_FLUSHED);
+  if (!(await flush())) throw new Error(notFlushedText());
   return (await client.moveFolder(vaultId, from, to)).job;
 }
 

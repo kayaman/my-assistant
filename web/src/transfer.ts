@@ -5,6 +5,7 @@
 import { type Job, MAX_IMPORT_BYTES } from '@notes/core';
 import { type Api, ApiError } from './api';
 import { formatBytes, getUploadTransport, type UploadTransport } from './files/upload';
+import { t, tn } from './i18n';
 
 export const JOB_POLL_MS = 2000;
 
@@ -33,42 +34,51 @@ export async function pollJob(
 
 /** Why `file` can't be imported, or undefined. */
 export function checkImportFile(file: { name: string; size: number }): string | undefined {
-  if (!/\.zip$/i.test(file.name)) return 'Choose a .zip file, like an Obsidian vault export.';
-  if (file.size < 1) return 'That file is empty.';
+  if (!/\.zip$/i.test(file.name)) return t('dialogs.transfer.notZip');
+  if (file.size < 1) return t('dialogs.transfer.empty');
   if (file.size > MAX_IMPORT_BYTES) {
-    return `That file is ${formatBytes(file.size)}. Imports can be up to ${formatBytes(MAX_IMPORT_BYTES)}.`;
+    return t('dialogs.transfer.tooBig', {
+      size: formatBytes(file.size),
+      max: formatBytes(MAX_IMPORT_BYTES),
+    });
   }
   return undefined;
 }
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
 export function statsText(stats: NonNullable<Job['stats']>): string {
-  let s = `Imported ${plural(stats.notes, 'note', 'notes')} and ${plural(stats.files, 'attachment', 'attachments')}.`;
+  let s = t('dialogs.transfer.imported', {
+    notes: tn('dialogs.transfer.notes', stats.notes),
+    files: tn('dialogs.transfer.attachments', stats.files),
+  });
   if (stats.skipped) {
-    s += ` ${plural(stats.skipped, 'file was', 'files were')} skipped.`;
+    s += ` ${tn('dialogs.transfer.skipped', stats.skipped)}`;
   }
   if (stats.renamed) {
-    s += ` ${stats.renamed} ${stats.renamed === 1 ? 'was' : 'were'} renamed to avoid a clash.`;
+    s += ` ${tn('dialogs.transfer.renamed', stats.renamed)}`;
   }
   return s;
 }
 
 /** Messages for Job.error codes. */
 export function jobErrorText(job: Job): string {
-  if (job.error === 'invalid_archive') return 'That file isn’t a zip archive we can read.';
-  if (job.error === 'import_too_large') return 'That archive is too large to import.';
-  return `The job failed${job.error ? ` (${job.error})` : ''}. Try again later.`;
+  if (job.error === 'invalid_archive') return t('dialogs.transfer.badArchive');
+  if (job.error === 'import_too_large') return t('dialogs.transfer.archiveTooLarge');
+  return job.error
+    ? t('dialogs.transfer.jobFailedCode', { code: job.error })
+    : t('dialogs.transfer.jobFailed');
 }
 
 /** What to show when starting or running an export/import throws. */
 export function transferErrorText(e: unknown, kind: 'export' | 'import'): string {
   if (e instanceof ApiError && e.code === 'job_running') {
     return kind === 'export'
-      ? 'An export of this library is already in progress. Try again in a few minutes.'
-      : 'An import into this library is already in progress. Try again in a few minutes.';
+      ? t('dialogs.transfer.exportRunning')
+      : t('dialogs.transfer.importRunning');
   }
-  return `Couldn’t ${kind}. ${e instanceof Error ? e.message : String(e)}`;
+  const reason = e instanceof Error ? e.message : String(e);
+  return kind === 'export'
+    ? t('dialogs.transfer.exportFailed', { reason })
+    : t('dialogs.transfer.importFailed', { reason });
 }
 
 export async function runImport(

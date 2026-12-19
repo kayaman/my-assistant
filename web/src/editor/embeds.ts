@@ -19,7 +19,8 @@ import {
 import type { FileMeta } from '@notes/core';
 import { inlineType } from '../files/fileList';
 import { embedTarget, formatBytes } from '../files/upload';
-import { OFFLINE_HINT } from '../offline/ui';
+import { t } from '../i18n';
+import { offlineHint } from '../offline/ui';
 
 export type FileContext = {
   /** The file `![[name]]` points at, or undefined. */
@@ -84,7 +85,7 @@ function button(
   if (title) b.title = title;
   if (disabled) {
     b.disabled = true;
-    b.title = OFFLINE_HINT;
+    b.title = offlineHint();
   }
   // Keep CodeMirror from moving the cursor onto the line (which would hide the widget).
   b.addEventListener('mousedown', (e) => e.preventDefault());
@@ -128,8 +129,8 @@ class EmbedWidget extends WidgetType {
       const chip = el('span', 'cm-embed-chip cm-embed-missing', this.name);
       chip.title =
         this.kind === 'pending'
-          ? `“${this.name}” hasn't finished uploading`
-          : `No attachment named “${this.name}”`;
+          ? t('note.embed.pending', { name: this.name })
+          : t('note.embed.missing', { name: this.name });
       return chip;
     }
 
@@ -138,9 +139,9 @@ class EmbedWidget extends WidgetType {
       const chip = el('span', 'cm-embed-chip cm-embed-offline');
       chip.append(
         el('span', 'cm-embed-name', file.name),
-        el('small', 'cm-embed-hint', OFFLINE_HINT),
+        el('small', 'cm-embed-hint', offlineHint()),
       );
-      chip.title = `“${file.name}” isn’t kept on this device`;
+      chip.title = t('note.embed.notKept', { name: file.name });
       return chip;
     }
 
@@ -193,15 +194,25 @@ class EmbedWidget extends WidgetType {
         el('span', 'cm-embed-badge', 'PDF'),
         el('span', 'cm-embed-name', file.name),
         el('span', 'cm-embed-size', formatBytes(file.size)),
-        button('Open', () => ctx.current.open(file, false), 'Open in a new tab', unavailable),
-        button('Download', () => ctx.current.open(file, true), undefined, unavailable),
+        button(
+          t('common.open'),
+          () => ctx.current.open(file, false),
+          t('note.embed.openNewTab'),
+          unavailable,
+        ),
+        button(t('note.file.download'), () => ctx.current.open(file, true), undefined, unavailable),
       );
       return card;
     }
 
     const chip = el('span', 'cm-embed-chip cm-embed-file');
     chip.append(
-      button(file.name, () => ctx.current.open(file, true), `Download “${file.name}”`, unavailable),
+      button(
+        file.name,
+        () => ctx.current.open(file, true),
+        t('note.embed.downloadName', { name: file.name }),
+        unavailable,
+      ),
       el('span', 'cm-embed-size', formatBytes(file.size)),
     );
     return chip;

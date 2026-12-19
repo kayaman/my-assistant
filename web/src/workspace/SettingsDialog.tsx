@@ -1,16 +1,14 @@
 import { dailyNotePath, type NoteMeta, type VaultSettings, type VaultSummary } from '@notes/core';
 import { useId, useState } from 'react';
 import { templatesIn } from '../daily';
-import { OFFLINE_HINT } from '../offline/ui';
+import { type LocalePref, type MessageKey, setLocalePref, useLocalePref, useT } from '../i18n';
+import { offlineHint } from '../offline/ui';
 import { FONT_SIZES, type FontSize, PENS, type ThemeMode, type ThemePrefs } from '../theme';
 import { Modal } from '../ui/Modal';
 import { ConnectClaude, type McpConfig, mcpConfig } from './ConnectClaude';
 
-const MODES: { id: ThemeMode; label: string }[] = [
-  { id: 'system', label: 'System' },
-  { id: 'light', label: 'Light' },
-  { id: 'dark', label: 'Dark' },
-];
+const MODES: ThemeMode[] = ['system', 'light', 'dark'];
+const LANGS: LocalePref[] = ['system', 'en', 'pt-BR'];
 
 export function AppearanceSection({
   prefs,
@@ -19,31 +17,48 @@ export function AppearanceSection({
   prefs: ThemePrefs;
   onChange: (next: ThemePrefs) => void;
 }) {
+  const { t } = useT();
+  const lang = useLocalePref();
   return (
     <section className="settings-section" aria-labelledby="set-appearance">
-      <h3 id="set-appearance">Appearance</h3>
+      <h3 id="set-appearance">{t('common.appearance')}</h3>
       <fieldset className="seg">
-        <legend>Theme</legend>
+        <legend>{t('common.language')}</legend>
+        {LANGS.map((l) => (
+          <label key={l} className="seg-opt">
+            <input
+              type="radio"
+              name="locale"
+              value={l}
+              checked={lang === l}
+              onChange={() => setLocalePref(l)}
+            />
+            <span lang={l === 'system' ? undefined : l}>{t(`common.language.${l}`)}</span>
+          </label>
+        ))}
+      </fieldset>
+      <fieldset className="seg">
+        <legend>{t('common.theme')}</legend>
         {MODES.map((m) => (
-          <label key={m.id} className="seg-opt">
+          <label key={m} className="seg-opt">
             <input
               type="radio"
               name="theme-mode"
-              value={m.id}
-              checked={prefs.mode === m.id}
-              onChange={() => onChange({ ...prefs, mode: m.id })}
+              value={m}
+              checked={prefs.mode === m}
+              onChange={() => onChange({ ...prefs, mode: m })}
             />
-            <span>{m.label}</span>
+            <span>{t(`common.theme.${m}`)}</span>
           </label>
         ))}
       </fieldset>
       <fieldset className="swatches">
-        <legend>Highlighter</legend>
+        <legend>{t('common.highlighter')}</legend>
         {PENS.map((p) => (
           <label
             key={p.id}
             className="swatch"
-            title={p.label}
+            title={t(`common.pen.${p.id}`)}
             style={{ '--sw': p.color } as React.CSSProperties}
           >
             <input
@@ -53,12 +68,12 @@ export function AppearanceSection({
               checked={prefs.pen === p.id}
               onChange={() => onChange({ ...prefs, pen: p.id })}
             />
-            <span className="sr-only">{p.label}</span>
+            <span className="sr-only">{t(`common.pen.${p.id}`)}</span>
           </label>
         ))}
       </fieldset>
       <fieldset className="seg">
-        <legend>Note text size</legend>
+        <legend>{t('common.noteTextSize')}</legend>
         {(Object.keys(FONT_SIZES) as FontSize[]).map((s) => (
           <label key={s} className="seg-opt">
             <input
@@ -68,7 +83,7 @@ export function AppearanceSection({
               checked={prefs.fontSize === s}
               onChange={() => onChange({ ...prefs, fontSize: s })}
             />
-            <span>{FONT_SIZES[s].label}</span>
+            <span>{t(`common.size.${s}`)}</span>
           </label>
         ))}
       </fieldset>
@@ -92,6 +107,7 @@ export function VaultSettingsForm({
   /** Resolves with an error message to show, or undefined when saved. */
   onSave: (settings: VaultSettings) => Promise<string | undefined>;
 }) {
+  const { t, tx } = useT();
   const [s, setS] = useState<VaultSettings>(vault.settings);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ error?: string; ok?: string }>({});
@@ -111,29 +127,29 @@ export function VaultSettingsForm({
       onSubmit={async (e) => {
         e.preventDefault();
         if (!format) {
-          setMsg({ error: 'Enter a date format, like YYYY-MM-DD.' });
+          setMsg({ error: t('dialogs.settings.library.needFormat') });
           return;
         }
         setBusy(true);
         const err = await onSave({ ...s, dailyFormat: format });
         setBusy(false);
-        setMsg(err ? { error: err } : { ok: 'Saved.' });
+        setMsg(err ? { error: err } : { ok: t('dialogs.settings.library.saved') });
       }}
     >
-      <h3 id="set-vault">“{vault.name}” library</h3>
-      <p className="field-hint">These apply to everyone in this library.</p>
+      <h3 id="set-vault">{t('dialogs.settings.library.heading', { name: vault.name })}</h3>
+      <p className="field-hint">{t('dialogs.settings.library.hint')}</p>
       <label className="field" htmlFor={ids.folder}>
-        <span>Daily notes folder</span>
+        <span>{t('dialogs.settings.library.dailyFolder')}</span>
         <input
           id={ids.folder}
           value={s.dailyFolder}
-          placeholder="Library root"
+          placeholder={t('dialogs.settings.library.root')}
           autoComplete="off"
           onChange={(e) => set({ dailyFolder: e.target.value })}
         />
       </label>
       <label className="field" htmlFor={ids.format}>
-        <span>Daily note name</span>
+        <span>{t('dialogs.settings.library.dailyName')}</span>
         <input
           id={ids.format}
           value={s.dailyFormat}
@@ -143,40 +159,46 @@ export function VaultSettingsForm({
         />
       </label>
       <p className="field-hint">
-        YYYY year, MM month, DD day, dddd weekday; text in [brackets] is kept as is. Today’s note:{' '}
-        <code>{preview || '—'}</code>
+        {tx('dialogs.settings.library.formatHint', { preview: <code>{preview || '—'}</code> })}
       </p>
       <label className="field" htmlFor={ids.tplFolder}>
-        <span>Templates folder</span>
+        <span>{t('dialogs.settings.library.templatesFolder')}</span>
         <input
           id={ids.tplFolder}
           value={s.templatesFolder}
-          placeholder="Library root"
+          placeholder={t('dialogs.settings.library.root')}
           autoComplete="off"
           onChange={(e) => set({ templatesFolder: e.target.value })}
         />
       </label>
       <label className="field" htmlFor={ids.tpl}>
-        <span>Daily note template</span>
+        <span>{t('dialogs.settings.library.dailyTemplate')}</span>
         <select
           id={ids.tpl}
           value={s.dailyTemplate ?? ''}
           // '' clears the template on the server (undefined would be dropped from the JSON).
           onChange={(e) => set({ dailyTemplate: e.target.value })}
         >
-          <option value="">No template</option>
-          {templates.map((t) => (
-            <option key={t.id} value={t.path}>
-              {t.path.slice(t.path.lastIndexOf('/') + 1).replace(/\.md$/i, '')}
+          <option value="">{t('dialogs.settings.library.noTemplate')}</option>
+          {templates.map((tpl) => (
+            <option key={tpl.id} value={tpl.path}>
+              {tpl.path.slice(tpl.path.lastIndexOf('/') + 1).replace(/\.md$/i, '')}
             </option>
           ))}
-          {s.dailyTemplate && !templates.some((t) => t.path === s.dailyTemplate) && (
-            <option value={s.dailyTemplate}>{s.dailyTemplate} (missing)</option>
+          {s.dailyTemplate && !templates.some((tpl) => tpl.path === s.dailyTemplate) && (
+            <option value={s.dailyTemplate}>
+              {t('dialogs.settings.library.missing', { path: s.dailyTemplate })}
+            </option>
           )}
         </select>
       </label>
       <p className="field-hint">
-        Templates can use {'{{date}}'}, {'{{date:dddd D MMMM}}'}, {'{{time}}'} and {'{{title}}'}.
+        {t('dialogs.settings.library.templatesHint', {
+          a: '{{date}}',
+          b: '{{date:dddd D MMMM}}',
+          c: '{{time}}',
+          d: '{{title}}',
+        })}
       </p>
       {msg.error && (
         <p className="field-error" role="alert">
@@ -189,14 +211,14 @@ export function VaultSettingsForm({
             {msg.ok}
           </span>
         )}
-        {offline && <span className="field-hint">{OFFLINE_HINT}</span>}
+        {offline && <span className="field-hint">{offlineHint()}</span>}
         <button
           type="submit"
           className="btn btn-primary"
           disabled={busy || offline}
-          title={offline ? OFFLINE_HINT : undefined}
+          title={offline ? offlineHint() : undefined}
         >
-          Save library settings
+          {t('dialogs.settings.library.save')}
         </button>
       </div>
     </form>
@@ -205,9 +227,9 @@ export function VaultSettingsForm({
 
 export type SettingsTab = 'general' | 'connect';
 
-const TABS: { id: SettingsTab; label: string }[] = [
-  { id: 'general', label: 'General' },
-  { id: 'connect', label: 'Connect AI' },
+const TABS: { id: SettingsTab; label: MessageKey }[] = [
+  { id: 'general', label: 'dialogs.settings.tab.general' },
+  { id: 'connect', label: 'dialogs.settings.tab.connect' },
 ];
 
 export function SettingsDialog({
@@ -235,17 +257,18 @@ export function SettingsDialog({
   initialTab?: SettingsTab;
   onClose: () => void;
 }) {
-  const tabs = mcp ? TABS : TABS.filter((t) => t.id !== 'connect');
+  const { t } = useT();
+  const tabs = mcp ? TABS : TABS.filter((x) => x.id !== 'connect');
   const [tab, setTab] = useState<SettingsTab>(
-    tabs.some((t) => t.id === initialTab) ? initialTab : 'general',
+    tabs.some((x) => x.id === initialTab) ? initialTab : 'general',
   );
   const base = useId();
-  const tabId = (t: SettingsTab) => `${base}-tab-${t}`;
+  const tabId = (id: SettingsTab) => `${base}-tab-${id}`;
   const panelId = `${base}-panel`;
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
     e.preventDefault();
-    const i = tabs.findIndex((t) => t.id === tab);
+    const i = tabs.findIndex((x) => x.id === tab);
     const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
     if (!next) return;
     setTab(next.id);
@@ -263,22 +286,27 @@ export function SettingsDialog({
       </>
     );
   return (
-    <Modal title="Settings" onClose={onClose} className="settings-dialog">
+    <Modal title={t('dialogs.settings.title')} onClose={onClose} className="settings-dialog">
       {tabs.length > 1 && (
-        <div className="settings-tabs" role="tablist" aria-label="Settings" onKeyDown={onKey}>
-          {tabs.map((t) => (
+        <div
+          className="settings-tabs"
+          role="tablist"
+          aria-label={t('dialogs.settings.title')}
+          onKeyDown={onKey}
+        >
+          {tabs.map((x) => (
             <button
-              key={t.id}
-              id={tabId(t.id)}
+              key={x.id}
+              id={tabId(x.id)}
               type="button"
               role="tab"
               className="settings-tab"
-              aria-selected={tab === t.id}
+              aria-selected={tab === x.id}
               aria-controls={panelId}
-              tabIndex={tab === t.id ? 0 : -1}
-              onClick={() => setTab(t.id)}
+              tabIndex={tab === x.id ? 0 : -1}
+              onClick={() => setTab(x.id)}
             >
-              {t.label}
+              {t(x.label)}
             </button>
           ))}
         </div>
@@ -293,7 +321,7 @@ export function SettingsDialog({
       {(!vault || tab === 'connect') && (
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onClose}>
-            Done
+            {t('common.done')}
           </button>
         </div>
       )}

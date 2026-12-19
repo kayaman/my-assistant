@@ -50,6 +50,7 @@ import type {
 } from '@notes/core';
 import { notifyAccountDeleted } from './accountEvents';
 import { apiFetch } from './auth';
+import { getLocale } from './i18n';
 
 export type Fetcher = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -174,7 +175,8 @@ export function createApi(fetcher: Fetcher, publicFetcher: Fetcher = anonymousFe
   const noteUrl = (vaultId: string, noteId: string) => `${vault(vaultId)}/notes/${enc(noteId)}`;
 
   return {
-    me: () => get<Me>('/api/me'),
+    /** `?locale=` only matters on the first sign-in: the starter prompt is written in it. */
+    me: () => get<Me>(`/api/me?locale=${enc(getLocale())}`),
     /**
      * Deletes the signed-in account: owned vaults go for everyone, shared ones are left.
      * `confirm` must be the account email (case-insensitive), else ConfirmMismatchError.

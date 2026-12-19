@@ -1,8 +1,10 @@
 import { BRAND } from '@notes/core';
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { appleSignInEnabled, type IdentityProvider } from './auth';
+import { type MessageKey, t, useT } from './i18n';
 import { BrandMark } from './ui/BrandMark';
 import { Icon, type IconName } from './ui/Icon';
+import { LocaleToggle } from './ui/LocaleToggle';
 import { ThemeToggle } from './ui/ThemeToggle';
 import { type CopyKey, claudeCodeCommand, type McpConfig } from './workspace/ConnectClaude';
 import { copyText } from './workspace/PublishDialog';
@@ -30,6 +32,7 @@ export function Landing({
   onSignIn: (provider: IdentityProvider) => void;
   copy?: (text: string) => Promise<boolean>;
 }) {
+  const { t, tx } = useT();
   const [status, setStatus] = useState<{ key: CopyKey; ok: boolean } | undefined>(undefined);
   // A link to a section (/landing#landing-connect) arrives before the page has rendered, so the
   // browser can't scroll to it: do it once mounted.
@@ -48,7 +51,7 @@ export function Landing({
     signedIn ? (
       <div className="landing-actions">
         <a className={`btn btn-primary${large ? ' btn-large' : ''}`} href="/">
-          Open {BRAND}
+          {t('landing.open', { brand: BRAND })}
         </a>
       </div>
     ) : (
@@ -58,7 +61,7 @@ export function Landing({
           className={`btn btn-primary${large ? ' btn-large' : ''}`}
           onClick={() => onSignIn('Google')}
         >
-          Sign in with Google
+          {t('landing.signIn.google')}
         </button>
         {apple && (
           <button
@@ -66,13 +69,13 @@ export function Landing({
             className={`btn${large ? ' btn-large' : ''}`}
             onClick={() => onSignIn('SignInWithApple')}
           >
-            Sign in with Apple
+            {t('landing.signIn.apple')}
           </button>
         )}
       </div>
     );
 
-  const copyField = (key: CopyKey, label: string, value: string, what: string) => (
+  const copyField = (key: CopyKey, label: string, value: string, copyLabel: string) => (
     <div className="field landing-copy">
       <label htmlFor={`landing-${key}`}>{label}</label>
       <div className="landing-copy-row">
@@ -86,11 +89,11 @@ export function Landing({
         <button
           type="button"
           className="btn"
-          aria-label={`Copy ${what}`}
+          aria-label={copyLabel}
           onClick={() => doCopy(key, value)}
         >
           <Icon name="copy" size={14} />
-          {status?.ok && status.key === key ? 'Copied' : 'Copy'}
+          {status?.ok && status.key === key ? t('common.copied') : t('common.copy')}
         </button>
       </div>
     </div>
@@ -118,43 +121,54 @@ export function Landing({
     </section>
   );
 
-  const urlWord = mcp ? 'the server URL above' : 'the server URL';
-  const idWord = mcp ? 'the client ID above' : 'the client ID';
+  const urlWord = mcp ? t('landing.connect.urlAbove') : t('landing.connect.url');
+  const idWord = mcp ? t('landing.connect.idAbove') : t('landing.connect.id');
+  const mcpCommand = <code>/mcp</code>;
 
   return (
     <div className="landing">
-      <title>{`${BRAND} — your prompts, notes and skills, ready for Claude`}</title>
+      <title>{t('landing.title', { brand: BRAND })}</title>
       <a className="skip-link" href="#landing-main">
-        Skip to content
+        {t('landing.skip')}
       </a>
       <header className="landing-bar">
-        <a className="landing-brand" href="#landing-top" aria-label={`${BRAND}, top of page`}>
+        <a
+          className="landing-brand"
+          href="#landing-top"
+          aria-label={t('landing.brandTop', { brand: BRAND })}
+        >
           <BrandMark size={22} />
           <span>{BRAND}</span>
         </a>
-        <nav className="landing-nav" aria-label="This page">
-          <a href="#landing-how">How it works</a>
-          <a href="#landing-features">What’s in it</a>
-          <a href="#landing-connect">Connect AI</a>
-          <a href="#landing-faq">Questions</a>
+        <nav className="landing-nav" aria-label={t('landing.nav.label')}>
+          <a href="#landing-how">{t('landing.nav.how')}</a>
+          <a href="#landing-features">{t('landing.nav.features')}</a>
+          <a href="#landing-connect">{t('landing.nav.connect')}</a>
+          <a href="#landing-faq">{t('landing.nav.faq')}</a>
         </nav>
         <div className="landing-bar-actions">
+          <LocaleToggle />
           <ThemeToggle />
           {signedIn ? (
             // On a phone the bar has no room for the name: the hero's button below carries it.
-            <a className="btn btn-primary" href="/" aria-label={`Open ${BRAND}`}>
+            <a
+              className="btn btn-primary"
+              href="/"
+              aria-label={t('landing.open', { brand: BRAND })}
+            >
               <span>
-                Open<span className="landing-bar-name"> {BRAND}</span>
+                {t('landing.bar.open')}
+                <span className="landing-bar-name"> {BRAND}</span>
               </span>
             </a>
           ) : apple ? (
             // Two providers: the hero's buttons choose between them.
             <a className="btn btn-primary" href="#landing-top">
-              Sign in
+              {t('landing.signIn')}
             </a>
           ) : (
             <button type="button" className="btn btn-primary" onClick={() => onSignIn('Google')}>
-              Sign in
+              {t('landing.signIn')}
             </button>
           )}
         </div>
@@ -165,154 +179,142 @@ export function Landing({
           <div className="landing-hero-text">
             <a className="landing-pill" href="#landing-connect">
               <span className="landing-pill-tag">MCP</span>
-              Works with Claude, ChatGPT and Claude Code
+              {t('landing.hero.pill')}
               <Icon name="chevron" size={14} />
             </a>
             <h1 id="landing-title">
-              <span>Write it once.</span> <span className="landing-accent">Run it by name.</span>
+              <span>{t('landing.hero.title1')}</span>{' '}
+              <span className="landing-accent">{t('landing.hero.title2')}</span>
             </h1>
             <p className="landing-lede">
-              {BRAND} is a library for the prompts, skills and notes you use again and again. Leave
-              a <span className="landing-blank">{'{{blank}}'}</span> for each part that changes,
-              connect Claude, ChatGPT or Claude Code once, and ask for any prompt by name.
+              {tx('landing.hero.lede', {
+                brand: BRAND,
+                blank: <span className="landing-blank">{t('landing.hero.blankWord')}</span>,
+              })}
             </p>
             {signInButtons(true)}
-            <p className="landing-works">
-              Works with Claude on the web, desktop and phone, Claude Code, ChatGPT and any MCP
-              client. Use it in the browser, install it as an app, or on Android.
-            </p>
+            <p className="landing-works">{t('landing.hero.works')}</p>
           </div>
           <PromptDemo copy={copy} />
         </section>
 
-        <section className="landing-strip" aria-label="Works with">
-          <span>Connect it to</span>
+        <section className="landing-strip" aria-label={t('landing.strip.label')}>
+          <span>{t('landing.strip.lead')}</span>
           <ul>
             <li>Claude</li>
             <li>Claude Code</li>
             <li>ChatGPT</li>
-            <li>any MCP client</li>
+            <li>{t('landing.strip.anyClient')}</li>
           </ul>
         </section>
 
         {section(
           'how',
-          'How it works',
-          'Write it once. Connect once. Then just ask.',
-          'Three steps, and the second one you only do once.',
+          t('landing.nav.how'),
+          t('landing.how.title'),
+          t('landing.how.intro'),
           <ol className="landing-steps">
             <li>
-              <h3>Write it once</h3>
+              <h3>{t('landing.how.write.title')}</h3>
               <p>
-                Save a prompt in your library and put each part that changes in double braces, like{' '}
-                <span className="landing-blank">{'{{company}}'}</span>. Attach the files it needs;
-                they travel with it.
+                {tx('landing.how.write.body', {
+                  example: <span className="landing-blank">{t('landing.how.write.example')}</span>,
+                })}
               </p>
             </li>
             <li>
-              <h3>Connect your AI</h3>
-              <p>
-                Add one server URL to Claude, ChatGPT or Claude Code and sign in with the same
-                account. There’s no key or secret to copy.
-              </p>
+              <h3>{t('landing.how.connect.title')}</h3>
+              <p>{t('landing.how.connect.body')}</p>
             </li>
             <li>
-              <h3>Run it by name</h3>
-              <p>
-                Ask for “prompt cover letter”. Your AI reads the prompt, asks you for each blank and
-                gets to work, with your files and notes at hand.
-              </p>
+              <h3>{t('landing.how.run.title')}</h3>
+              <p>{t('landing.how.run.body')}</p>
             </li>
           </ol>,
         )}
 
         {section(
           'features',
-          'What’s in it',
-          'Everything a prompt needs, kept with it, on every device.',
+          t('landing.nav.features'),
+          t('landing.features.title'),
           null,
           <ul className="landing-features">
-            <Feature icon="prompt" title="Prompts with blanks">
-              Fill in the fields on a prompt’s page and copy it, or open it straight in Claude.
-              Files embedded in a prompt go with it.
+            <Feature icon="prompt" title={t('landing.features.prompts.title')}>
+              {t('landing.features.prompts.body')}
             </Feature>
-            <Feature icon="skill" title="Skills in Claude’s format">
-              A skill is a folder in Skills holding a SKILL.md and its files. Claude uses it when
-              your request matches; download it as a .zip whenever you need it elsewhere.
+            <Feature icon="skill" title={t('landing.features.skills.title')}>
+              {t('landing.features.skills.body')}
             </Feature>
-            <Feature icon="link" title="Notes that link up">
-              Link notes with [[brackets]], embed files with ![[name]], keep today’s note, and see
-              every open task in one list.
+            <Feature icon="link" title={t('landing.features.notes.title')}>
+              {t('landing.features.notes.body')}
             </Feature>
-            <Feature icon="paperclip" title="Files travel along">
-              Drag images, PDFs and documents into a note or prompt, or upload them into any folder.
+            <Feature icon="paperclip" title={t('landing.features.files.title')}>
+              {t('landing.features.files.body')}
             </Feature>
-            <Feature icon="download" title="Works offline">
-              Install it from the browser or on Android. Notes you’ve opened stay readable offline
-              and sync when you’re back.
+            <Feature icon="download" title={t('landing.features.offline.title')}>
+              {t('landing.features.offline.body')}
             </Feature>
-            <Feature icon="share" title="Shared libraries">
-              Invite people into a library, or publish a single note as a link anyone can read.
+            <Feature icon="share" title={t('landing.features.shared.title')}>
+              {t('landing.features.shared.body')}
             </Feature>
-            <Feature icon="check" title="Safe to connect">
-              A connected AI can search, read, create and update. It can’t delete anything or change
-              who a library is shared with, and you can revoke it at any time.
+            <Feature icon="check" title={t('landing.features.safe.title')}>
+              {t('landing.features.safe.body')}
             </Feature>
-            <Feature icon="folder" title="Yours to take with you">
-              Export a library as a .zip whenever you like. Deleted things wait in Trash first.
+            <Feature icon="folder" title={t('landing.features.export.title')}>
+              {t('landing.features.export.body')}
             </Feature>
           </ul>,
         )}
 
         {section(
           'connect',
-          'Connect AI',
-          'Connect once. Every library comes along.',
-          'Connect once, and your AI can use every library you belong to.',
+          t('landing.nav.connect'),
+          t('landing.connect.title'),
+          t('landing.connect.intro'),
           <>
             <div className="landing-connect-main">
               {mcp ? (
                 <div className="landing-copy-fields">
-                  {copyField('url', 'Server URL', mcp.url, 'server URL')}
-                  {copyField('clientId', 'Client ID', mcp.clientId, 'client ID')}
-                  <p className="field-hint">
-                    The client ID is public — there is no client secret to enter anywhere below.
-                  </p>
+                  {copyField(
+                    'url',
+                    t('landing.connect.serverUrl'),
+                    mcp.url,
+                    t('landing.connect.copyUrl'),
+                  )}
+                  {copyField(
+                    'clientId',
+                    t('landing.connect.clientId'),
+                    mcp.clientId,
+                    t('landing.connect.copyClientId'),
+                  )}
+                  <p className="field-hint">{t('landing.connect.publicId')}</p>
                 </div>
               ) : (
                 <p className="landing-note">
-                  Sign in, then open <strong>Settings → Connect AI</strong> — it shows this
-                  deployment’s exact server URL, client ID and commands for Claude on the web,
-                  desktop and mobile, Claude Code, ChatGPT and other MCP clients.
+                  {tx('landing.connect.afterSignIn', {
+                    settings: <strong>{t('landing.connect.settingsPath')}</strong>,
+                  })}
                 </p>
               )}
               {status && !status.ok && (
                 <p className="field-error" role="alert">
-                  Couldn’t copy. Select the text and copy it.
+                  {t('landing.connect.copyFailed')}
                 </p>
               )}
 
               <ClientTabs
+                label={t('landing.connect.tabs')}
                 tabs={[
                   {
                     id: 'claude',
                     label: 'Claude',
-                    title: 'Claude on the web, desktop and mobile',
+                    title: t('landing.connect.claude.title'),
                     body: (
                       <ol className="landing-list">
-                        <li>
-                          On claude.ai, open Settings → Connectors → Add custom connector. Name it{' '}
-                          {BRAND} and paste {urlWord}.
-                        </li>
-                        <li>
-                          Open Advanced settings, paste {idWord} and leave the client secret empty.
-                          Add it.
-                        </li>
-                        <li>Choose Connect and sign in with the same account you use here.</li>
-                        <li>
-                          The connector then works in the Claude desktop and mobile apps too. In a
-                          chat, turn it on from the tools menu if it isn’t already.
-                        </li>
+                        <li>{t('landing.connect.claude.step1', { brand: BRAND, url: urlWord })}</li>
+                        <li>{t('landing.connect.claude.step2', { id: idWord })}</li>
+                        <li>{t('landing.connect.claude.step3')}</li>
+                        <li>{t('landing.connect.claude.step4')}</li>
                       </ol>
                     ),
                   },
@@ -326,18 +328,18 @@ export function Landing({
                           'command',
                           'Claude Code',
                           claudeCodeCommand(mcp),
-                          'Claude Code command',
+                          t('landing.connect.copyCommand'),
                         )}
                         <p className="landing-note">
-                          Run this in a terminal, then run <code>/mcp</code> in Claude Code, pick
-                          assistant and sign in. If assistant is already configured,{' '}
-                          <code>claude mcp auth assistant</code> signs it in.
+                          {tx('landing.connect.code.run', {
+                            mcp: mcpCommand,
+                            auth: <code>claude mcp auth assistant</code>,
+                          })}
                         </p>
                       </>
                     ) : (
                       <p className="landing-note">
-                        Settings → Connect AI gives you the one command to run in a terminal. Then
-                        run <code>/mcp</code> in Claude Code, pick assistant and sign in.
+                        {tx('landing.connect.code.later', { mcp: mcpCommand })}
                       </p>
                     ),
                   },
@@ -347,33 +349,21 @@ export function Landing({
                     title: 'ChatGPT',
                     body: (
                       <ol className="landing-list">
+                        <li>{t('landing.connect.chatgpt.step1')}</li>
                         <li>
-                          ChatGPT needs a plan with developer mode (Plus, Pro, Business or
-                          Enterprise). Turn it on under Settings → Apps &amp; Connectors → Advanced
-                          settings → Developer mode.
+                          {t('landing.connect.chatgpt.step2', { brand: BRAND, url: urlWord })}
                         </li>
-                        <li>
-                          Choose Create (or Add app), name it {BRAND}, paste {urlWord} as the MCP
-                          server URL and pick OAuth as the authentication.
-                        </li>
-                        <li>
-                          In the OAuth settings, paste {idWord} and leave the client secret empty.
-                          Create it, sign in, and in a chat turn the app on from the + menu
-                          (Developer mode). If ChatGPT shows a redirect URI your sign-in is rejected
-                          with, that URI has to be registered by whoever runs this deployment.
-                        </li>
+                        <li>{t('landing.connect.chatgpt.step3', { id: idWord })}</li>
                       </ol>
                     ),
                   },
                   {
                     id: 'other',
-                    label: 'Other clients',
-                    title: 'Any other MCP client',
+                    label: t('landing.connect.other.label'),
+                    title: t('landing.connect.other.title'),
                     body: (
                       <p className="landing-note">
-                        Add a remote (Streamable HTTP) server at {urlWord}, with OAuth, using{' '}
-                        {idWord} and no secret. Loopback clients such as Claude Code use callback
-                        port 33418.
+                        {t('landing.connect.other.body', { url: urlWord, id: idWord })}
                       </p>
                     ),
                   },
@@ -385,29 +375,28 @@ export function Landing({
                 <span className="landing-icon-tile">
                   <Icon name="check" size={20} />
                 </span>
-                <h3>Approve the connection</h3>
+                <h3>{t('landing.connect.approve.title')}</h3>
                 <p>
-                  The first time an AI client uses your prompts, approve the connection under{' '}
-                  <strong>Settings → Claude connections</strong> after signing in. Claude asks you
-                  to sign in again about once a month; approve that new connection too. Revoke any
-                  connection you don’t recognise.
+                  {tx('landing.connect.approve.body', {
+                    path: <strong>{t('landing.connect.approve.path')}</strong>,
+                  })}
                 </p>
               </div>
               <div className="landing-callout">
-                <h3>What a connected AI can do</h3>
+                <h3>{t('landing.connect.can.title')}</h3>
                 <div className="landing-can">
                   <ul>
-                    <li>Search</li>
-                    <li>Read</li>
-                    <li>Create</li>
-                    <li>Update</li>
+                    <li>{t('landing.connect.can.search')}</li>
+                    <li>{t('landing.connect.can.read')}</li>
+                    <li>{t('landing.connect.can.create')}</li>
+                    <li>{t('landing.connect.can.update')}</li>
                   </ul>
                   <ul className="landing-cannot">
-                    <li>Delete anything</li>
-                    <li>Change sharing</li>
+                    <li>{t('landing.connect.cannot.delete')}</li>
+                    <li>{t('landing.connect.cannot.share')}</li>
                   </ul>
                 </div>
-                <p className="landing-small">You can revoke a client at any time.</p>
+                <p className="landing-small">{t('landing.connect.can.revoke')}</p>
               </div>
             </aside>
           </>,
@@ -415,101 +404,74 @@ export function Landing({
 
         {section(
           'ask',
-          'What to ask',
-          'Ask in your own words.',
-          'Once connected, talk to your AI the way you’d ask a colleague.',
+          t('landing.ask.label'),
+          t('landing.ask.title'),
+          t('landing.ask.intro'),
           <ul className="landing-asks">
-            <li>
-              <span className="landing-ask-bubble">“What prompts do I have?”</span>
-            </li>
-            <li>
-              <span className="landing-ask-bubble">
-                “Run my apply prompt” — or just “prompt apply”
-              </span>
-            </li>
-            <li>
-              <span className="landing-ask-bubble">“Use my cover-letters skill for this job”</span>
-            </li>
-            <li>
-              <span className="landing-ask-bubble">
-                “Save this as a prompt called weekly review”
-              </span>
-            </li>
-            <li>
-              <span className="landing-ask-bubble">“Add this to today’s note”</span>
-            </li>
-            <li>
-              <span className="landing-ask-bubble">“What tasks are open in Jobs?”</span>
-            </li>
+            {ASKS.map((key) => (
+              <li key={key}>
+                <span className="landing-ask-bubble">{t(key)}</span>
+              </li>
+            ))}
           </ul>,
         )}
 
         {section(
           'faq',
-          'Questions',
-          'The short answers.',
-          'How to get going, and what to do when a sign-in is blocked.',
+          t('landing.nav.faq'),
+          t('landing.faq.title'),
+          t('landing.faq.intro'),
           <div className="landing-faq">
-            <Question title="How do I get started?" open>
+            <Question title={t('landing.faq.start.q')} open>
               <ol className="landing-list">
                 <li>
-                  <strong>Sign in</strong> — the same account on the web, your phone and any AI
-                  client you connect.
+                  {tx('landing.faq.start.signIn', {
+                    strong: <strong>{t('landing.signIn')}</strong>,
+                  })}
                 </li>
                 <li>
-                  <strong>Create a library.</strong> A library holds notes, prompts, skills and
-                  files; your first one is offered the name {BRAND}. Make more for different areas,
-                  and share one with other people when you want them in it.
+                  {tx('landing.faq.start.library', {
+                    strong: <strong>{t('landing.faq.start.library.strong')}</strong>,
+                    brand: BRAND,
+                  })}
                 </li>
                 <li>
-                  <strong>Press + New</strong> to create a note, a prompt, a skill, today’s note, a
-                  folder, or to upload files. The Home page brings pinned items, recent notes,
-                  prompts, skills and tasks together.
+                  {tx('landing.faq.start.new', {
+                    strong: <strong>{t('landing.faq.start.new.strong')}</strong>,
+                  })}
                 </li>
               </ol>
             </Question>
-            <Question title="What’s the difference between a prompt and a skill?">
+            <Question title={t('landing.faq.diff.q')}>
               <p>
-                A <strong>prompt</strong> is a note in the Prompts folder, written once and reused.
-                Write the parts that change as {'{{placeholders}}'} — the Prompts page (or Claude,
-                when you connect it) asks for their values and fills them in. Files embedded in a
-                prompt travel with it.
+                {tx('landing.faq.diff.prompt', {
+                  prompt: <strong>{t('landing.faq.diff.promptWord')}</strong>,
+                  ph: t('landing.faq.diff.placeholders'),
+                })}
               </p>
               <p>
-                A <strong>skill</strong> is a folder in Skills holding a SKILL.md — Claude’s format,
-                with a name and a description saying when to use it, followed by the instructions.
-                Every other note and file in that folder is part of the skill. Download a skill for
-                Claude (.zip) from its row when you want to use it outside {BRAND}.
+                {tx('landing.faq.diff.skill', {
+                  skill: <strong>{t('landing.faq.diff.skillWord')}</strong>,
+                  brand: BRAND,
+                })}
               </p>
             </Question>
-            <Question title="What else can I do with notes, every day?">
+            <Question title={t('landing.faq.daily.q')}>
               <ul className="landing-list">
-                <li>Write in folders, search everything, or filter the tree by tag.</li>
-                <li>Today’s note and the Tasks view keep the day’s list in one place.</li>
-                <li>Attach files with drag and drop, or with a folder’s “Upload here…” menu.</li>
-                <li>
-                  Deleted things go to Trash; export a library (.zip) whenever you want a copy.
-                </li>
+                <li>{t('landing.faq.daily.folders')}</li>
+                <li>{t('landing.faq.daily.today')}</li>
+                <li>{t('landing.faq.daily.attach')}</li>
+                <li>{t('landing.faq.daily.trash')}</li>
               </ul>
             </Question>
-            <Question title="Google says “Access blocked” or “invalid request”">
-              <p>
-                The redirect URI isn’t registered for the client you used. Use exactly the server
-                URL and client ID from Connect AI, and sign in with the same account as in {BRAND}.
-              </p>
+            <Question title={t('landing.faq.blocked.q')}>
+              <p>{t('landing.faq.blocked.a', { brand: BRAND })}</p>
             </Question>
-            <Question title="My AI says to approve the connection">
-              <p>
-                The connection is waiting for you: open Settings → Claude connections and approve
-                it. It happens the first time, and again when Claude asks you to sign in about once
-                a month.
-              </p>
+            <Question title={t('landing.faq.approve.q')}>
+              <p>{t('landing.faq.approve.a')}</p>
             </Question>
-            <Question title="Can a connected AI delete my notes?">
-              <p>
-                No. It can search, read, create and update notes, prompts, skills, tasks and
-                attachments, but it can’t delete anything or change who a library is shared with.
-              </p>
+            <Question title={t('landing.faq.delete.q')}>
+              <p>{t('landing.faq.delete.a')}</p>
             </Question>
           </div>,
         )}
@@ -521,10 +483,8 @@ export function Landing({
             {'{ }'}
           </span>
           <div className="landing-band-text">
-            <h2 id="landing-cta-title">Your best prompts, one name away.</h2>
-            <p>
-              Make a library, save the prompt you keep retyping, and connect the AI you already use.
-            </p>
+            <h2 id="landing-cta-title">{t('landing.cta.title')}</h2>
+            <p>{t('landing.cta.body')}</p>
           </div>
           {signInButtons(true)}
         </div>
@@ -535,16 +495,26 @@ export function Landing({
           <BrandMark size={18} />
           <span>{BRAND}</span>
         </span>
-        <p>Your prompts, ready to fill in and send to Claude, with their files and notes.</p>
-        <nav aria-label="Footer">
-          <a href="#landing-how">How it works</a>
-          <a href="#landing-connect">Connect AI</a>
-          <a href="#landing-faq">Questions</a>
+        <p>{t('landing.footer.text')}</p>
+        <nav aria-label={t('landing.footer.label')}>
+          <a href="#landing-how">{t('landing.nav.how')}</a>
+          <a href="#landing-connect">{t('landing.nav.connect')}</a>
+          <a href="#landing-faq">{t('landing.nav.faq')}</a>
         </nav>
       </footer>
     </div>
   );
 }
+
+/** The example requests in "What to ask", in order. */
+const ASKS = [
+  'landing.ask.list',
+  'landing.ask.run',
+  'landing.ask.skill',
+  'landing.ask.save',
+  'landing.ask.today',
+  'landing.ask.tasks',
+] as const satisfies readonly MessageKey[];
 
 function Feature({
   icon,
@@ -591,7 +561,7 @@ type ClientTab = { id: string; label: string; title: string; body: ReactNode };
  * One client's steps at a time. Every panel is in the markup (the inactive ones `hidden`), so the
  * page reads in full without script and in find-in-page once a tab is chosen.
  */
-function ClientTabs({ tabs }: { tabs: ClientTab[] }) {
+function ClientTabs({ label, tabs }: { label: string; tabs: ClientTab[] }) {
   const base = useId();
   const [active, setActive] = useState(tabs[0]?.id ?? '');
   const refs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -615,53 +585,53 @@ function ClientTabs({ tabs }: { tabs: ClientTab[] }) {
 
   return (
     <div className="landing-tabs">
-      <div className="landing-tablist" role="tablist" aria-label="AI client">
-        {tabs.map((t, i) => (
+      <div className="landing-tablist" role="tablist" aria-label={label}>
+        {tabs.map((tab, i) => (
           <button
-            key={t.id}
+            key={tab.id}
             ref={(el) => {
-              refs.current[t.id] = el;
+              refs.current[tab.id] = el;
             }}
             type="button"
             role="tab"
-            id={`${base}-tab-${t.id}`}
-            aria-controls={`${base}-panel-${t.id}`}
-            aria-selected={active === t.id}
-            tabIndex={active === t.id ? 0 : -1}
-            onClick={() => setActive(t.id)}
+            id={`${base}-tab-${tab.id}`}
+            aria-controls={`${base}-panel-${tab.id}`}
+            aria-selected={active === tab.id}
+            tabIndex={active === tab.id ? 0 : -1}
+            onClick={() => setActive(tab.id)}
             onKeyDown={(e) => onKey(e, i)}
           >
-            {t.label}
+            {tab.label}
           </button>
         ))}
       </div>
-      {tabs.map((t) => (
+      {tabs.map((tab) => (
         <div
-          key={t.id}
+          key={tab.id}
           role="tabpanel"
-          id={`${base}-panel-${t.id}`}
-          aria-labelledby={`${base}-tab-${t.id}`}
+          id={`${base}-panel-${tab.id}`}
+          aria-labelledby={`${base}-tab-${tab.id}`}
           className="landing-tabpanel"
-          hidden={active !== t.id}
+          hidden={active !== tab.id}
         >
-          <h3>{t.title}</h3>
-          {t.body}
+          <h3>{tab.title}</h3>
+          {tab.body}
         </div>
       ))}
     </div>
   );
 }
 
-const DEMO_FIELDS = [
-  { name: 'role', example: 'Solutions Architect' },
-  { name: 'company', example: 'Northwind' },
-] as const;
-type DemoField = (typeof DEMO_FIELDS)[number]['name'];
+const DEMO_FIELDS = ['role', 'company'] as const;
+type DemoField = (typeof DEMO_FIELDS)[number];
+
+/** A blank's name as the demo shows it ("role"; "cargo" in Portuguese). */
+const fieldName = (k: DemoField) => t(`landing.demo.field.${k}`);
 
 /** The prompt the hero demo fills in, as the Prompts page would. */
 export function fillDemo(values: Record<DemoField, string>): string {
-  const v = (k: DemoField) => values[k].trim() || `{{${k}}}`;
-  return `Write a cover letter for the ${v('role')} role at ${v('company')}. Keep it under 250 words and follow house-style.md.`;
+  const v = (k: DemoField) => values[k].trim() || `{{${fieldName(k)}}}`;
+  return t('landing.demo.text', { role: v('role'), company: v('company'), file: 'house-style.md' });
 }
 
 /**
@@ -669,17 +639,18 @@ export function fillDemo(values: Record<DemoField, string>): string {
  * "Copy prompt" copies the result, as in the app.
  */
 function PromptDemo({ copy }: { copy: (text: string) => Promise<boolean> }) {
+  const { tx } = useT();
   const base = useId();
   const [values, setValues] = useState<Record<DemoField, string>>({ role: '', company: '' });
   const [copied, setCopied] = useState<boolean | undefined>(undefined);
-  const filled = DEMO_FIELDS.filter((f) => values[f.name].trim()).length;
+  const filled = DEMO_FIELDS.filter((f) => values[f].trim()).length;
 
   const blank = (k: DemoField) => {
     const v = values[k].trim();
     return v ? (
       <span className="demo-filled">{v}</span>
     ) : (
-      <span className="landing-blank">{`{{${k}}}`}</span>
+      <span className="landing-blank">{`{{${fieldName(k)}}}`}</span>
     );
   };
 
@@ -688,34 +659,35 @@ function PromptDemo({ copy }: { copy: (text: string) => Promise<boolean> }) {
       <div className="demo-sheet">
         <div className="demo-head">
           <Icon name="prompt" size={18} />
-          <span className="demo-title">Cover letter</span>
+          <span className="demo-title">{t('landing.demo.title')}</span>
           <small>Prompts</small>
         </div>
         <fieldset className="demo-panel">
           <legend>
-            Use this prompt{' '}
-            <small>
-              {filled} of {DEMO_FIELDS.length} filled
-            </small>
+            {t('landing.demo.use')}{' '}
+            <small>{t('landing.demo.filled', { filled, total: DEMO_FIELDS.length })}</small>
           </legend>
           {DEMO_FIELDS.map((f) => (
-            <label key={f.name} className="demo-field">
-              <span>{f.name}</span>
+            <label key={f} className="demo-field">
+              <span>{fieldName(f)}</span>
               <input
-                value={values[f.name]}
-                placeholder={`e.g. ${f.example}`}
+                value={values[f]}
+                placeholder={t('landing.demo.example', { example: t(`landing.demo.example.${f}`) })}
                 spellCheck={false}
                 onChange={(e) => {
                   setCopied(undefined);
-                  setValues((cur) => ({ ...cur, [f.name]: e.target.value }));
+                  setValues((cur) => ({ ...cur, [f]: e.target.value }));
                 }}
               />
             </label>
           ))}
         </fieldset>
         <p className="demo-text" aria-live="polite">
-          Write a cover letter for the {blank('role')} role at {blank('company')}. Keep it under 250
-          words and follow <span className="demo-file">house-style.md</span>.
+          {tx('landing.demo.text', {
+            role: blank('role'),
+            company: blank('company'),
+            file: <span className="demo-file">house-style.md</span>,
+          })}
         </p>
         <div className="demo-actions">
           <button
@@ -724,16 +696,14 @@ function PromptDemo({ copy }: { copy: (text: string) => Promise<boolean> }) {
             onClick={() => void copy(fillDemo(values)).then(setCopied)}
           >
             <Icon name="copy" size={14} />
-            {copied ? 'Copied' : 'Copy prompt'}
+            {copied ? t('common.copied') : t('landing.demo.copy')}
           </button>
           <span className="demo-ask">
-            or ask Claude: <q>prompt cover letter</q>
+            {tx('landing.demo.ask', { q: <q>{t('landing.demo.askName')}</q> })}
           </span>
         </div>
       </div>
-      <figcaption id={`${base}-cap`}>
-        Try it: type in the blanks. A real prompt works the same way in your library.
-      </figcaption>
+      <figcaption id={`${base}-cap`}>{t('landing.demo.caption')}</figcaption>
     </figure>
   );
 }

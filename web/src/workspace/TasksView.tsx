@@ -2,12 +2,13 @@ import type { NoteMeta, TasksRes, VaultTask } from '@notes/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, NotFoundError, type TaskFilter } from '../api';
+import { type MessageKey, t, useT } from '../i18n';
 import { groupTasks, toggleVaultTask } from '../tasks';
 
-const FILTERS: { id: TaskFilter; label: string }[] = [
-  { id: 'open', label: 'Open' },
-  { id: 'done', label: 'Done' },
-  { id: 'all', label: 'All' },
+const FILTERS: { id: TaskFilter; label: MessageKey }[] = [
+  { id: 'open', label: 'sidebar.tasks.open' },
+  { id: 'done', label: 'sidebar.tasks.done' },
+  { id: 'all', label: 'sidebar.tasks.all' },
 ];
 
 export const taskKey = (t: Pick<VaultTask, 'noteId' | 'line'>) => `${t.noteId}:${t.line}`;
@@ -34,13 +35,14 @@ export function TaskList({
   onToggle: (t: VaultTask) => void;
   onOpen: (t: VaultTask) => void;
 }) {
+  const { tx } = useT();
   const groups = tasks ? groupTasks(tasks) : [];
   return (
     <section className="view-page" aria-labelledby="tasks-h">
       <header className="view-head">
-        <h1 id="tasks-h">Tasks</h1>
+        <h1 id="tasks-h">{t('sidebar.tasks')}</h1>
         <fieldset className="seg">
-          <legend className="sr-only">Show</legend>
+          <legend className="sr-only">{t('sidebar.tasks.show')}</legend>
           {FILTERS.map((f) => (
             <label key={f.id} className="seg-opt">
               <input
@@ -50,34 +52,33 @@ export function TaskList({
                 checked={filter === f.id}
                 onChange={() => onFilter(f.id)}
               />
-              <span>{f.label}</span>
+              <span>{t(f.label)}</span>
             </label>
           ))}
         </fieldset>
       </header>
       <p className="view-intro">
-        Every checkbox in this library’s notes (a line starting with <code>- [ ]</code>). New ones
-        can take a few seconds to show up.
-        {!canEdit && ' This library is read-only for you.'}
+        {tx('sidebar.tasks.intro', { code: <code>- [ ]</code> })}
+        {!canEdit && ` ${t('sidebar.tasks.readOnly')}`}
       </p>
       {stale && (
         <p className="view-warning" role="status">
-          This list was out of date, so nothing was changed. It has been refreshed; try again.
+          {t('sidebar.tasks.stale')}
         </p>
       )}
       {error ? (
         <p className="panel-note" role="alert">
-          Couldn’t load the tasks. {String(error)}
+          {t('sidebar.tasks.loadError', { error: String(error) })}
         </p>
       ) : !tasks ? (
-        <p className="panel-note">Loading…</p>
+        <p className="panel-note">{t('common.loading')}</p>
       ) : groups.length === 0 ? (
         <p className="view-empty">
           {filter === 'open'
-            ? 'No open tasks.'
+            ? t('sidebar.tasks.noOpen')
             : filter === 'done'
-              ? 'No finished tasks yet.'
-              : 'No tasks yet.'}
+              ? t('sidebar.tasks.noDone')
+              : t('sidebar.tasks.none')}
         </p>
       ) : (
         <ul className="task-groups">
@@ -88,17 +89,21 @@ export function TaskList({
                 {g.path.includes('/') && <small> {g.path.slice(0, g.path.lastIndexOf('/'))}</small>}
               </h2>
               <ul className="task-list">
-                {g.tasks.map((t) => (
-                  <li key={taskKey(t)} className={t.done ? 'task done' : 'task'}>
+                {g.tasks.map((task) => (
+                  <li key={taskKey(task)} className={task.done ? 'task done' : 'task'}>
                     <input
                       type="checkbox"
-                      checked={t.done}
-                      disabled={!canEdit || busy.has(taskKey(t))}
-                      aria-label={t.done ? `Mark “${t.text}” not done` : `Mark “${t.text}” done`}
-                      onChange={() => onToggle(t)}
+                      checked={task.done}
+                      disabled={!canEdit || busy.has(taskKey(task))}
+                      aria-label={
+                        task.done
+                          ? t('sidebar.tasks.markUndone', { text: task.text })
+                          : t('sidebar.tasks.markDone', { text: task.text })
+                      }
+                      onChange={() => onToggle(task)}
                     />
-                    <button type="button" className="task-text" onClick={() => onOpen(t)}>
-                      {t.text || <em>(empty task)</em>}
+                    <button type="button" className="task-text" onClick={() => onOpen(task)}>
+                      {task.text || <em>{t('sidebar.tasks.empty')}</em>}
                     </button>
                   </li>
                 ))}
@@ -133,13 +138,13 @@ export function TasksView({
   const key = ['tasks', vaultId, filter] as const;
   const q = useQuery({ queryKey: key, queryFn: () => api.tasks(vaultId, filter) });
 
-  const toggle = async (t: VaultTask) => {
+  const toggle = async (task: VaultTask) => {
     if (!canEdit) return;
-    const k = taskKey(t);
+    const k = taskKey(task);
     setBusy((b) => new Set(b).add(k));
     setStale(false);
     try {
-      const r = await toggleVaultTask(api, vaultId, t);
+      const r = await toggleVaultTask(api, vaultId, task);
       if (r.kind === 'stale') {
         setStale(true);
         await qc.invalidateQueries({ queryKey: ['tasks', vaultId] });
@@ -152,11 +157,11 @@ export function TasksView({
               }
             : res,
         );
-        void qc.invalidateQueries({ queryKey: ['note', vaultId, t.noteId] });
+        void qc.invalidateQueries({ queryKey: ['note', vaultId, task.noteId] });
         await qc.invalidateQueries({ queryKey: ['tasks', vaultId] });
       } else {
         onMeta(r.meta);
-        void qc.invalidateQueries({ queryKey: ['note', vaultId, t.noteId] });
+        void qc.invalidateQueries({ queryKey: ['note', vaultId, task.noteId] });
         // The server's list catches up a few seconds later; show the tick now.
         qc.setQueryData<TasksRes>(key, (res) =>
           res
@@ -170,7 +175,12 @@ export function TasksView({
       if (e instanceof NotFoundError) {
         setStale(true);
         await qc.invalidateQueries({ queryKey: ['tasks', vaultId] });
-      } else notify(`Couldn’t update the task. ${e instanceof Error ? e.message : String(e)}`);
+      } else
+        notify(
+          t('sidebar.tasks.updateError', {
+            error: e instanceof Error ? e.message : String(e),
+          }),
+        );
     } finally {
       setBusy((b) => {
         const n = new Set(b);
@@ -192,8 +202,8 @@ export function TasksView({
         setFilter(f);
         setStale(false);
       }}
-      onToggle={(t) => void toggle(t)}
-      onOpen={(t) => onOpen(t.noteId, t.line)}
+      onToggle={(task) => void toggle(task)}
+      onOpen={(task) => onOpen(task.noteId, task.line)}
     />
   );
 }

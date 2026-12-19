@@ -5,24 +5,28 @@
  * the folders that still hold it.
  */
 import type { folderContents, NoteMeta, TreeFile } from '@notes/core';
+import { t, tn } from '../i18n';
 
 type Contents = ReturnType<typeof folderContents>;
-
-const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export function folderDeleteSummary(c: Contents): string {
   const top = c.folders[c.folders.length - 1] ?? '';
   const subfolders = c.folders.length - 1;
   if (!c.notes.length && !c.files.length && !subfolders)
-    return `The empty folder “${top}” will be removed.`;
+    return t('workspace.folderDelete.empty', { name: top });
   const parts = [
-    c.notes.length ? count(c.notes.length, 'note', 'notes') : '',
-    c.files.length ? count(c.files.length, 'attachment', 'attachments') : '',
-    subfolders ? count(subfolders, 'subfolder', 'subfolders') : '',
+    c.notes.length ? tn('workspace.folderDelete.notes', c.notes.length) : '',
+    c.files.length ? tn('workspace.folderDelete.attachments', c.files.length) : '',
+    subfolders ? tn('workspace.folderDelete.subfolders', subfolders) : '',
   ].filter(Boolean);
   const list =
-    parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
-  return `“${top}” and everything in it go to the trash: ${list}.`;
+    parts.length > 1
+      ? t('workspace.folderDelete.and', {
+          list: parts.slice(0, -1).join(', '),
+          last: parts[parts.length - 1] ?? '',
+        })
+      : (parts[0] ?? '');
+  return t('workspace.folderDelete.summary', { name: top, list });
 }
 
 export type FolderDeleteDeps = {

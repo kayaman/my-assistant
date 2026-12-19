@@ -1,4 +1,5 @@
 /** "Go to heading": the outline of the active note (was the right panel's outline). */
+import { useT } from '../../i18n';
 import type { Heading } from '../../outline';
 import { Modal } from '../../ui/Modal';
 
@@ -11,10 +12,11 @@ export function OutlineDialog({
   onGo: (line: number) => void;
   onClose: () => void;
 }) {
+  const { t } = useT();
   return (
-    <Modal title="Go to heading" onClose={onClose}>
+    <Modal title={t('note.outline.title')} onClose={onClose}>
       {headings.length === 0 ? (
-        <p className="modal-text">This note has no headings yet. Start a line with # to add one.</p>
+        <p className="modal-text">{t('note.outline.empty')}</p>
       ) : (
         <ul className="outline">
           {headings.map((h) => (
