@@ -4,7 +4,7 @@
  * deleted-account tombstone).
  */
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
-import type { Role } from '@notes/core';
+import { type Role, roleAtLeast } from '@notes/core';
 import { requireRole } from '../auth';
 import { ddb, TABLE } from '../db/client';
 import { isDeleted } from '../db/guards';
@@ -12,6 +12,7 @@ import { keys } from '../db/keys';
 import { HttpError } from '../http';
 import { normalizePath, pathKey, titleFromPath } from '../lib/parse';
 import { getNoteItem, listNoteItems, type NoteItem } from '../repo/notes';
+import { listSharedNotes } from '../repo/shares';
 import { listVaults } from '../repo/users';
 
 /** A refusal whose message is shown to the assistant as is. */
@@ -21,7 +22,16 @@ export const ACCOUNT_DELETED = 'This account has been deleted; its notes are no 
 
 const quoted = (s: string) => JSON.stringify(s);
 
-export type VaultRef = { id: string; name: string; role: Role };
+export type VaultRef = {
+  id: string;
+  name: string;
+  role: Role;
+  /**
+   * Share-only access: the caller is not a vault member, so only these note ids (shared
+   * with at least the role this resolution required) are visible. Undefined for members.
+   */
+  accessibleIds?: ReadonlySet<string>;
+};
 
 /**
  * A tool's library argument: `library`, or `vault`, its old name, still accepted for one release
@@ -58,6 +68,45 @@ export async function resolveVault(sub: string, ref: string, minRole: Role): Pro
   }
   if (!hit) {
     if (await isDeleted(sub)) throw new ToolError(ACCOUNT_DELETED);
+    // Share-only libraries: vaults where the caller holds per-note shares but no
+    // membership. The accessible set is limited to shares meeting `minRole`, so a
+    // viewer-only share cannot be written through an editor resolution (and vice versa).
+    const shared = await listSharedNotes(sub).catch(() => []);
+    const byVault = new Map<string, { name: string; notes: { id: string; role: Role }[] }>();
+    for (const s of shared) {
+      const g = byVault.get(s.vaultId) ?? { name: s.vaultName, notes: [] };
+      g.notes.push({ id: s.noteId, role: s.role });
+      byVault.set(s.vaultId, g);
+    }
+    let sharedHit = [...byVault.entries()].find(([id]) => id === wanted);
+    if (!sharedHit) {
+      const named = [...byVault.entries()].filter(
+        ([, g]) => g.name.toLowerCase() === wanted.toLowerCase(),
+      );
+      if (named.length > 1) {
+        throw new ToolError(
+          `Several shared libraries are named ${quoted(wanted)}: ${named
+            .map(([id, g]) => `${quoted(g.name)} (id ${id})`)
+            .join(', ')}. Pass the library id instead.`,
+        );
+      }
+      sharedHit = named[0];
+    }
+    if (sharedHit) {
+      const [id, g] = sharedHit;
+      const atRole = g.notes.filter((n) => roleAtLeast(n.role, minRole));
+      if (!atRole.length) {
+        throw new ToolError(
+          `You have only viewer access to the shared notes in library ${quoted(g.name)}: changing notes there needs an editor share on the note.`,
+        );
+      }
+      return {
+        id,
+        name: g.name,
+        role: atRole.some((n) => n.role === 'editor') ? 'editor' : 'viewer',
+        accessibleIds: new Set(atRole.map((n) => n.id)),
+      };
+    }
     const list = vaults.map((v) => `${quoted(v.name)} (id ${v.id})`).join(', ');
     throw new ToolError(
       vaults.length
@@ -117,10 +166,15 @@ export async function resolveNote(vault: VaultRef, ref: string): Promise<NoteIte
   const v = vault.id;
   const raw = ref.trim();
   if (!raw) throw new ToolError('The note argument is empty: pass a note id, path or title.');
+  // Share-only caller: notes outside the accessible set do not exist for them.
+  const visible = (item: NoteItem) => !vault.accessibleIds || vault.accessibleIds.has(item.id);
 
   if (raw.length <= 128 && !/[/\\]/.test(raw)) {
     const byId = await itemOrUndefined(v, raw);
-    if (byId) return byId;
+    if (byId) {
+      if (!visible(byId)) throw notFound(raw, vault);
+      return byId;
+    }
   }
 
   let path: string;
@@ -134,7 +188,7 @@ export async function resolveNote(vault: VaultRef, ref: string): Promise<NoteIte
     for (const p of /\.md$/i.test(path) ? [path] : [`${path}.md`, path]) {
       const id = await noteIdAtPath(v, p);
       const item = id ? await itemOrUndefined(v, id) : undefined;
-      if (item) return item;
+      if (item && visible(item)) return item;
     }
     if (path.includes('/')) throw notFound(raw, vault);
   }
@@ -143,6 +197,7 @@ export async function resolveNote(vault: VaultRef, ref: string): Promise<NoteIte
   const all = await listNoteItems(v, ['id', 'path']);
   const hits = all
     .filter((n) => titleFromPath(String(n.path)).toLowerCase() === title)
+    .filter((n) => !vault.accessibleIds || vault.accessibleIds.has(String(n.id)))
     .sort((a, b) => String(a.path).localeCompare(String(b.path)));
   if (hits.length > 1) {
     throw new ToolError(

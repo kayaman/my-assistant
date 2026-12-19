@@ -48,6 +48,7 @@ import { type TxItem, transact } from '../db/tx';
 import { HttpError } from '../http';
 import { deleteAllConnections } from './mcpConnections';
 import { type AccountEvent, sendDelayed } from './purgeEvents';
+import { revokeTeamGrants } from './teams';
 
 export const cognito = new CognitoIdentityProviderClient({});
 export const lambda = new LambdaClient({});
@@ -331,6 +332,48 @@ export async function runAccountDeletion(
     });
     await deleteInvitePairs(invites.map((i) => ({ email, vaultId: String(i.vaultId) })));
   }
+  // Teams: leave others' teams (revoking team-shared grants), delete the owned team
+  // partition (META, members, invite mirrors + primaries), drop team invites addressed
+  // to the user's email, and every per-note share granted to the user.
+  const teamRows = await queryAll({
+    IndexName: 'GSI1',
+    KeyConditionExpression: 'GSI1PK = :pk AND begins_with(GSI1SK, :sk)',
+    ExpressionAttributeValues: { ':pk': `USER#${sub}`, ':sk': 'TEAM#' },
+  });
+  for (const r of teamRows) {
+    const teamId = String(r.teamId);
+    if (teamId !== sub) await revokeTeamGrants(teamId, sub);
+  }
+  await batchDelete(teamRows.map((r) => ({ PK: String(r.PK), SK: String(r.SK) })));
+  const ownedTeam = await queryAll({
+    KeyConditionExpression: 'PK = :pk',
+    ExpressionAttributeValues: { ':pk': `TEAM#${sub}` },
+  });
+  const ownedInvitePrimaries = ownedTeam
+    .filter((i) => String(i.SK).startsWith('INVITE#'))
+    .map((i) => keys.teamInvite(String(i.email), sub));
+  await batchDelete([
+    ...ownedTeam.map((i) => ({ PK: String(i.PK), SK: String(i.SK) })),
+    ...ownedInvitePrimaries,
+  ]);
+  if (email) {
+    const teamInvites = await queryAll({
+      KeyConditionExpression: 'PK = :pk',
+      ExpressionAttributeValues: { ':pk': `TINVITE#${email}` },
+      ConsistentRead: true,
+    });
+    await batchDelete([
+      ...teamInvites.map((i) => ({ PK: String(i.PK), SK: String(i.SK) })),
+      ...teamInvites.map((i) => keys.teamInviteMirror(String(i.teamId), email)),
+    ]);
+  }
+  const myShares = await queryAll({
+    IndexName: 'GSI1',
+    KeyConditionExpression: 'GSI1PK = :pk AND begins_with(GSI1SK, :sk)',
+    ExpressionAttributeValues: { ':pk': `USER#${sub}`, ':sk': 'NOTE-SHARE#' },
+  });
+  await batchDelete(myShares.map((i) => ({ PK: String(i.PK), SK: String(i.SK) })));
+
   // Claude (MCP) connections; pass 2 catches one stored by a tool call racing pass 1.
   await deleteAllConnections(sub);
 

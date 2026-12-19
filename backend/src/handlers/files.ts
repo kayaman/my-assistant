@@ -1,8 +1,9 @@
 import type { CreateFileRes, FileMeta, FilesRes, FileUrlRes } from '@notes/core';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { requireRole } from '../auth';
-import { empty, json, readJson } from '../http';
+import { empty, HttpError, json, readJson } from '../http';
 import { completeFile, createFile, fileUrl, listFiles, moveFile } from '../repo/files';
+import { canReadEmbeddedFile } from '../repo/shares';
 import { trashFile } from '../repo/trash';
 
 type Ctx = {
@@ -42,7 +43,13 @@ export const fileRoutes: Record<string, Route> = {
   },
 
   'GET /api/vaults/{vaultId}/files/{fileId}/url': async (c) => {
-    await requireRole(vault(c), c.sub, 'viewer');
+    try {
+      await requireRole(vault(c), c.sub, 'viewer');
+    } catch (err) {
+      // A teammate with only a per-note share may still read files embedded in that note.
+      if (!(err instanceof HttpError && err.status === 403)) throw err;
+      if (!(await canReadEmbeddedFile(vault(c), file(c), c.sub))) throw err;
+    }
     const download = c.event.queryStringParameters?.download === '1';
     const res: FileUrlRes = await fileUrl(vault(c), file(c), download);
     return json(200, res);

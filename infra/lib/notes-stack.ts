@@ -18,6 +18,7 @@ import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as ddb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as kms from 'aws-cdk-lib/aws-kms';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import { SqsDestination } from 'aws-cdk-lib/aws-lambda-destinations';
 import { DynamoEventSource, SqsDlq, SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
@@ -63,6 +64,11 @@ export interface NotesStackProps extends StackProps {
   /** Offer Sign in with Apple (secret notes/{stage}/apple-oauth must exist). Default false. */
   apple?: boolean;
   /**
+   * Run the GitHub OIDC bridge (backend/src/github-oidc): GitHub OAuth wrapped as an OpenID
+   * provider Cognito can federate with. Needs the notes/{stage}/github-oauth secret. Default false.
+   */
+  github?: boolean;
+  /**
    * More redirect URIs for the MCP client: ChatGPT's per-app one
    * (https://chatgpt.com/connector/oauth/<id>, shown when the app is created there).
    */
@@ -80,6 +86,9 @@ const PUBLIC_BURST = 40;
  */
 const MCP_RATE = 50;
 const MCP_BURST = 100;
+/** Per-route throttling of the GitHub OIDC bridge's unauthenticated routes. */
+const GITHUB_RATE = 10;
+const GITHUB_BURST = 20;
 /** McpFn's reserved concurrency: caps its cost and keeps it from starving ApiFn. */
 const MCP_CONCURRENCY = 10;
 /** Claude Code's fixed OAuth loopback port (`claude mcp add ... --callback-port 33418`). */
@@ -326,6 +335,27 @@ export class NotesStack extends Stack {
       }),
     );
 
+    // Pre token generation: every sign-in refreshes the profile (email, verified flag, name)
+    // from Cognito and picks up team invites (backend/src/handlers/authSync.ts). Short and
+    // best effort: it must never block a sign-in.
+    const authSyncFn = new NodejsFunction(this, 'AuthSyncFn', {
+      entry: here('../../backend/src/handlers/authSync.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 256,
+      timeout: Duration.seconds(5),
+      projectRoot: here('../..'),
+      depsLockFilePath: here('../../pnpm-lock.yaml'),
+      bundling: { format: OutputFormat.ESM, minify: true, sourceMap: true },
+      environment: {
+        TABLE_NAME: table.tableName,
+        NODE_OPTIONS: '--enable-source-maps',
+      },
+    });
+    table.grantReadWriteData(authSyncFn);
+    pool.addTrigger(cognito.UserPoolOperation.PRE_TOKEN_GENERATION, authSyncFn);
+
     // ---- account deletion: the async worker (PurgeFn) and the purge of each deleted vault ----
     const purgeFailures = new sqs.Queue(this, 'PurgeFailures', {
       retentionPeriod: Duration.days(14),
@@ -457,7 +487,9 @@ export class NotesStack extends Stack {
       }),
     );
 
-    const apiInt = new HttpLambdaIntegration('ApiInt', apiFn);
+    // One invoke permission for the whole API instead of one per route: ApiFn serves 60+
+    // routes, more than its resource policy's size limit holds.
+    const apiInt = new HttpLambdaIntegration('ApiInt', apiFn, { scopePermissionToRoute: false });
     const { GET, POST, PUT, PATCH, DELETE } = apigw.HttpMethod;
     const v = '/api/vaults/{vaultId}';
     const n = `${v}/notes/{noteId}`;
@@ -483,6 +515,21 @@ export class NotesStack extends Stack {
       [`${v}/files/{fileId}`, [PATCH, DELETE]],
     ];
     for (const [path, methods] of notesRoutes) {
+      api.addRoutes({ path, methods, integration: apiInt, authorizer });
+    }
+    // Teams and per-note shares (backend/src/repo/teams.ts, shares.ts): same router Lambda.
+    const teamRoutes: [string, apigw.HttpMethod[]][] = [
+      ['/api/team', [GET, PATCH]],
+      ['/api/team/invites', [POST]],
+      ['/api/team/members/{memberKey}', [DELETE]],
+      ['/api/teams/{teamId}', [GET]],
+      ['/api/teams/{teamId}/membership', [DELETE]],
+      ['/api/shared-notes', [GET]],
+      [`${v}/shares/team`, [POST, DELETE]],
+      [`${n}/shares`, [GET]],
+      [`${n}/shares/team`, [POST, DELETE]],
+    ];
+    for (const [path, methods] of teamRoutes) {
       api.addRoutes({ path, methods, integration: apiInt, authorizer });
     }
     // M7 sharing: same router Lambda (backend/src/repo/members.ts).
@@ -993,6 +1040,79 @@ export class NotesStack extends Stack {
         zone,
         recordName: authDomain,
         target: route53.RecordTarget.fromAlias(new targets.UserPoolDomainTarget(authDomainRes)),
+      });
+    }
+
+    // ---- GitHub sign-in bridge (opt-in, see bin/stage.ts) ----
+    if (props.github) {
+      // Authorization state between /authorize and /callback; items expire on their own.
+      const oidcState = new ddb.Table(this, 'GitHubOidcState', {
+        partitionKey: { name: 'id', type: ddb.AttributeType.STRING },
+        billingMode: ddb.BillingMode.PAY_PER_REQUEST,
+        timeToLiveAttribute: 'expiresAt',
+        removalPolicy,
+      });
+      // Signs the ID tokens Cognito receives; the private key never leaves KMS.
+      const signingKey = new kms.Key(this, 'GitHubOidcSigningKey', {
+        keySpec: kms.KeySpec.RSA_2048,
+        keyUsage: kms.KeyUsage.SIGN_VERIFY,
+        removalPolicy,
+      });
+      const githubSecret = `notes/${stage}/github-oauth`;
+      const oidcFn = new NodejsFunction(this, 'GitHubOidcFn', {
+        entry: here('../../backend/src/github-oidc/handler.ts'),
+        handler: 'handler',
+        runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
+        memorySize: 256,
+        timeout: Duration.seconds(15),
+        // Unauthenticated routes: cap what a flood can cost.
+        reservedConcurrentExecutions: 5,
+        projectRoot: here('../..'),
+        depsLockFilePath: here('../../pnpm-lock.yaml'),
+        bundling: { format: OutputFormat.ESM, minify: true, sourceMap: true },
+        environment: {
+          GITHUB_OIDC_TABLE: oidcState.tableName,
+          GITHUB_OIDC_KEY_ID: signingKey.keyId,
+          GITHUB_OIDC_ISSUER: `https://${domain}/api/github-oidc`,
+          GITHUB_COGNITO_CALLBACK: `https://${authDomain}/oauth2/idpresponse`,
+          GITHUB_CLIENT_ID: SecretValue.secretsManager(githubSecret, {
+            jsonField: 'clientId',
+          }).unsafeUnwrap(),
+          NODE_OPTIONS: '--enable-source-maps',
+        },
+      });
+      oidcState.grantWriteData(oidcFn);
+      signingKey.grant(oidcFn, 'kms:Sign');
+      signingKey.grant(oidcFn, 'kms:GetPublicKey');
+      const oidcInt = new HttpLambdaIntegration('GitHubOidcInt', oidcFn, {
+        scopePermissionToRoute: false,
+      });
+      const oidcRoutes: [string, apigw.HttpMethod][] = [
+        ['/api/github-oidc/.well-known/openid-configuration', GET],
+        ['/api/github-oidc/jwks', GET],
+        ['/api/github-oidc/authorize', GET],
+        ['/api/github-oidc/callback', GET],
+        ['/api/github-oidc/token', POST],
+        ['/api/github-oidc/userinfo', GET],
+      ];
+      const oidcApiRoutes = oidcRoutes.flatMap(([path, method]) =>
+        api.addRoutes({ path, methods: [method], integration: oidcInt }),
+      );
+      defaultStage.routeSettings = {
+        ...(defaultStage.routeSettings as Record<string, unknown>),
+        ...Object.fromEntries(
+          throttle(
+            oidcRoutes.map(([path, method]) => `${method} ${path}`),
+            GITHUB_RATE,
+            GITHUB_BURST,
+          ),
+        ),
+      };
+      for (const r of oidcApiRoutes) defaultStage.node.addDependency(r);
+      // Register this as the OAuth app's callback URL on GitHub.
+      new CfnOutput(this, 'GitHubOAuthCallback', {
+        value: `https://${domain}/api/github-oidc/callback`,
       });
     }
 

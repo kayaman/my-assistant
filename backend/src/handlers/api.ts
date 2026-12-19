@@ -1,22 +1,28 @@
-import type {
-  BacklinksRes,
-  FileMeta,
-  HistoryRes,
-  Member,
-  MembersRes,
-  Note,
-  NoteMeta,
-  NotesBatchRes,
-  PinsRes,
-  PublishRes,
-  TagsRes,
-  TasksRes,
-  TrashRes,
-  Tree,
-  VaultSummary,
+import {
+  type BacklinksRes,
+  type FileMeta,
+  type HistoryRes,
+  type Member,
+  type MembersRes,
+  type Note,
+  type NoteMeta,
+  type NoteSharesRes,
+  type NotesBatchRes,
+  type PinsRes,
+  type PublishRes,
+  roleAtLeast,
+  type SharedNotesRes,
+  type ShareTeamRes,
+  type TagsRes,
+  type TasksRes,
+  type TeamMemberEntry,
+  type TeamRes,
+  type TrashRes,
+  type Tree,
+  type VaultSummary,
 } from '@notes/core';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
-import { requireRole } from '../auth';
+import { noteShareRoles, requireNoteAccess, requireRole, vaultRole } from '../auth';
 import { isDeleted } from '../db/guards';
 import {
   claims,
@@ -46,6 +52,22 @@ import {
 } from '../repo/notes';
 import { publishNote, unpublishNote } from '../repo/publish';
 import {
+  listNoteShares,
+  listSharedNotes,
+  revokeNoteTeamShare,
+  revokeVaultTeamShare,
+  shareNoteWithTeam,
+  shareVaultWithTeam,
+} from '../repo/shares';
+import {
+  getOwnTeam,
+  getTeam,
+  inviteToTeam,
+  leaveTeam,
+  removeOwnTeamMember,
+  renameTeam,
+} from '../repo/teams';
+import {
   emptyTrash,
   listTrash,
   purgeTrashed,
@@ -67,6 +89,24 @@ type Route = (c: Ctx) => Promise<APIGatewayProxyResultV2>;
 const vault = (c: Ctx) => c.params.vaultId ?? '';
 const note = (c: Ctx) => c.params.noteId ?? '';
 
+/**
+ * Access for whole-vault collections (tree, batch, tags, tasks, search): a vault member
+ * at viewer+ sees everything; otherwise the caller's per-note shares in this vault are
+ * the allowed set (undefined = unrestricted). Neither throws 403.
+ */
+/** 401 'account_deleted' for the team routes, which have no vault role check of their own. */
+async function alive(c: Ctx): Promise<void> {
+  if (await isDeleted(c.sub)) throw new HttpError(401, 'account_deleted');
+}
+
+async function vaultAccess(c: Ctx): Promise<{ allowed?: Set<string> }> {
+  const role = await vaultRole(vault(c), c.sub);
+  if (role && roleAtLeast(role, 'viewer')) return {};
+  const shares = await noteShareRoles(vault(c), c.sub);
+  if (shares.size) return { allowed: new Set(shares.keys()) };
+  throw new HttpError(403, 'forbidden');
+}
+
 /** Every contract route (packages/core/src/api.ts) except GET /api/me, which has its own Lambda. */
 export const routes: Record<string, Route> = {
   'POST /api/vaults': async (c) => {
@@ -87,8 +127,8 @@ export const routes: Record<string, Route> = {
   },
 
   'GET /api/vaults/{vaultId}/tree': async (c) => {
-    await requireRole(vault(c), c.sub, 'viewer');
-    const res: Tree = await getTree(vault(c));
+    const { allowed } = await vaultAccess(c);
+    const res: Tree = await getTree(vault(c), allowed);
     // M10: clients poll this; a matching If-None-Match gets 304.
     return jsonWithEtag(c.event, res);
   },
@@ -114,20 +154,20 @@ export const routes: Record<string, Route> = {
 
   // M10: bulk download for offline sync (repo/notes.ts notesBatch).
   'POST /api/vaults/{vaultId}/notes-batch': async (c) => {
-    await requireRole(vault(c), c.sub, 'viewer');
+    const { allowed } = await vaultAccess(c);
     const ids = parseBatchIds(readJson(c.event).ids);
-    const res: NotesBatchRes = await notesBatch(vault(c), ids);
+    const res: NotesBatchRes = await notesBatch(vault(c), ids, allowed);
     return json(200, res);
   },
 
   'GET /api/vaults/{vaultId}/notes/{noteId}': async (c) => {
-    await requireRole(vault(c), c.sub, 'viewer');
+    await requireNoteAccess(vault(c), note(c), c.sub, 'viewer');
     const res: Note = await readNote(vault(c), await getNoteItem(vault(c), note(c)));
     return json(200, res, { etag: `"${res.version}"` });
   },
 
   'PUT /api/vaults/{vaultId}/notes/{noteId}': async (c) => {
-    await requireRole(vault(c), c.sub, 'editor');
+    await requireNoteAccess(vault(c), note(c), c.sub, 'editor');
     const expected = ifMatch(c.event);
     const req = readJson(c.event);
     const res: NoteMeta = await saveNote(vault(c), c.sub, note(c), expected, {
@@ -144,13 +184,13 @@ export const routes: Record<string, Route> = {
   },
 
   'GET /api/vaults/{vaultId}/notes/{noteId}/history': async (c) => {
-    await requireRole(vault(c), c.sub, 'viewer');
+    await requireNoteAccess(vault(c), note(c), c.sub, 'viewer');
     const res: HistoryRes = { versions: await listHistory(vault(c), note(c)) };
     return json(200, res);
   },
 
   'GET /api/vaults/{vaultId}/notes/{noteId}/history/{version}': async (c) => {
-    await requireRole(vault(c), c.sub, 'viewer');
+    await requireNoteAccess(vault(c), note(c), c.sub, 'viewer');
     const res: Note = await getVersion(vault(c), note(c), parseVersion(c.params.version));
     return json(200, res);
   },
@@ -164,14 +204,19 @@ export const routes: Record<string, Route> = {
   },
 
   'GET /api/vaults/{vaultId}/notes/{noteId}/backlinks': async (c) => {
-    await requireRole(vault(c), c.sub, 'viewer');
-    const res: BacklinksRes = { notes: await backlinks(vault(c), note(c)) };
+    await requireNoteAccess(vault(c), note(c), c.sub, 'viewer');
+    const all = await backlinks(vault(c), note(c));
+    // A share-only caller sees backlinks only among notes they can themselves access.
+    const member = await vaultRole(vault(c), c.sub);
+    const shares = member ? null : await noteShareRoles(vault(c), c.sub);
+    const notes = shares ? all.filter((m) => shares.has(m.id)) : all;
+    const res: BacklinksRes = { notes };
     return json(200, res);
   },
 
   'GET /api/vaults/{vaultId}/tags': async (c) => {
-    await requireRole(vault(c), c.sub, 'viewer');
-    const res: TagsRes = { tags: await tagCounts(vault(c)) };
+    const { allowed } = await vaultAccess(c);
+    const res: TagsRes = { tags: await tagCounts(vault(c), allowed) };
     return json(200, res);
   },
 
@@ -201,9 +246,9 @@ export const routes: Record<string, Route> = {
   },
   // M9: tasks view (search/tasks.ts; built by the indexer).
   'GET /api/vaults/{vaultId}/tasks': async (c) => {
-    await requireRole(vault(c), c.sub, 'viewer');
+    const { allowed } = await vaultAccess(c);
     const status = parseTaskStatus(c.event.queryStringParameters);
-    const res: TasksRes = { tasks: await listTasks(vault(c), status) };
+    const res: TasksRes = { tasks: await listTasks(vault(c), status, allowed) };
     return json(200, res);
   },
 
@@ -262,11 +307,90 @@ export const routes: Record<string, Route> = {
   ...jobRoutes,
   // Claude (MCP) connection approval (handlers/mcpConnections.ts).
   ...mcpConnectionRoutes,
+  // Teams (repo/teams.ts + repo/shares.ts). Membership alone grants nothing; only the
+  // explicit team shares below (snapshots) create Member/NoteShare grants.
+  'GET /api/team': async (c) => {
+    await alive(c);
+    const res: TeamRes = { team: await getOwnTeam(c.sub) };
+    return json(200, res);
+  },
+
+  'PATCH /api/team': async (c) => {
+    await alive(c);
+    const res: TeamRes = { team: await renameTeam(c.sub, readJson(c.event).name) };
+    return json(200, res);
+  },
+
+  'POST /api/team/invites': async (c) => {
+    await alive(c);
+    const res: TeamMemberEntry = await inviteToTeam(c.sub, readJson(c.event).email);
+    return json(201, res);
+  },
+
+  'DELETE /api/team/members/{memberKey}': async (c) => {
+    await alive(c);
+    await removeOwnTeamMember(c.sub, c.params.memberKey ?? '');
+    return empty(204);
+  },
+
+  'GET /api/teams/{teamId}': async (c) => {
+    await alive(c);
+    const res: TeamRes = { team: await getTeam(c.params.teamId ?? '', c.sub) };
+    return json(200, res);
+  },
+
+  'DELETE /api/teams/{teamId}/membership': async (c) => {
+    await alive(c);
+    await leaveTeam(c.params.teamId ?? '', c.sub);
+    return empty(204);
+  },
+
+  'GET /api/shared-notes': async (c) => {
+    await alive(c);
+    const res: SharedNotesRes = { notes: await listSharedNotes(c.sub) };
+    return json(200, res);
+  },
+
+  'POST /api/vaults/{vaultId}/shares/team': async (c) => {
+    await requireRole(vault(c), c.sub, 'owner');
+    const res: ShareTeamRes = await shareVaultWithTeam(vault(c), c.sub, readJson(c.event).role);
+    return json(200, res);
+  },
+
+  'DELETE /api/vaults/{vaultId}/shares/team': async (c) => {
+    await requireRole(vault(c), c.sub, 'owner');
+    await revokeVaultTeamShare(vault(c), c.sub);
+    return empty(204);
+  },
+
+  'POST /api/vaults/{vaultId}/notes/{noteId}/shares/team': async (c) => {
+    await requireRole(vault(c), c.sub, 'owner');
+    const res: ShareTeamRes = await shareNoteWithTeam(
+      vault(c),
+      note(c),
+      c.sub,
+      readJson(c.event).role,
+    );
+    return json(200, res);
+  },
+
+  'DELETE /api/vaults/{vaultId}/notes/{noteId}/shares/team': async (c) => {
+    await requireRole(vault(c), c.sub, 'owner');
+    await revokeNoteTeamShare(vault(c), note(c), c.sub);
+    return empty(204);
+  },
+
+  'GET /api/vaults/{vaultId}/notes/{noteId}/shares': async (c) => {
+    await requireRole(vault(c), c.sub, 'editor');
+    const res: NoteSharesRes = { shares: await listNoteShares(vault(c), note(c)) };
+    return json(200, res);
+  },
+
   // M6: full-text search (search/query.ts).
   'GET /api/vaults/{vaultId}/search': async (c) => {
-    await requireRole(vault(c), c.sub, 'viewer');
+    const { allowed } = await vaultAccess(c);
     const { q, limit } = parseSearchParams(c.event.queryStringParameters);
-    return json(200, await searchVault(vault(c), q, limit));
+    return json(200, await searchVault(vault(c), q, limit, allowed));
   },
 };
 

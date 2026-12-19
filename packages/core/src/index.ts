@@ -1,4 +1,5 @@
 export * from './api';
+export * from './board';
 export * from './brand';
 export * from './email';
 export * from './links';

@@ -281,7 +281,11 @@ const LAMBDA_RESULT_OVERHEAD_BYTES = 1024;
  * the response past BATCH_RESPONSE_BYTES, it and every later existing id go to `deferred`. The
  * first existing note is always returned, whatever its size.
  */
-export async function notesBatch(v: string, ids: string[]): Promise<NotesBatchRes> {
+export async function notesBatch(
+  v: string,
+  ids: string[],
+  allowed?: ReadonlySet<string>,
+): Promise<NotesBatchRes> {
   const wanted = ids.filter((id) => id.length > 0 && id.length <= MAX_ID_LENGTH);
   const items = wanted.length
     ? await batchGet(
@@ -293,10 +297,11 @@ export async function notesBatch(v: string, ids: string[]): Promise<NotesBatchRe
   for (const i of items) {
     if (typeof i.id === 'string' && i.SK === `NOTE#${i.id}`) byId.set(i.id, i as NoteItem);
   }
-  const found = ids.filter((id) => byId.has(id));
+  const seen = (id: string) => byId.has(id) && (!allowed || allowed.has(id));
+  const found = ids.filter(seen);
   const res: NotesBatchRes = {
     notes: [],
-    missing: ids.filter((id) => !byId.has(id)),
+    missing: ids.filter((id) => !seen(id)),
     deferred: [],
   };
   // Upper bound of the envelope: every id ends up in `missing` or `deferred`, never both.
@@ -654,9 +659,13 @@ export async function listNoteItems(v: string, projection?: string[], consistent
   });
 }
 
-export async function tagCounts(v: string): Promise<{ tag: string; count: number }[]> {
+export async function tagCounts(
+  v: string,
+  allowed?: ReadonlySet<string>,
+): Promise<{ tag: string; count: number }[]> {
   const counts = new Map<string, number>();
-  for (const i of await listNoteItems(v, ['tags'])) {
+  for (const i of await listNoteItems(v, allowed ? ['id', 'tags'] : ['tags'])) {
+    if (allowed && !allowed.has(String(i.id))) continue;
     for (const t of (i.tags as string[] | undefined) ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);
   }
   return [...counts]

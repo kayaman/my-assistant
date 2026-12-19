@@ -41,7 +41,14 @@ export type VaultSummary = {
   /** M9: the caller's pinned note ids in this vault, in pin order. */
   pins: string[];
 };
-export type Me = { user: { id: string; email: string; name: string }; vaults: VaultSummary[] };
+export type Me = {
+  user: { id: string; email: string; name: string };
+  vaults: VaultSummary[];
+  /** Teams (below), newest own team first-ish; absent on old payloads. */
+  teams?: TeamSummary[];
+  /** Notes explicitly shared with this user (below); absent on old payloads. */
+  sharedNotes?: SharedNote[];
+};
 
 export type NoteMeta = {
   id: string;
@@ -220,10 +227,86 @@ export type Member = {
   name?: string;
   role: Role;
   status: 'active' | 'invited';
+  /** Teams: set when this access came from sharing the library with the owner's team. */
+  sharedViaTeamId?: string;
 };
 export type MembersRes = { members: Member[] };
 export type InviteReq = { email: string; role: Exclude<Role, 'owner'> };
 export type ChangeRoleReq = { role: Exclude<Role, 'owner'> };
+
+/* ─────────────────────────────── Teams ──────────────────────────────
+ * One personal team per user. Being on a team grants nothing by itself: a library or a
+ * single note becomes visible to a teammate only when the owner explicitly shares it
+ * with the team, and that grant is a snapshot of the team members at share time (later
+ * joiners see nothing). Removing a teammate revokes everything they got via the team
+ * (direct shares to the person are kept).
+ *
+ *   GET    /api/team                                            -> TeamRes   (own team)
+ *   PATCH  /api/team                          { name }          -> TeamRes   (owner)
+ *   POST   /api/team/invites                  { email }         -> 201 TeamMemberEntry
+ *          Email normalized with normalizeEmail. A user who already exists with that
+ *          verified email joins at once; otherwise the invite is accepted on their
+ *          first sign-in with that same verified email. 409 'already_member'.
+ *   DELETE /api/team/members/{memberKey}                        -> 204 (owner removes/cancels)
+ *   GET    /api/teams/{teamId}                                  -> TeamRes   (any member)
+ *   DELETE /api/teams/{teamId}/membership                       -> 204 (leave a team you are in)
+ *          memberKey = userId for active members, 'invite:<email>' for pending invites.
+ *
+ *   POST   /api/vaults/{vaultId}/shares/team { role }            -> 200 ShareTeamRes (vault owner)
+ *   DELETE /api/vaults/{vaultId}/shares/team                     -> 204 (undo that snapshot)
+ *   POST   /api/vaults/{vaultId}/notes/{noteId}/shares/team { role }  -> 200 ShareTeamRes (vault owner)
+ *   DELETE /api/vaults/{vaultId}/notes/{noteId}/shares/team      -> 204
+ *   GET    /api/vaults/{vaultId}/notes/{noteId}/shares           -> NoteSharesRes (vault editor)
+ *   GET    /api/shared-notes                                     -> SharedNotesRes
+ *          Notes shared with the caller that they have no vault membership for.
+ *
+ * Note routes (GET/PUT note, history, backlinks) also accept a per-note share: vault
+ * membership OR a NoteShare of at least the needed role. Tree, search, tags, tasks and
+ * notes-batch filter to accessible notes for a caller whose access is only via shares.
+ */
+export type TeamSummary = {
+  id: string;
+  name: string;
+  ownerId: string;
+  /** The caller's role in this team. */
+  role: 'owner' | 'member';
+};
+export type TeamMemberEntry = {
+  memberKey: string;
+  userId?: string;
+  email: string;
+  name?: string;
+  role: 'owner' | 'member';
+  status: 'active' | 'invited';
+};
+export type Team = TeamSummary & { members: TeamMemberEntry[] };
+export type TeamRes = { team: Team };
+export type InviteTeamReq = { email: string };
+export type RenameTeamReq = { name: string };
+export type ShareTeamReq = { role: Exclude<Role, 'owner'> };
+export type ShareTeamRes = {
+  vaultId: string;
+  /** Present for note shares. */
+  noteId?: string;
+  granted: string[];
+  alreadyMember: string[];
+};
+export type NoteShareEntry = {
+  userId: string;
+  email: string;
+  name?: string;
+  role: Exclude<Role, 'owner'>;
+};
+export type NoteSharesRes = { shares: NoteShareEntry[] };
+export type SharedNote = {
+  vaultId: string;
+  vaultName: string;
+  noteId: string;
+  title: string;
+  path: string;
+  role: Exclude<Role, 'owner'>;
+};
+export type SharedNotesRes = { notes: SharedNote[] };
 
 /* ──────────────────────────── Account deletion ────────────────────────────
  * Required by App Store guideline 5.1.1(v): an app that creates accounts must let users delete

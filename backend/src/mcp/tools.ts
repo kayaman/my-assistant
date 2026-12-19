@@ -7,9 +7,15 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import {
   applyTemplate,
+  BOARD_PATH,
+  type BoardCard,
+  type BoardColumn,
+  boardId,
   DEFAULT_VAULT_SETTINGS,
   dailyNotePath,
   type Job,
+  linkedTask,
+  moveColumn,
   type Note,
   type NoteMeta,
   PROMPTS_FOLDER,
@@ -23,6 +29,7 @@ import {
   skillNote,
   skillProblems,
   toggleTaskLine,
+  visibleColumn,
 } from '@notes/core';
 import { z } from 'zod';
 import { isDeleted } from '../db/guards';
@@ -41,11 +48,26 @@ import {
   saveNote,
   tagCounts,
 } from '../repo/notes';
+import { listSharedNotes } from '../repo/shares';
 import { listVaults } from '../repo/users';
 import { settingsOf } from '../repo/vaults';
 import { MAX_LIMIT, searchVault } from '../search/query';
 import { listTasks } from '../search/tasks';
 import { readAttachment } from './attachments';
+import {
+  applyChecklistPatch,
+  createBoardNote,
+  linkBoardTaskOp,
+  listLibraryBoards,
+  loadSourceNotes,
+  moveBoardCardOp,
+  mutateBoard,
+  renderBoardState,
+  resolveBoard,
+  resolveCard,
+  resolveColumn,
+  resolveLabelIds,
+} from './board';
 import type { PromptBlock } from './promptFiles';
 import { collectPrompts, pickPrompt, promptContent } from './prompts';
 import {
@@ -218,6 +240,13 @@ const noteArg = z
   .describe(
     'Note id, path inside the library ("Folder/Note.md", ".md" optional) or title ("Note").',
   );
+const boardArg = z
+  .string()
+  .min(1)
+  .optional()
+  .describe(
+    `Board id, path ("${BOARD_PATH}" or "Boards/Name.md") or title. Defaults to "${BOARD_PATH}" (or the sole board).`,
+  );
 
 const READ = { readOnlyHint: true, openWorldHint: false } as const;
 const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
@@ -383,13 +412,32 @@ export function registerTools(server: McpServer, sub: string): void {
     run(tool, async () => {
       if (await isDeleted(sub)) throw new ToolError(ACCOUNT_DELETED);
       const vaults = await listVaults(sub);
-      const settings = await settingsOf(vaults.map((v) => v.id));
+      // Libraries reached only through per-note shares: listed with the best share
+      // role, marked sharedOnly (only the shared notes are visible there).
+      const shared = await listSharedNotes(sub).catch(() => []);
+      const mine = new Set(vaults.map((v) => v.id));
+      const extra = new Map<string, { id: string; name: string; role: 'viewer' | 'editor' }>();
+      for (const s of shared) {
+        if (mine.has(s.vaultId)) continue;
+        const cur = extra.get(s.vaultId);
+        extra.set(s.vaultId, {
+          id: s.vaultId,
+          name: s.vaultName,
+          role: cur?.role === 'editor' || s.role === 'editor' ? 'editor' : 'viewer',
+        });
+      }
+      const all = [
+        ...vaults,
+        ...[...extra.values()].map((v) => ({ ...v, sharedOnly: true as const })),
+      ];
+      const settings = await settingsOf(all.map((v) => v.id));
       return ok({
-        [key]: vaults.map((v) => ({
+        [key]: all.map((v) => ({
           id: v.id,
           name: v.name,
           role: v.role,
           settings: settings.get(v.id) ?? { ...DEFAULT_VAULT_SETTINGS },
+          ...('sharedOnly' in v ? { sharedOnly: true } : {}),
         })),
       });
     });
@@ -502,7 +550,7 @@ export function registerTools(server: McpServer, sub: string): void {
     ({ library, vault, folder, tag }) =>
       run('list_notes', async () => {
         const vr = await resolveVault(sub, pickLibrary(library, vault), 'viewer');
-        const tree = await getTree(vr.id);
+        const tree = await getTree(vr.id, vr.accessibleIds);
         const f =
           folder
             ?.trim()
@@ -564,7 +612,7 @@ export function registerTools(server: McpServer, sub: string): void {
         const q = query.trim();
         if (!q) throw new ToolError('The query is empty.');
         const vr = await resolveVault(sub, pickLibrary(library, vault), 'viewer');
-        const res = await searchVault(vr.id, q, limit ?? 20);
+        const res = await searchVault(vr.id, q, limit ?? 20, vr.accessibleIds);
         return ok({
           hits: res.hits.map((h) => ({
             id: h.note.id,
@@ -1011,6 +1059,477 @@ export function registerTools(server: McpServer, sub: string): void {
           if (raced) return ok({ created: false, ...noteOut(raced) });
           throw err;
         }
+      }),
+  );
+
+  // ───────────────────────────── kanban boards ─────────────────────────────
+
+  const boardHooks = () => ({ beforeWrite: mcpHooks.beforeWrite, attempts: WRITE_ATTEMPTS });
+
+  server.registerTool(
+    'list_boards',
+    {
+      title: 'List Kanban boards',
+      description:
+        'Lists the Kanban boards in a library ("Kanban Board.md" and "Boards/*.md") with their columns and card counts.',
+      inputSchema: z.object({ ...libraryArgs }),
+      annotations: READ,
+    },
+    ({ library, vault }) =>
+      run('list_boards', async () => {
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'viewer');
+        return ok({ boards: await listLibraryBoards(vr) });
+      }),
+  );
+
+  server.registerTool(
+    'read_board',
+    {
+      title: 'Read a Kanban board',
+      description:
+        'Returns a Kanban board with its labels, columns and cards (including live checkbox states and note links for linked task cards).',
+      inputSchema: z.object({
+        ...libraryArgs,
+        board: boardArg,
+      }),
+      annotations: READ,
+    },
+    ({ library, vault, board: boardRef }) =>
+      run('read_board', async () => {
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'viewer');
+        const loaded = await resolveBoard(vr, boardRef);
+        return ok(await renderBoardState(vr, loaded.note, loaded.board));
+      }),
+  );
+
+  server.registerTool(
+    'create_board',
+    {
+      title: 'Create a Kanban board',
+      description: `Creates a Kanban board stored as a Markdown note ("${BOARD_PATH}" by default, or "Boards/<name>.md" when "name" is given).`,
+      inputSchema: z.object({
+        ...libraryArgs,
+        name: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            `Board name (saved under "Boards/<name>.md"). Omit to create the main "${BOARD_PATH}".`,
+          ),
+        columns: z
+          .array(z.string().min(1))
+          .min(2)
+          .optional()
+          .describe(
+            'Initial column titles (the last column is the complete/done column). Defaults to ["To do", "In progress", "Done"].',
+          ),
+      }),
+      annotations: WRITE,
+    },
+    ({ library, vault, name, columns }) =>
+      run('create_board', async () => {
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
+        const created = await createBoardNote(vr, sub, name, columns);
+        return ok(await renderBoardState(vr, created.note, created.board));
+      }),
+  );
+
+  server.registerTool(
+    'add_board_card',
+    {
+      title: 'Add a Kanban card',
+      description:
+        'Adds a standalone card to a Kanban board column (defaults to the first open column). Supports description, labels, dueDate (YYYY-MM-DD) and checklist items.',
+      inputSchema: z.object({
+        ...libraryArgs,
+        board: boardArg,
+        title: z.string().min(1).describe('Card title.'),
+        column: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Target column id or title (default: first open column).'),
+        description: z.string().optional().describe('Optional card description.'),
+        labels: z
+          .array(z.string().min(1))
+          .optional()
+          .describe('Label ids or names (e.g. ["Priority", "Feature"]).'),
+        dueDate: z.string().optional().describe('Optional due date as YYYY-MM-DD.'),
+        checklist: z.array(z.string().min(1)).optional().describe('Optional checklist item texts.'),
+      }),
+      annotations: WRITE,
+    },
+    ({ library, vault, board: boardRef, title, column, description, labels, dueDate, checklist }) =>
+      run('add_board_card', async () => {
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
+        const trimmedTitle = title.trim();
+        if (!trimmedTitle) throw new ToolError('Card title cannot be empty.');
+        if (dueDate !== undefined) parseDay(dueDate);
+        const initial = await resolveBoard(vr, boardRef);
+        const { note, result } = await mutateBoard(vr, sub, initial.note.id, boardHooks(), (b) => {
+          const dest = column ? resolveColumn(b, column) : b.columns.find((c) => !c.done);
+          if (!dest) throw new ToolError('No matching column on this board.');
+          const labelIds = labels?.length ? resolveLabelIds(b, labels) : [];
+          const card: BoardCard = {
+            id: boardId(),
+            kind: 'card',
+            columnId: dest.id,
+            title: trimmedTitle,
+            description: description ?? '',
+            ...(labelIds.length ? { labels: labelIds } : {}),
+            ...(dueDate ? { dueDate } : {}),
+            ...(checklist?.length
+              ? {
+                  checklist: applyChecklistPatch(checklist.map((text) => ({ text, done: false }))),
+                }
+              : {}),
+          };
+          return {
+            next: { ...b, cards: [...b.cards, card] },
+            result: { card, column: dest },
+          };
+        });
+        return ok({
+          board: { id: note.id, path: note.path, version: note.version },
+          column: { id: result.column.id, title: result.column.title },
+          card: result.card,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'update_board_card',
+    {
+      title: 'Update a Kanban card',
+      description:
+        'Edits a card on a Kanban board (title for standalone cards, description, labels, dueDate, or checklist).',
+      inputSchema: z.object({
+        ...libraryArgs,
+        board: boardArg,
+        card: z.string().min(1).describe('Card id or exact title.'),
+        title: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('New title (standalone cards only; linked task titles come from their note).'),
+        description: z.string().optional().describe('New description.'),
+        labels: z
+          .array(z.string().min(1))
+          .optional()
+          .describe('Replacement list of label ids or names (pass [] to clear).'),
+        dueDate: z
+          .string()
+          .nullable()
+          .optional()
+          .describe('Due date as YYYY-MM-DD, or null to clear.'),
+        checklist: z
+          .array(z.object({ text: z.string().min(1), done: z.boolean().optional() }))
+          .optional()
+          .describe('Replacement checklist items (pass [] to clear).'),
+      }),
+      annotations: WRITE,
+    },
+    ({
+      library,
+      vault,
+      board: boardRef,
+      card: cardRef,
+      title,
+      description,
+      labels,
+      dueDate,
+      checklist,
+    }) =>
+      run('update_board_card', async () => {
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
+        if (dueDate !== undefined && dueDate !== null) parseDay(dueDate);
+        if (title !== undefined && !title.trim())
+          throw new ToolError('Card title cannot be empty.');
+        const initial = await resolveBoard(vr, boardRef);
+        const resolved = await resolveCard(vr, initial.board, cardRef);
+        const { note, result } = await mutateBoard(
+          vr,
+          sub,
+          initial.note.id,
+          boardHooks(),
+          async (b) => {
+            const cur = await resolveCard(vr, b, resolved.id);
+            if (cur.kind === 'task' && title !== undefined) {
+              throw new ToolError(
+                'Cannot change the title of a linked note task card directly; edit the task in its source note instead.',
+              );
+            }
+            const nextLabels = labels !== undefined ? resolveLabelIds(b, labels) : cur.labels;
+            const nextDue =
+              dueDate === null ? undefined : dueDate !== undefined ? dueDate : cur.dueDate;
+            const nextChecklist =
+              checklist !== undefined ? applyChecklistPatch(checklist) : cur.checklist;
+            const base = {
+              id: cur.id,
+              columnId: cur.columnId,
+              title: cur.kind === 'card' && title !== undefined ? title.trim() : cur.title,
+              description: description !== undefined ? description : cur.description,
+              ...(nextLabels?.length ? { labels: nextLabels } : {}),
+              ...(nextDue ? { dueDate: nextDue } : {}),
+              ...(nextChecklist?.length ? { checklist: nextChecklist } : {}),
+            };
+            const updated: BoardCard =
+              cur.kind === 'task'
+                ? {
+                    ...base,
+                    kind: 'task',
+                    noteId: cur.noteId,
+                    taskId: cur.taskId,
+                    ...(cur.previousColumnId ? { previousColumnId: cur.previousColumnId } : {}),
+                  }
+                : { ...base, kind: 'card' };
+            return {
+              next: { ...b, cards: b.cards.map((c) => (c.id === cur.id ? updated : c)) },
+              result: updated,
+            };
+          },
+        );
+        return ok({
+          board: { id: note.id, path: note.path, version: note.version },
+          card: result,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'move_board_card',
+    {
+      title: 'Move a Kanban card',
+      description:
+        'Moves a card to another column and/or reorders it before another card. For linked note tasks, moving to or from the complete column also updates the source Markdown checkbox.',
+      inputSchema: z.object({
+        ...libraryArgs,
+        board: boardArg,
+        card: z.string().min(1).describe('Card id or exact title.'),
+        column: z.string().min(1).optional().describe('Destination column id or title.'),
+        before_card: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Insert before this card id or exact title (omit to place at the end).'),
+      }),
+      annotations: WRITE,
+    },
+    ({ library, vault, board: boardRef, card, column, before_card }) =>
+      run('move_board_card', async () => {
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
+        return ok(
+          await moveBoardCardOp(vr, sub, boardRef, card, column, before_card, boardHooks()),
+        );
+      }),
+  );
+
+  server.registerTool(
+    'link_board_task',
+    {
+      title: 'Link a note task to a board',
+      description:
+        'Adds an existing Markdown "- [ ]" task from a note onto a Kanban board. Gives the task line an HTML identifier comment so moving the card to/from Done stays synced with the checkbox.',
+      inputSchema: z.object({
+        ...libraryArgs,
+        board: boardArg,
+        note: noteArg,
+        line: z.number().int().min(1).describe('1-based line number of the task in the note.'),
+        text: z
+          .string()
+          .describe('The task text after the checkbox, as listed by list_tasks or read_note.'),
+        column: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'Target column id or title (default: Done if checked, else first open column).',
+          ),
+      }),
+      annotations: WRITE,
+    },
+    ({ library, vault, board: boardRef, note, line, text, column }) =>
+      run('link_board_task', async () => {
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
+        return ok(await linkBoardTaskOp(vr, sub, boardRef, note, line, text, column, boardHooks()));
+      }),
+  );
+
+  server.registerTool(
+    'remove_board_card',
+    {
+      title: 'Remove a card from a Kanban board',
+      description:
+        'Removes a card from a Kanban board. For linked note tasks, the original task in the note is left untouched.',
+      inputSchema: z.object({
+        ...libraryArgs,
+        board: boardArg,
+        card: z.string().min(1).describe('Card id or exact title.'),
+      }),
+      annotations: WRITE,
+    },
+    ({ library, vault, board: boardRef, card: cardRef }) =>
+      run('remove_board_card', async () => {
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
+        const initial = await resolveBoard(vr, boardRef);
+        const resolved = await resolveCard(vr, initial.board, cardRef);
+        const { note, result } = await mutateBoard(
+          vr,
+          sub,
+          initial.note.id,
+          boardHooks(),
+          async (b) => {
+            const cur = await resolveCard(vr, b, resolved.id);
+            return {
+              next: { ...b, cards: b.cards.filter((c) => c.id !== cur.id) },
+              result: cur,
+            };
+          },
+        );
+        return ok({
+          board: { id: note.id, path: note.path, version: note.version },
+          removed: { id: result.id, kind: result.kind, title: result.title },
+        });
+      }),
+  );
+
+  server.registerTool(
+    'manage_board_column',
+    {
+      title: 'Manage a Kanban column',
+      description:
+        'Adds, renames, reorders, sets a card limit on, or deletes an empty open column on a Kanban board.',
+      inputSchema: z.object({
+        ...libraryArgs,
+        board: boardArg,
+        action: z.enum(['add', 'rename', 'move', 'set_limit', 'delete']),
+        column: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Target column id or title (required for rename, move, set_limit, delete).'),
+        title: z.string().min(1).optional().describe('Column title (required for add and rename).'),
+        before_column: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'For add/move: insert before this column id or title (default: before Done for add, end for move).',
+          ),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .nullable()
+          .optional()
+          .describe('For set_limit: max cards (integer >= 1), or null to clear.'),
+      }),
+      annotations: WRITE,
+    },
+    ({ library, vault, board: boardRef, action, column, title, before_column, limit }) =>
+      run('manage_board_column', async () => {
+        const vr = await resolveVault(sub, pickLibrary(library, vault), 'editor');
+        const initial = await resolveBoard(vr, boardRef);
+        const { note, board: savedBoard } = await mutateBoard<BoardColumn>(
+          vr,
+          sub,
+          initial.note.id,
+          boardHooks(),
+          async (b) => {
+            if (action === 'add') {
+              const name = title?.trim();
+              if (!name) throw new ToolError('"title" is required to add a column.');
+              const columns = [...b.columns];
+              const insertAt = before_column
+                ? columns.findIndex((c) => c.id === resolveColumn(b, before_column).id)
+                : columns.findIndex((c) => c.done);
+              const newCol = { id: boardId(), title: name, done: false };
+              columns.splice(insertAt < 0 ? columns.length : insertAt, 0, newCol);
+              return { next: { ...b, columns }, result: newCol };
+            }
+            if (!column) throw new ToolError(`"column" is required for action "${action}".`);
+            const target = resolveColumn(b, column);
+            if (action === 'rename') {
+              const name = title?.trim();
+              if (!name) throw new ToolError('"title" is required to rename a column.');
+              return {
+                next: {
+                  ...b,
+                  columns: b.columns.map((c) => (c.id === target.id ? { ...c, title: name } : c)),
+                },
+                result: target,
+              };
+            }
+            if (action === 'move') {
+              const before = before_column ? resolveColumn(b, before_column).id : undefined;
+              if (before === target.id) {
+                throw new ToolError('"before_column" cannot be the same column being moved.');
+              }
+              return { next: moveColumn(b, target.id, before), result: target };
+            }
+            if (action === 'set_limit') {
+              if (limit === undefined) {
+                throw new ToolError(
+                  '"limit" is required for set_limit (positive integer or null).',
+                );
+              }
+              return {
+                next: {
+                  ...b,
+                  columns: b.columns.map((c) => {
+                    if (c.id !== target.id) return c;
+                    const base = { id: c.id, title: c.title, done: c.done };
+                    return limit === null ? base : { ...base, limit };
+                  }),
+                },
+                result: target,
+              };
+            }
+            // delete
+            if (target.done) throw new ToolError('The complete/done column cannot be deleted.');
+            if (b.columns.filter((c) => !c.done).length < 2) {
+              throw new ToolError('Keep at least one active column on the board.');
+            }
+            const sources = await loadSourceNotes(vr, b);
+            const remappedCards = b.cards.map((c) => {
+              const source = c.kind === 'task' ? sources.get(c.noteId) : undefined;
+              const task =
+                c.kind === 'task' && source ? linkedTask(source.body, c.taskId) : undefined;
+              const vis = visibleColumn(b, c, task);
+              if (vis === target.id) {
+                throw new ToolError(
+                  `Column ${quoted(target.title)} still has cards; move or remove them before deleting it.`,
+                );
+              }
+              if (
+                c.kind === 'task' &&
+                (c.columnId === target.id || c.previousColumnId === target.id)
+              ) {
+                const { previousColumnId, ...rest } = c;
+                return {
+                  ...rest,
+                  columnId: c.columnId === target.id ? vis : c.columnId,
+                  ...(previousColumnId && previousColumnId !== target.id
+                    ? { previousColumnId }
+                    : {}),
+                };
+              }
+              return c;
+            });
+            return {
+              next: {
+                ...b,
+                cards: remappedCards,
+                columns: b.columns.filter((c) => c.id !== target.id),
+              },
+              result: target,
+            };
+          },
+        );
+        return ok({
+          board: { id: note.id, path: note.path, version: note.version },
+          columns: savedBoard.columns,
+        });
       }),
   );
 }

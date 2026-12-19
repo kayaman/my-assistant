@@ -23,3 +23,16 @@ export function appleEnabled(stage: Stage, ctx: unknown): boolean {
   if (ctx === false || ctx === 'false') return false;
   throw new Error(`context apple must be true or false, got ${JSON.stringify(ctx)}`);
 }
+
+/**
+ * The GitHub OIDC bridge is opt-in per stage like Apple: on in dev (where it is being tried),
+ * off in prod. `-c github=true|false` overrides it for one synth/deploy.
+ */
+const GITHUB_DEFAULT: Record<Stage, boolean> = { dev: true, prod: false };
+
+export function githubEnabled(stage: Stage, ctx: unknown): boolean {
+  if (ctx === undefined || ctx === null) return GITHUB_DEFAULT[stage];
+  if (ctx === true || ctx === 'true') return true;
+  if (ctx === false || ctx === 'false') return false;
+  throw new Error(`context github must be true or false, got ${JSON.stringify(ctx)}`);
+}

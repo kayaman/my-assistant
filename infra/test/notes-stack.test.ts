@@ -127,6 +127,53 @@ describe('NotesStack', () => {
     'DELETE /api/vaults/{vaultId}/members/{memberKey}',
   ];
 
+  const TEAM_ROUTES = [
+    'GET /api/team',
+    'PATCH /api/team',
+    'POST /api/team/invites',
+    'DELETE /api/team/members/{memberKey}',
+    'GET /api/teams/{teamId}',
+    'DELETE /api/teams/{teamId}/membership',
+    'GET /api/shared-notes',
+    'POST /api/vaults/{vaultId}/shares/team',
+    'DELETE /api/vaults/{vaultId}/shares/team',
+    'GET /api/vaults/{vaultId}/notes/{noteId}/shares',
+    'POST /api/vaults/{vaultId}/notes/{noteId}/shares/team',
+    'DELETE /api/vaults/{vaultId}/notes/{noteId}/shares/team',
+  ];
+
+  it('every team and note-share route exists behind the JWT authorizer, on the notes API Lambda', () => {
+    const routes = Object.values(t.findResources('AWS::ApiGatewayV2::Route'));
+    const target = (key: string) =>
+      JSON.stringify(routes.find((r) => r.Properties.RouteKey === key)?.Properties.Target);
+    const notesTarget = target('POST /api/vaults/{vaultId}/notes');
+    for (const RouteKey of TEAM_ROUTES) {
+      t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey, AuthorizationType: 'JWT' });
+      expect(target(RouteKey), RouteKey).toBe(notesTarget);
+    }
+  });
+
+  it('the notes API Lambda has one scoped invoke permission, not one per route', () => {
+    const perms = Object.keys(t.findResources('AWS::Lambda::Permission')).filter((id) =>
+      id.includes('ApiInt'),
+    );
+    expect(perms).toEqual([]);
+    const scoped = Object.keys(t.findResources('AWS::Lambda::Permission')).filter((id) =>
+      /ApiPermissionApiScoped.*ApiFn/.test(id),
+    );
+    expect(scoped).toHaveLength(1);
+  });
+
+  it('every sign-in runs AuthSyncFn (pre token generation)', () => {
+    const pool = Object.values(t.findResources('AWS::Cognito::UserPool'))[0]!;
+    const arn = JSON.stringify(pool.Properties.LambdaConfig.PreTokenGeneration);
+    expect(arn).toContain('AuthSyncFn');
+    t.hasResourceProperties('AWS::Lambda::Permission', {
+      Principal: 'cognito-idp.amazonaws.com',
+      FunctionName: { 'Fn::GetAtt': [Match.stringLikeRegexp('^AuthSyncFn'), 'Arn'] },
+    });
+  });
+
   it('every notes API contract route exists behind the JWT authorizer', () => {
     const routeKeys = [
       'POST /api/vaults',
@@ -182,7 +229,9 @@ describe('NotesStack', () => {
     const all = Object.values(t.findResources('AWS::ApiGatewayV2::Route'));
     // + GET/DELETE /api/me + the two unauthenticated public-link routes (m9-stack.test.ts)
     // + the five MCP routes, which McpFn authorizes itself (mcp-stack.test.ts)
-    expect(all).toHaveLength(routeKeys.length + SHARING_ROUTES.length + 2 + 2 + 5);
+    expect(all).toHaveLength(
+      routeKeys.length + SHARING_ROUTES.length + TEAM_ROUTES.length + 2 + 2 + 5,
+    );
   });
 
   it('the MCP connection routes go to the notes API Lambda (web/app tokens only)', () => {

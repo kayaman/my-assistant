@@ -146,32 +146,46 @@ export function byFolderThenName(
   return a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name);
 }
 
-/** M11b: the tree also lists every ready file (TreeFile), so its ETag covers them. */
-export async function getTree(v: string): Promise<Tree> {
+/**
+ * M11b: the tree also lists every ready file (TreeFile), so its ETag covers them.
+ * With `allowed` (a share-only caller's note ids), the tree is filtered to those
+ * notes: their ancestor folders only, and no files (embedded files of a shared note
+ * are read through the file-url grant, not listed here).
+ */
+export async function getTree(v: string, allowed?: ReadonlySet<string>): Promise<Tree> {
   const query = (sk: string) =>
     queryAll({
       KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
       ExpressionAttributeValues: { ':pk': `VAULT#${v}`, ':sk': sk },
     });
-  const [notes, folders, files] = await Promise.all([
+  const [allNotes, folders, files] = await Promise.all([
     listNoteItems(v),
     query('FOLDER#'),
     query('FILE#'),
   ]);
-  return {
-    folders: folders.map((f) => f.path as string).sort((a, b) => a.localeCompare(b)),
-    notes: notes.map(toMeta).sort((a, b) => a.path.localeCompare(b.path)),
-    files: files
-      .filter((f) => f.status === 'ready')
-      .map(
-        (f): TreeFile => ({
-          id: String(f.id),
-          name: String(f.name),
-          folder: typeof f.folder === 'string' ? f.folder : '',
-          size: Number(f.size),
-          contentType: String(f.contentType),
-        }),
+  const notes = allowed ? allNotes.filter((n) => allowed.has(String(n.id))) : allNotes;
+  const folderPaths = folders.map((f) => f.path as string).sort((a, b) => a.localeCompare(b));
+  const shownFolders = allowed
+    ? folderPaths.filter((f) =>
+        notes.some((n) => String(n.path).toLowerCase().startsWith(`${f.toLowerCase()}/`)),
       )
-      .sort(byFolderThenName),
+    : folderPaths;
+  return {
+    folders: shownFolders,
+    notes: notes.map(toMeta).sort((a, b) => a.path.localeCompare(b.path)),
+    files: allowed
+      ? []
+      : files
+          .filter((f) => f.status === 'ready')
+          .map(
+            (f): TreeFile => ({
+              id: String(f.id),
+              name: String(f.name),
+              folder: typeof f.folder === 'string' ? f.folder : '',
+              size: Number(f.size),
+              contentType: String(f.contentType),
+            }),
+          )
+          .sort(byFolderThenName),
   };
 }

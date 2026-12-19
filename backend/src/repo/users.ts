@@ -1,4 +1,9 @@
-import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  GetCommand,
+  QueryCommand,
+  TransactWriteCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
 import {
   DEFAULT_VAULT_SETTINGS,
   type Me,
@@ -11,6 +16,8 @@ import { notDeleted, vaultLive } from '../db/guards';
 import { keys } from '../db/keys';
 import { canceledAt, type TxItem, transact } from '../db/tx';
 import { HttpError } from '../http';
+import { listSharedNotes } from './shares';
+import { acceptTeamInvites, listMyTeams } from './teams';
 import { settingsOf } from './vaults';
 
 export type { Me, VaultSummary };
@@ -190,14 +197,37 @@ async function withSettings(vaults: MemberSummary[]): Promise<VaultSummary[]> {
   }));
 }
 
+/**
+ * Teams + shared notes for /api/me. Never fails the caller: a team-subsystem error
+ * logs and reads as empty (like acceptInvites, login must not break over invites).
+ */
+async function teamState(sub: string): Promise<Pick<Me, 'teams' | 'sharedNotes'>> {
+  try {
+    // No ensureTeam here: creating the team is bootstrap's and the team endpoints' job,
+    // so a plain refreshMe stays read-only for teams (existing users get their team
+    // created the first time they open team settings or share with the team).
+    const [teams, sharedNotes] = await Promise.all([listMyTeams(sub), listSharedNotes(sub)]);
+    return { teams, sharedNotes };
+  } catch (err) {
+    console.error('team state for /api/me failed', err);
+    return { teams: [], sharedNotes: [] };
+  }
+}
+
 /** Returning user: pick up invites that arrived since the last visit, then list vaults. */
 export async function refreshMe(profile: Profile): Promise<Me> {
   const accepted = profile.emailVerified ? await acceptInvites(profile.id, profile.email) : [];
+  if (profile.emailVerified) {
+    await acceptTeamInvites(profile.id, profile.email).catch((err) =>
+      console.error('accepting team invites failed', err),
+    );
+  }
   const { emailVerified: _, ...user } = profile;
   // GSI1 is eventually consistent; merge so a just-accepted vault shows up immediately.
   return {
     user,
     vaults: await withSettings(mergeVaults(await listVaults(profile.id), accepted)),
+    ...(await teamState(profile.id)),
   };
 }
 
@@ -261,6 +291,33 @@ export async function bootstrapUser(
           memberPut(vaultId, DEFAULT_VAULT_NAME, p.sub, 'owner'),
           // An access token that outlives its deleted account must not re-create it.
           notDeleted(p.sub),
+          // The user's one personal team (repo/teams.ts), created with the account.
+          {
+            Put: {
+              TableName: TABLE,
+              Item: {
+                ...keys.team(p.sub),
+                type: 'Team',
+                id: p.sub,
+                name: 'My team',
+                ownerId: p.sub,
+                createdAt: now,
+              },
+              ConditionExpression: 'attribute_not_exists(PK)',
+            },
+          },
+          {
+            Put: {
+              TableName: TABLE,
+              Item: {
+                ...keys.teamMember(p.sub, p.sub),
+                type: 'TeamMember',
+                teamId: p.sub,
+                userId: p.sub,
+              },
+              ConditionExpression: 'attribute_not_exists(PK)',
+            },
+          },
         ],
       }),
     );
@@ -283,5 +340,64 @@ export async function bootstrapUser(
   ];
   const accepted = p.emailVerified ? await acceptInvites(p.sub, email) : [];
   if (accepted.length) vaults.push(...(await withSettings(accepted)));
-  return { user, vaults };
+  if (p.emailVerified) {
+    await acceptTeamInvites(p.sub, email).catch((err) =>
+      console.error('accepting team invites failed', err),
+    );
+  }
+  return { user, vaults, ...(await teamState(p.sub)) };
+}
+
+/**
+ * Refreshes an existing profile's email, verification flag, and display name from Cognito
+ * on login, moving or removing the GSI1 EMAIL# index entry to match. Returns true when an
+ * existing profile was updated.
+ */
+export async function syncProfile(p: {
+  sub: string;
+  email: string;
+  emailVerified: boolean;
+  name: string;
+}): Promise<boolean> {
+  const email = normalizeEmail(p.email);
+  const existing = await getProfile(p.sub);
+  if (!existing) return false;
+  const name = p.name.trim() || email || existing.name;
+  if (
+    existing.email === email &&
+    existing.emailVerified === p.emailVerified &&
+    existing.name === name
+  ) {
+    return false;
+  }
+  const verified = p.emailVerified && !!email;
+  try {
+    await ddb.send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: keys.user(p.sub),
+        UpdateExpression: verified
+          ? 'SET #email = :email, #ev = :ev, #name = :name, #g1pk = :g1pk, #g1sk = :g1sk'
+          : 'SET #email = :email, #ev = :ev, #name = :name REMOVE #g1pk, #g1sk',
+        ConditionExpression: 'attribute_exists(PK)',
+        ExpressionAttributeNames: {
+          '#email': 'email',
+          '#ev': 'emailVerified',
+          '#name': 'name',
+          '#g1pk': 'GSI1PK',
+          '#g1sk': 'GSI1SK',
+        },
+        ExpressionAttributeValues: {
+          ':email': email,
+          ':ev': p.emailVerified,
+          ':name': name,
+          ...(verified ? { ':g1pk': `EMAIL#${email}`, ':g1sk': 'USER' } : {}),
+        },
+      }),
+    );
+    return true;
+  } catch (err) {
+    if ((err as { name?: string }).name === 'ConditionalCheckFailedException') return false;
+    throw err;
+  }
 }

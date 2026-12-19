@@ -86,8 +86,12 @@ export function parseTaskStatus(qs: Record<string, string | undefined> | undefin
   return s;
 }
 
-/** GET tasks: every task of the vault matching `st`, by path then line. */
-export async function listTasks(v: string, st: TaskStatus): Promise<VaultTask[]> {
+/** GET tasks: every task of the vault matching `st`, by path then line (`allowed` filters share-only callers). */
+export async function listTasks(
+  v: string,
+  st: TaskStatus,
+  allowed?: ReadonlySet<string>,
+): Promise<VaultTask[]> {
   const loaded = await loadTasks(v);
   if (loaded.kind !== 'ok') {
     if (loaded.kind === 'corrupt') console.error(`tasks index of ${v} unreadable`, loaded.error);
@@ -96,6 +100,7 @@ export async function listTasks(v: string, st: TaskStatus): Promise<VaultTask[]>
   }
   const out: VaultTask[] = [];
   for (const [noteId, e] of Object.entries(loaded.index.notes)) {
+    if (allowed && !allowed.has(noteId)) continue;
     for (const t of e.tasks) {
       if (st === 'open' && t.done) continue;
       if (st === 'done' && !t.done) continue;

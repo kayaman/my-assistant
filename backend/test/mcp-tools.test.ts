@@ -103,7 +103,15 @@ describe('tools/list', () => {
       'open_daily_note',
       'move_note',
       'move_folder',
+      'create_board',
+      'add_board_card',
+      'update_board_card',
+      'move_board_card',
+      'link_board_task',
+      'remove_board_card',
+      'manage_board_column',
     ];
+    reads.push('list_boards', 'read_board');
     expect([...byName.keys()].sort()).toEqual([...reads, ...writes].sort());
     for (const r of reads) expect(byName.get(r)?.annotations?.readOnlyHint).toBe(true);
     for (const w of writes.filter((w) => w !== 'update_note')) {
