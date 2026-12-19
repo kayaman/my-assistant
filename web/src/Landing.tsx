@@ -3,6 +3,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState 
 import { appleSignInEnabled, type IdentityProvider } from './auth';
 import { BrandMark } from './ui/BrandMark';
 import { Icon, type IconName } from './ui/Icon';
+import { LocaleToggle } from './ui/LocaleToggle';
 import { ThemeToggle } from './ui/ThemeToggle';
 import { type CopyKey, claudeCodeCommand, type McpConfig } from './workspace/ConnectClaude';
 import { copyText } from './workspace/PublishDialog';
@@ -139,6 +140,7 @@ export function Landing({
           <a href="#landing-faq">Questions</a>
         </nav>
         <div className="landing-bar-actions">
+          <LocaleToggle />
           <ThemeToggle />
           {signedIn ? (
             // On a phone the bar has no room for the name: the hero's button below carries it.

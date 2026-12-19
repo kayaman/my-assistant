@@ -17,10 +17,12 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { setApiFetcher } from './api';
+import { applyStoredLocale } from './i18n';
 import { startPwa } from './pwa';
 import { applyStoredTheme } from './theme';
 
 applyStoredTheme();
+applyStoredLocale();
 
 // Listen for the browser's install prompt before anything renders: it can fire early.
 const pwa = startPwa();

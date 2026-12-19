@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useT } from '../i18n';
 import { loadTheme, setTheme, type ThemeMode, type ThemePrefs, toggleMode } from '../theme';
 
 function systemDark(): boolean {
@@ -27,6 +28,7 @@ export function ThemeToggle({
   prefs?: ThemePrefs;
   onChange?: (next: ThemePrefs) => void;
 }) {
+  const { t } = useT();
   const [own, setOwn] = useState<ThemePrefs>(() => loadTheme(storage()));
   const current = prefs ?? own;
   const dark = toggleMode(current.mode, systemDark()) === 'light';
@@ -43,7 +45,7 @@ export function ThemeToggle({
     <button
       type="button"
       className="theme-toggle"
-      aria-label={dark ? 'Switch to light theme' : 'Switch to dark theme'}
+      aria-label={dark ? t('common.theme.toLight') : t('common.theme.toDark')}
       onClick={flip}
     >
       {dark ? (

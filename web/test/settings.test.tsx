@@ -5,10 +5,13 @@ import { AppearanceSection, VaultSettingsForm } from '../src/workspace/SettingsD
 import { vs } from './fixtures';
 
 const noop = () => {};
-/** The <input> tag with this value carries `checked`. */
-const checked = (html: string, value: string) =>
+/** The <input> tag with this value (in the radio group `name`, when given) carries `checked`. */
+const checked = (html: string, value: string, name?: string) =>
   [...html.matchAll(/<input[^>]*>/g)].some(
-    (m) => m[0].includes(`value="${value}"`) && m[0].includes('checked=""'),
+    (m) =>
+      m[0].includes(`value="${value}"`) &&
+      (!name || m[0].includes(`name="${name}"`)) &&
+      m[0].includes('checked=""'),
   );
 
 describe('Appearance', () => {
@@ -22,7 +25,7 @@ describe('Appearance', () => {
     expect(html.match(/name="pen"/g)).toHaveLength(4);
     expect(html).not.toContain('name="accent"');
     expect(checked(html, 'dark')).toBe(true);
-    expect(checked(html, 'system')).toBe(false);
+    expect(checked(html, 'system', 'theme-mode')).toBe(false);
     expect(checked(html, 'orange')).toBe(true);
     expect(checked(html, 'M')).toBe(true);
   });

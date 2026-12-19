@@ -1,16 +1,14 @@
 import { dailyNotePath, type NoteMeta, type VaultSettings, type VaultSummary } from '@notes/core';
 import { useId, useState } from 'react';
 import { templatesIn } from '../daily';
+import { type LocalePref, setLocalePref, useLocalePref, useT } from '../i18n';
 import { OFFLINE_HINT } from '../offline/ui';
 import { FONT_SIZES, type FontSize, PENS, type ThemeMode, type ThemePrefs } from '../theme';
 import { Modal } from '../ui/Modal';
 import { ConnectClaude, type McpConfig, mcpConfig } from './ConnectClaude';
 
-const MODES: { id: ThemeMode; label: string }[] = [
-  { id: 'system', label: 'System' },
-  { id: 'light', label: 'Light' },
-  { id: 'dark', label: 'Dark' },
-];
+const MODES: ThemeMode[] = ['system', 'light', 'dark'];
+const LANGS: LocalePref[] = ['system', 'en', 'pt-BR'];
 
 export function AppearanceSection({
   prefs,
@@ -19,31 +17,48 @@ export function AppearanceSection({
   prefs: ThemePrefs;
   onChange: (next: ThemePrefs) => void;
 }) {
+  const { t } = useT();
+  const lang = useLocalePref();
   return (
     <section className="settings-section" aria-labelledby="set-appearance">
-      <h3 id="set-appearance">Appearance</h3>
+      <h3 id="set-appearance">{t('common.appearance')}</h3>
       <fieldset className="seg">
-        <legend>Theme</legend>
+        <legend>{t('common.language')}</legend>
+        {LANGS.map((l) => (
+          <label key={l} className="seg-opt">
+            <input
+              type="radio"
+              name="locale"
+              value={l}
+              checked={lang === l}
+              onChange={() => setLocalePref(l)}
+            />
+            <span lang={l === 'system' ? undefined : l}>{t(`common.language.${l}`)}</span>
+          </label>
+        ))}
+      </fieldset>
+      <fieldset className="seg">
+        <legend>{t('common.theme')}</legend>
         {MODES.map((m) => (
-          <label key={m.id} className="seg-opt">
+          <label key={m} className="seg-opt">
             <input
               type="radio"
               name="theme-mode"
-              value={m.id}
-              checked={prefs.mode === m.id}
-              onChange={() => onChange({ ...prefs, mode: m.id })}
+              value={m}
+              checked={prefs.mode === m}
+              onChange={() => onChange({ ...prefs, mode: m })}
             />
-            <span>{m.label}</span>
+            <span>{t(`common.theme.${m}`)}</span>
           </label>
         ))}
       </fieldset>
       <fieldset className="swatches">
-        <legend>Highlighter</legend>
+        <legend>{t('common.highlighter')}</legend>
         {PENS.map((p) => (
           <label
             key={p.id}
             className="swatch"
-            title={p.label}
+            title={t(`common.pen.${p.id}`)}
             style={{ '--sw': p.color } as React.CSSProperties}
           >
             <input
@@ -53,12 +68,12 @@ export function AppearanceSection({
               checked={prefs.pen === p.id}
               onChange={() => onChange({ ...prefs, pen: p.id })}
             />
-            <span className="sr-only">{p.label}</span>
+            <span className="sr-only">{t(`common.pen.${p.id}`)}</span>
           </label>
         ))}
       </fieldset>
       <fieldset className="seg">
-        <legend>Note text size</legend>
+        <legend>{t('common.noteTextSize')}</legend>
         {(Object.keys(FONT_SIZES) as FontSize[]).map((s) => (
           <label key={s} className="seg-opt">
             <input
@@ -68,7 +83,7 @@ export function AppearanceSection({
               checked={prefs.fontSize === s}
               onChange={() => onChange({ ...prefs, fontSize: s })}
             />
-            <span>{FONT_SIZES[s].label}</span>
+            <span>{t(`common.size.${s}`)}</span>
           </label>
         ))}
       </fieldset>

@@ -10,6 +10,7 @@ import type { VaultView, View } from '../../route';
 import type { ThemePrefs } from '../../theme';
 import { BrandMark } from '../../ui/BrandMark';
 import { Icon } from '../../ui/Icon';
+import { LocaleToggle } from '../../ui/LocaleToggle';
 import { Menu, type MenuItem } from '../../ui/Menu';
 import { ThemeToggle } from '../../ui/ThemeToggle';
 import { SyncChip } from './Status';
@@ -157,6 +158,7 @@ export function Rail(props: Props) {
           movingFolder={props.movingFolder}
           onFailedFolders={props.onFailedFolders}
         />
+        <LocaleToggle />
         {props.theme && props.onTheme && (
           <ThemeToggle prefs={props.theme} onChange={props.onTheme} />
         )}
