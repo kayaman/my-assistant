@@ -3,7 +3,7 @@
  * Keys: Member VAULT#v/MEMBER#sub, Invite INVITE#email/VAULT#v plus its mirror
  * VAULT#v/INVITE#email (see db/keys.ts). Invite + mirror always change in one transaction.
  */
-import { GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import {
   INVITE_KEY_PREFIX,
   type InviteReq,
@@ -81,17 +81,14 @@ async function vaultMeta(v: string): Promise<{ name: string; ownerId: string }> 
   return { name: String(meta.name), ownerId: String(meta.ownerId) };
 }
 
-/** Users whose verified email is `email` (GSI1 EMAIL#email / USER). */
-async function userByEmail(email: string): Promise<Item | undefined> {
-  const res = await ddb.send(
-    new QueryCommand({
-      TableName: TABLE,
-      IndexName: 'GSI1',
-      KeyConditionExpression: 'GSI1PK = :pk AND GSI1SK = :sk',
-      ExpressionAttributeValues: { ':pk': `EMAIL#${email}`, ':sk': 'USER' },
-    }),
-  );
-  return res?.Items?.[0];
+/** Every user whose verified email is `email` (GSI1 EMAIL#email / USER). */
+async function usersByEmail(email: string): Promise<Item[]> {
+  const rows = await queryAll({
+    IndexName: 'GSI1',
+    KeyConditionExpression: 'GSI1PK = :pk AND GSI1SK = :sk',
+    ExpressionAttributeValues: { ':pk': `EMAIL#${email}`, ':sk': 'USER' },
+  });
+  return rows.filter((u) => u.emailVerified === true && typeof u.id === 'string' && u.id);
 }
 
 const activeMember = (
@@ -125,24 +122,35 @@ export async function inviteMember(v: string, sub: string, req: Item): Promise<M
   }
 
   const now = new Date().toISOString();
-  const u = await userByEmail(email);
-  if (u) {
-    const userId = String(u.id);
-    if (userId === meta.ownerId) throw already();
-    const put = memberPut(v, meta.name, userId, role);
-    await write(
-      [
-        {
-          Put: {
-            ...put.Put,
-            Item: { ...put.Put.Item, email, name: u.name, status: 'active', createdAt: now },
-            ConditionExpression: 'attribute_not_exists(PK)',
-          },
-        },
-      ],
-      already,
-    );
-    return activeMember(userId, role, u);
+  const matches = await usersByEmail(email);
+  if (matches.length) {
+    const added: Member[] = [];
+    for (const u of matches) {
+      const userId = String(u.id);
+      if (userId === meta.ownerId) continue;
+      const put = memberPut(v, meta.name, userId, role);
+      try {
+        await write(
+          [
+            {
+              Put: {
+                ...put.Put,
+                Item: { ...put.Put.Item, email, name: u.name, status: 'active', createdAt: now },
+                ConditionExpression: 'attribute_not_exists(PK)',
+              },
+            },
+          ],
+          already,
+        );
+        added.push(activeMember(userId, role, u));
+      } catch (err) {
+        if (err instanceof HttpError && err.error === 'already_member') continue;
+        throw err;
+      }
+    }
+    const [first] = added;
+    if (!first) throw already();
+    return first;
   }
 
   const common = { vaultId: v, email, role, invitedBy: sub, createdAt: now };

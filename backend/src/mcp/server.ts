@@ -31,7 +31,9 @@ Approval: the first time a Claude connection is used, the user must approve it o
 
 Moving: move_note moves a note into another existing folder; move_folder moves or renames a folder with everything in it (a large folder may still be moving when it answers: call it again with the same arguments to keep waiting). [[Path/links]] in other notes are rewritten a few seconds later.
 
-Search and the task list are updated a few seconds after a change. There are no tools to delete or share notes.`;
+Search and the task list are updated a few seconds after a change. There are no tools to delete or share notes.
+
+Boards: Kanban boards are stored as notes ("Kanban Board.md" or "Boards/<name>.md"). Use list_boards and read_board to inspect boards, create_board to make one, add_board_card / update_board_card / move_board_card / remove_board_card to manage cards, link_board_task to link an existing Markdown task from a note (moving it to or from Done updates its checkbox), and manage_board_column to add, rename, move, limit or delete columns.`;
 
 /** `originJti`: the access token's origin_jti, identifying the Claude connection. */
 export function createMcpServer(sub: string, originJti?: string): McpServer {

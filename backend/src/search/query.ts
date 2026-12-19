@@ -74,7 +74,12 @@ export function parseSearchParams(qs: Record<string, string | undefined> | undef
   return { q, limit };
 }
 
-export async function searchVault(v: string, q: string, limit: number): Promise<SearchRes> {
+export async function searchVault(
+  v: string,
+  q: string,
+  limit: number,
+  allowed?: ReadonlySet<string>,
+): Promise<SearchRes> {
   const index = await indexFor(v);
   if (!index) return { hits: [] };
   const results = index.search(q, {
@@ -83,8 +88,10 @@ export async function searchVault(v: string, q: string, limit: number): Promise<
     fuzzy: (term) => (term.length >= 4 ? 0.2 : false),
     combineWith: 'AND',
   });
-  // A few spares, in case some hits were deleted since they were indexed.
-  const candidates = results.slice(0, limit + 10);
+  // A few spares, in case some hits were deleted since they were indexed. A share-only
+  // caller (allowed set) never sees hits outside it — filtered before any snippet read.
+  const scoped = allowed ? results.filter((r) => allowed.has(String(r.id))) : results;
+  const candidates = scoped.slice(0, limit + 10);
   if (!candidates.length) return { hits: [] };
 
   const items = await batchGet(candidates.map((r) => keys.note(v, String(r.id))));

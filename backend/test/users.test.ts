@@ -44,7 +44,8 @@ describe('bootstrapUser', () => {
     const tx = ddb.commandCalls(TransactWriteCommand);
     expect(tx).toHaveLength(1);
     const items = tx[0]!.args[0].input.TransactItems!;
-    expect(items).toHaveLength(4);
+    // profile, default vault, owner member, tombstone check, personal team, its member row.
+    expect(items).toHaveLength(6);
     // A tombstone (deleted account) blocks re-creation atomically.
     expect(items[3]!.ConditionCheck).toMatchObject({
       Key: { PK: 'USER#u1', SK: 'DELETED' },
@@ -56,6 +57,9 @@ describe('bootstrapUser', () => {
     expect(res.user).toEqual({ id: 'u1', email: 'marco@gmail.com', name: 'Marco' });
     expect(res.vaults).toHaveLength(1);
     expect(res.vaults[0]).toMatchObject({ name: 'My Prompts', role: 'owner' });
+    expect(items.map((i) => i.Put?.Item?.type).filter(Boolean)).toEqual(
+      expect.arrayContaining(['Team', 'TeamMember']),
+    );
   });
 
   it('a tombstoned (deleted) account is not re-created: 401 account_deleted', async () => {

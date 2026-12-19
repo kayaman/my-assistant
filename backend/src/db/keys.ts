@@ -29,6 +29,20 @@
  *   InviteMx VAULT#v            INVITE#email                -
  *            { vaultId, email, role, invitedBy, createdAt }. Mirror of the Invite so a vault
  *            can list its pending invites; always written/deleted in the Invite's transaction.
+ *   Team     TEAM#ownerSub      META                        -
+ *            { id (= ownerSub; one personal team per user), name, ownerId, createdAt }.
+ *            Team membership alone grants nothing: libraries/notes are shared explicitly.
+ *   TeamMbr  TEAM#ownerSub      MEMBER#sub                  USER#sub / TEAM#ownerSub
+ *            { teamId, userId }. The team name is read from META (a user is in few teams).
+ *   TeamInv  TINVITE#email      TEAM#ownerSub               -
+ *            { teamId, email, invitedBy, createdAt }. Accepted on sign-in when the
+ *            verified login email matches (see repo/teams.ts).
+ *   TeamInvMx TEAM#ownerSub     INVITE#email                -
+ *            Mirror of the TeamInvite so a team can list pending invites.
+ *   NoteShare VAULT#v           SHARE#noteId#sub            USER#sub / NOTE-SHARE#v#noteId
+ *            { vaultId, vaultName (snapshot), noteId, userId, role (viewer|editor),
+ *              sharedViaTeamId?, sharedBy, createdAt }. A per-note grant for a user who
+ *              may not be a vault member at all (explicitly shared resources only).
  *   Note     VAULT#v            NOTE#id                     -
  *            { id, path, pathKey, title, tags[], linkTargets[], version, updatedAt,
  *              updatedBy, s3VersionId }. The body lives in DATA_BUCKET at
@@ -95,6 +109,28 @@ export const keys = {
     PK: `VAULT#${vaultId}`,
     SK: `INVITE#${email}`,
   }),
+  team: (ownerSub: string): Key => ({ PK: `TEAM#${ownerSub}`, SK: 'META' }),
+  teamMember: (teamId: string, sub: string) => ({
+    PK: `TEAM#${teamId}`,
+    SK: `MEMBER#${sub}`,
+    GSI1PK: `USER#${sub}`,
+    GSI1SK: `TEAM#${teamId}`,
+  }),
+  teamInvite: (email: string, teamId: string): Key => ({
+    PK: `TINVITE#${email}`,
+    SK: `TEAM#${teamId}`,
+  }),
+  teamInviteMirror: (teamId: string, email: string): Key => ({
+    PK: `TEAM#${teamId}`,
+    SK: `INVITE#${email}`,
+  }),
+  noteShare: (vaultId: string, noteId: string, sub: string) => ({
+    PK: `VAULT#${vaultId}`,
+    SK: `SHARE#${noteId}#${sub}`,
+    GSI1PK: `USER#${sub}`,
+    GSI1SK: `NOTE-SHARE#${vaultId}#${noteId}`,
+  }),
+  noteSharePrefix: (noteId: string) => `SHARE#${noteId}#`,
   note: (v: string, id: string): Key => ({ PK: `VAULT#${v}`, SK: `NOTE#${id}` }),
   noteVer: (v: string, id: string, version: number): Key => ({
     PK: `VAULT#${v}`,

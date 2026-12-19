@@ -1,7 +1,7 @@
 import { App } from 'aws-cdk-lib';
 import { NotesStack, type Stage } from '../lib/notes-stack';
 import { hostProps } from './hosts';
-import { appleEnabled, authCustomDomainEnabled } from './stage';
+import { appleEnabled, authCustomDomainEnabled, githubEnabled } from './stage';
 
 const app = new App();
 const stage = (app.node.tryGetContext('stage') ?? 'dev') as Stage;
@@ -12,6 +12,7 @@ new NotesStack(app, `Notes-${stage}`, {
   stage,
   ...hostProps(stage),
   apple: appleEnabled(stage, app.node.tryGetContext('apple')),
+  github: githubEnabled(stage, app.node.tryGetContext('github')),
   authCustomDomain: authCustomDomainEnabled(app.node.tryGetContext('authCustomDomain')),
   // -c mcpCallbacks=https://chatgpt.com/connector/oauth/abc,https://...
   mcpCallbacks: String(app.node.tryGetContext('mcpCallbacks') ?? '')
