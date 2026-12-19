@@ -23,7 +23,13 @@ import { mcpHooks } from './tools';
 type Result = { content: { type: 'text'; text: string }[]; isError?: boolean };
 const fail = (text: string): Result => ({ content: [{ type: 'text', text }], isError: true });
 
-const WHERE = `Open ${BRAND} → Settings → Claude connections`;
+/**
+ * Where to approve, in both interface languages: the user's app may be in Portuguese, and these
+ * labels must match web/src/i18n/messages (a test checks).
+ */
+export const SETTINGS_PATH = 'Settings → Claude connections';
+export const SETTINGS_PATH_PT = 'Configurações → Conexões do Claude';
+const WHERE = `Open ${BRAND} → ${SETTINGS_PATH} (in Portuguese: ${SETTINGS_PATH_PT})`;
 
 export const UNVERIFIABLE =
   "This Claude connection can't be verified. Remove and re-add the connector in Claude to connect again.";
