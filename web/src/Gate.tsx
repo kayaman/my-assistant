@@ -1,5 +1,6 @@
 import { BRAND } from '@notes/core';
 import { appleSignInEnabled, type IdentityProvider } from './auth';
+import { useT } from './i18n';
 import { Landing } from './Landing';
 import { BrandMark } from './ui/BrandMark';
 import type { McpConfig } from './workspace/ConnectClaude';
@@ -22,6 +23,7 @@ export function Gate({
   onSignIn: (provider: IdentityProvider) => void;
   onSignOut: () => void;
 }) {
+  const { t } = useT();
   const signInButtons = (
     <div className="gate-actions">
       <button
@@ -29,11 +31,11 @@ export function Gate({
         className="btn btn-primary btn-large"
         onClick={() => onSignIn('Google')}
       >
-        Sign in with Google
+        {t('landing.signIn.google')}
       </button>
       {apple && (
         <button type="button" className="btn btn-large" onClick={() => onSignIn('SignInWithApple')}>
-          Sign in with Apple
+          {t('landing.signIn.apple')}
         </button>
       )}
     </div>
@@ -51,18 +53,15 @@ export function Gate({
         <h1>{BRAND}</h1>
         {view === 'loading' && (
           <p className="gate-text" aria-busy="true">
-            Opening your libraries…
+            {t('landing.gate.loading')}
           </p>
         )}
         {view === 'deleted' && (
           <>
             <p className="gate-text" role="status">
-              Your account was deleted.
+              {t('landing.gate.deleted')}
             </p>
-            <p className="gate-note">
-              The libraries you owned are being removed. Signing in again starts a new, empty
-              account.
-            </p>
+            <p className="gate-note">{t('landing.gate.deletedNote')}</p>
             {signInButtons}
           </>
         )}
@@ -72,7 +71,7 @@ export function Gate({
               {view.error}
             </p>
             <button type="button" className="btn" onClick={onSignOut}>
-              Sign out
+              {t('landing.gate.signOut')}
             </button>
           </>
         )}

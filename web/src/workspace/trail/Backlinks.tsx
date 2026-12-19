@@ -1,6 +1,7 @@
 /** "Linked from N notes" at the bottom of a column (was the right panel's list). */
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api';
+import { useT } from '../../i18n';
 
 export function Backlinks({
   vaultId,
@@ -13,6 +14,7 @@ export function Backlinks({
   offline: boolean;
   onOpen: (id: string) => void;
 }) {
+  const { t, tn } = useT();
   const q = useQuery({
     queryKey: ['backlinks', vaultId, noteId],
     queryFn: () => api.backlinks(vaultId, noteId),
@@ -21,26 +23,26 @@ export function Backlinks({
   const notes = q.data?.notes;
   const heading = notes
     ? notes.length === 0
-      ? 'Not linked from other notes'
-      : `Linked from ${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`
-    : 'Linked from';
+      ? t('note.backlinks.none')
+      : tn('note.backlinks.count', notes.length)
+    : t('note.backlinks.heading');
   return (
     <footer className="column-foot">
       <h2>{heading}</h2>
       {offline && !notes ? (
-        <p className="panel-note">Backlinks show up when you’re online.</p>
+        <p className="panel-note">{t('note.backlinks.offline')}</p>
       ) : q.error ? (
         <p className="panel-note" role="alert">
-          Couldn’t load backlinks.
+          {t('note.backlinks.failed')}
         </p>
       ) : !notes ? (
         noteId.startsWith('tmp-') ? (
-          <p className="panel-note">Backlinks show up once this note has synced.</p>
+          <p className="panel-note">{t('note.backlinks.unsynced')}</p>
         ) : (
-          <p className="panel-note">Loading…</p>
+          <p className="panel-note">{t('common.loading')}</p>
         )
       ) : notes.length === 0 ? (
-        <p className="panel-note">No other note links here yet.</p>
+        <p className="panel-note">{t('note.backlinks.empty')}</p>
       ) : (
         <ul className="backlinks">
           {notes.map((n) => (

@@ -11,7 +11,7 @@ import {
   LEAVE_GRACE,
   type LinkInteractionOptions,
   loadPreviewBody,
-  NOT_OFFLINE,
+  notOfflineText,
   useLinkInteractions,
 } from '../src/workspace/useLinkInteractions';
 
@@ -70,7 +70,7 @@ describe('preview text source', () => {
   it('offline and not on this device: says so', async () => {
     await expect(
       loadPreviewBody('a', { readLocal: async () => undefined, offline: true }),
-    ).rejects.toThrow(NOT_OFFLINE);
+    ).rejects.toThrow(notOfflineText());
   });
 });
 
@@ -151,13 +151,13 @@ describe('hover card', () => {
   it('offline without a local copy: says so in the card', async () => {
     const { opts, out, anchor } = setup({
       loadBody: async () => {
-        throw new Error(NOT_OFFLINE);
+        throw new Error(notOfflineText());
       },
     });
     await render(<Harness opts={opts} hostOut={out} />);
     await act(async () => out.ref?.current?.show({ raw: 'Alpha', anchor }));
     await flush();
-    expect(card()?.textContent).toContain(NOT_OFFLINE);
+    expect(card()?.textContent).toContain(notOfflineText());
   });
 
   it('Esc closes it', async () => {

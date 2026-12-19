@@ -1,5 +1,6 @@
 import { isPromptPath, type NoteMeta } from '@notes/core';
 import type { ReactNode } from 'react';
+import { t, tn, useT } from '../i18n';
 import { Icon, type IconName } from '../ui/Icon';
 import { skillNotes } from './skillRows';
 
@@ -69,17 +70,15 @@ export type HomeViewProps = {
   onView: (view: 'prompts' | 'skills' | 'tasks') => void;
 };
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
 function greeting(now: Date): string {
   const h = now.getHours();
   return h < 5
-    ? 'Good evening'
+    ? t('sidebar.home.evening')
     : h < 12
-      ? 'Good morning'
+      ? t('sidebar.home.morning')
       : h < 18
-        ? 'Good afternoon'
-        : 'Good evening';
+        ? t('sidebar.home.afternoon')
+        : t('sidebar.home.evening');
 }
 
 function Action(p: {
@@ -149,6 +148,7 @@ function NoteList(p: {
 
 /** A library's home: quick actions, then pinned, recent, prompts and skills at a glance. */
 export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }) {
+  useT();
   const prompts = p.notes.filter((n) => isPromptPath(n.path));
   const skills = skillNotes(p.notes);
   const noteCount = p.notes.length - prompts.length - skills.length;
@@ -167,8 +167,12 @@ export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }
         <h1 id="home-h">{greeting(p.now ?? new Date())}</h1>
       </header>
       <p className="view-intro">
-        {p.vaultName}: {plural(noteCount, 'note')}, {plural(prompts.length, 'prompt')},{' '}
-        {plural(skills.length, 'skill')}.
+        {t('sidebar.home.intro', {
+          library: p.vaultName,
+          notes: tn('sidebar.home.notes', noteCount),
+          prompts: tn('sidebar.home.prompts', prompts.length),
+          skills: tn('sidebar.home.skills', skills.length),
+        })}
       </p>
 
       {waiting && (
@@ -177,14 +181,12 @@ export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }
             <Icon name="link" size={20} />
           </span>
           <div>
-            <h2 id="home-waiting">
-              {waiting.pending === 1
-                ? 'An AI client is waiting for your approval'
-                : `${waiting.pending} AI clients are waiting for your approval`}
-            </h2>
+            <h2 id="home-waiting">{tn('sidebar.home.waiting', waiting.pending)}</h2>
             <p>
-              {waiting.pendingSince && p.ago ? `Requested ${p.ago(waiting.pendingSince)}. ` : ''}
-              Approve it if you just connected Claude or ChatGPT yourself; revoke it if you didn’t.
+              {waiting.pendingSince && p.ago
+                ? t('sidebar.home.requested', { ago: p.ago(waiting.pendingSince) })
+                : ''}
+              {t('sidebar.home.approveHint')}
             </p>
           </div>
           <button
@@ -193,33 +195,35 @@ export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }
             onClick={p.onConnect}
             disabled={p.offline}
           >
-            Review
+            {t('sidebar.home.review')}
           </button>
         </aside>
       )}
 
       <div className="home-actions">
-        {p.canEdit && <Action icon="prompt" label="New prompt" onClick={p.onNewPrompt} />}
-        {p.canEdit && <Action icon="notePlus" label="New note" onClick={p.onNewNote} />}
-        {p.canEdit && <Action icon="skill" label="New skill" onClick={p.onNewSkill} />}
+        {p.canEdit && (
+          <Action icon="prompt" label={t('sidebar.newPrompt')} onClick={p.onNewPrompt} />
+        )}
+        {p.canEdit && <Action icon="notePlus" label={t('sidebar.newNote')} onClick={p.onNewNote} />}
+        {p.canEdit && <Action icon="skill" label={t('sidebar.newSkill')} onClick={p.onNewSkill} />}
         {p.canEdit && p.onDaily && (
-          <Action icon="calendar" label="Today’s note" onClick={p.onDaily} />
+          <Action icon="calendar" label={t('sidebar.todaysNote')} onClick={p.onDaily} />
         )}
         <Action
           icon="search"
-          label="Find anything"
+          label={t('sidebar.home.findAnything')}
           hint="Ctrl K"
           keys="Control+K Meta+K"
           onClick={p.onSearch}
         />
-        <Action icon="check" label="Tasks" onClick={() => p.onView('tasks')} />
+        <Action icon="check" label={t('sidebar.tasks')} onClick={() => p.onView('tasks')} />
       </div>
 
       <div className="home-grid">
         {p.pinned.length > 0 && (
           <NoteList
             id="home-pinned"
-            title="Pinned"
+            title={t('sidebar.pinned')}
             icon="pin"
             notes={p.pinned.slice(0, HOME_LIST)}
             empty=""
@@ -228,24 +232,24 @@ export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }
         )}
         <NoteList
           id="home-recent"
-          title="Recent"
+          title={t('sidebar.recent')}
           icon="list"
           notes={p.recent.slice(0, HOME_LIST)}
-          empty="Notes you open show up here."
+          empty={t('sidebar.home.recentEmpty')}
           onOpen={p.onOpen}
         />
         <NoteList
           id="home-prompts"
-          title="Prompts"
+          title={t('sidebar.prompts')}
           icon="prompt"
           notes={top}
-          empty={p.canEdit ? 'No prompts yet: make one with New prompt.' : 'No prompts yet.'}
-          more={{ label: 'All prompts', onClick: () => p.onView('prompts') }}
+          empty={p.canEdit ? t('sidebar.home.noPromptsEdit') : t('sidebar.home.noPrompts')}
+          more={{ label: t('sidebar.home.allPrompts'), onClick: () => p.onView('prompts') }}
           onOpen={p.onOpen}
         />
         <NoteList
           id="home-skills"
-          title="Skills"
+          title={t('sidebar.skills')}
           icon="skill"
           notes={skills.slice(0, HOME_LIST).map((s) => ({
             ...s,
@@ -253,8 +257,8 @@ export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }
             title: s.path.split('/').at(-2) ?? s.title,
             path: '',
           }))}
-          empty={p.canEdit ? 'No skills yet: make one with New skill.' : 'No skills yet.'}
-          more={{ label: 'All skills', onClick: () => p.onView('skills') }}
+          empty={p.canEdit ? t('sidebar.home.noSkillsEdit') : t('sidebar.home.noSkills')}
+          more={{ label: t('sidebar.home.allSkills'), onClick: () => p.onView('skills') }}
           onOpen={p.onOpen}
         />
       </div>
@@ -265,13 +269,11 @@ export function HomeView(p: HomeViewProps & { now?: Date; children?: ReactNode }
             <Icon name="link" size={20} />
           </span>
           <div>
-            <h2>Use your prompts in Claude and ChatGPT</h2>
-            <p className="home-empty">
-              Connect this library once, then ask for any prompt or skill by name.
-            </p>
+            <h2>{t('sidebar.home.connectTitle')}</h2>
+            <p className="home-empty">{t('sidebar.home.connectText')}</p>
           </div>
           <button type="button" className="btn" onClick={p.onConnect} disabled={p.offline}>
-            How to connect
+            {t('sidebar.home.howToConnect')}
           </button>
         </aside>
       )}

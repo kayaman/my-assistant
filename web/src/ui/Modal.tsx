@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useT } from '../i18n';
 import { Icon } from './Icon';
 
 type Props = {
@@ -29,6 +30,7 @@ export function Modal({
   className,
   hideTitle,
 }: Props) {
+  const { t } = useT();
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const closeRef = useRef(onClose);
@@ -70,7 +72,12 @@ export function Modal({
       <div className="modal-body">
         <header className={hideTitle ? 'modal-head sr-only' : 'modal-head'}>
           <h2 id={titleId}>{title}</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onClose}
+            aria-label={t('common.close')}
+          >
             <Icon name="close" />
           </button>
         </header>
@@ -95,6 +102,7 @@ export function ConfirmDialog({
   onConfirm: () => Promise<void> | void;
   onClose: () => void;
 }) {
+  const { t } = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   return (
@@ -108,7 +116,7 @@ export function ConfirmDialog({
       <div className="modal-actions">
         {/* biome-ignore lint/a11y/noAutofocus: destructive confirmations start on Cancel */}
         <button type="button" className="btn" onClick={onClose} autoFocus={danger}>
-          Cancel
+          {t('common.cancel')}
         </button>
         <button
           type="button"
@@ -152,6 +160,7 @@ export function PromptDialog({
   onSubmit: (value: string) => Promise<string | undefined> | string | undefined;
   onClose: () => void;
 }) {
+  const { t } = useT();
   const [value, setValue] = useState(initial);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -165,7 +174,7 @@ export function PromptDialog({
           if (busy) return;
           const v = value.trim();
           if (!v) {
-            setError('Enter a name first.');
+            setError(t('note.modal.enterName'));
             return;
           }
           setBusy(true);
@@ -204,7 +213,7 @@ export function PromptDialog({
         )}
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onClose}>
-            Cancel
+            {t('common.cancel')}
           </button>
           <button type="submit" className="btn btn-primary" disabled={busy}>
             {submitLabel}

@@ -1,7 +1,8 @@
 import type { VaultSummary } from '@notes/core';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
-import { isSharedVault, membersKey, ROLE_LABEL } from './model';
+import { useT } from '../i18n';
+import { isSharedVault, membersKey, ROLE_LABEL, roleWord } from './model';
 import './sharing.css';
 
 /** Two heads: the "shared with others" mark. */
@@ -30,6 +31,7 @@ export function PeopleIcon({ size = 14 }: { size?: number }) {
  * shared with the Share dialog's cache).
  */
 export function SharedBadge({ vault }: { vault: VaultSummary }) {
+  const { t } = useT();
   const owner = vault.role === 'owner';
   const q = useQuery({
     queryKey: membersKey(vault.id),
@@ -39,10 +41,13 @@ export function SharedBadge({ vault }: { vault: VaultSummary }) {
   });
   if (!isSharedVault(vault.role, q.data?.members.length)) return null;
   return (
-    <span className="shared-badge" title={`Shared library · you’re ${ROLE_LABEL[vault.role]}`}>
+    <span
+      className="shared-badge"
+      title={t('dialogs.sharing.badgeTitle', { role: ROLE_LABEL[vault.role] })}
+    >
       <PeopleIcon size={13} />
-      <span className="sr-only">Shared library, your role:</span>
-      {vault.role}
+      <span className="sr-only">{t('dialogs.sharing.badgeSr')}</span>
+      {roleWord(vault.role)}
     </span>
   );
 }

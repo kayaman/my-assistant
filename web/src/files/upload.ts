@@ -5,6 +5,7 @@
  */
 import { type FileMeta, MAX_FILE_BYTES } from '@notes/core';
 import { type Api, ApiError, PathTakenError } from '../api';
+import { getLocale, t } from '../i18n';
 
 export const MAX_FILE_NAME = 200;
 const MAX_SUFFIX = 50;
@@ -18,14 +19,19 @@ export function formatBytes(n: number): string {
     v /= 1024;
     i++;
   }
-  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
+  const num = v < 10 ? v.toFixed(1) : String(Math.round(v));
+  // Portuguese writes the decimal with a comma (1,5 MB).
+  return `${getLocale() === 'pt-BR' ? num.replace('.', ',') : num} ${units[i]}`;
 }
 
 /** Error text when the file can't be uploaded because of its size; undefined when it can. */
 export function checkFileSize(file: { size: number }): string | undefined {
-  if (file.size < 1) return 'That file is empty.';
+  if (file.size < 1) return t('note.upload.empty');
   if (file.size > MAX_FILE_BYTES) {
-    return `That file is ${formatBytes(file.size)}. Attachments can be up to ${formatBytes(MAX_FILE_BYTES)}.`;
+    return t('note.upload.tooBig', {
+      size: formatBytes(file.size),
+      max: formatBytes(MAX_FILE_BYTES),
+    });
   }
   return undefined;
 }
@@ -106,8 +112,8 @@ export const xhrTransport: UploadTransport = (url, fields, file, onProgress) =>
     xhr.onload = () =>
       xhr.status >= 200 && xhr.status < 300
         ? resolve()
-        : reject(new Error(`The upload was refused (${xhr.status}).`));
-    xhr.onerror = () => reject(new Error('The upload failed. Check your connection.'));
+        : reject(new Error(t('note.upload.refused', { status: xhr.status })));
+    xhr.onerror = () => reject(new Error(t('note.upload.failed')));
     xhr.send(buildUploadForm(fields, file));
   });
 

@@ -5,6 +5,7 @@
  */
 import { type Trail, type TrailLayout, trailOpen } from '@notes/core';
 import type { ReactNode } from 'react';
+import { useT } from '../../i18n';
 import { Icon } from '../../ui/Icon';
 
 export type ColumnInfo = { title: string; folder: string };
@@ -65,11 +66,12 @@ export function Spine({
   info: ColumnInfo;
   onActivate: (index: number) => void;
 }) {
+  const { t } = useT();
   return (
     <button
       type="button"
       className="spine"
-      aria-label={`Column ${index + 1}: ${info.title}`}
+      aria-label={t('note.column.label', { n: index + 1, title: info.title })}
       title={info.title}
       onClick={() => onActivate(index)}
     >
@@ -90,13 +92,14 @@ function Column({
   renderBody,
   renderFoot,
 }: Props & { index: number; id: string; active: boolean }) {
+  const { t } = useT();
   const { title, folder } = info(id);
   const n = index + 1;
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the column number button is the keyboard path
     <section
       className={active ? 'column active' : 'column'}
-      aria-label={`Column ${n}: ${title}`}
+      aria-label={t('note.column.label', { n, title })}
       aria-current={active ? 'true' : undefined}
       onClick={
         active
@@ -116,22 +119,22 @@ function Column({
           <button
             type="button"
             className="column-num"
-            aria-label={`Edit column ${n}: ${title}`}
-            title="Edit this note"
+            aria-label={t('note.column.edit', { n, title })}
+            title={t('note.column.editTitle')}
             onClick={() => onActivate(index)}
           >
             {n}
           </button>
         )}
         <span className="column-path" title={folder ? `${folder}/${title}` : title}>
-          {folder || 'Library root'}
+          {folder || t('note.file.libraryRoot')}
         </span>
         <span className="column-tools">{active && activeTools}</span>
         <button
           type="button"
           className="icon-btn column-close"
-          aria-label={`Close column ${n}`}
-          title={`Close${active ? ` (${closeKey()})` : ''}`}
+          aria-label={t('note.column.close', { n })}
+          title={active ? t('note.column.closeKey', { key: closeKey() }) : t('common.close')}
           onClick={() => onClose(index)}
         >
           <Icon name="close" />

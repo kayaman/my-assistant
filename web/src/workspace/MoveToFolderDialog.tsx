@@ -2,6 +2,7 @@ import { pathKey } from '@notes/core';
 import { useId, useState } from 'react';
 import { folderLabel } from '../files/fileList';
 import { fileTargets, folderOfItem, type MoveItem, nameOfItem, pickerFolders } from '../folderMove';
+import { type MessageKey, useT } from '../i18n';
 import { Modal } from '../ui/Modal';
 
 type Props = {
@@ -16,10 +17,10 @@ type Props = {
   onClose: () => void;
 };
 
-const HINTS: Record<MoveItem['kind'], string> = {
-  note: 'Links to it by name keep working.',
-  file: 'Embeds by name keep finding the file, unless a file of the same name sits closer to the note.',
-  folder: 'Its notes, subfolders and attachments move with it. Links by name keep working.',
+const HINTS: Record<MoveItem['kind'], MessageKey> = {
+  note: 'dialogs.move.hint.note',
+  file: 'dialogs.move.hint.file',
+  folder: 'dialogs.move.hint.folder',
 };
 
 /**
@@ -27,14 +28,19 @@ const HINTS: Record<MoveItem['kind'], string> = {
  * attachment can't go to the root.
  */
 export function MoveToFolderDialog(props: Props) {
+  const { t } = useT();
   return (
-    <Modal title={`Move “${nameOfItem(props.item)}”`} onClose={props.onClose}>
+    <Modal
+      title={t('dialogs.move.title', { name: nameOfItem(props.item) })}
+      onClose={props.onClose}
+    >
       <MoveToFolderForm {...props} />
     </Modal>
   );
 }
 
 export function MoveToFolderForm({ item, folders, notePaths, onMove, onClose }: Props) {
+  const { t } = useT();
   const all = pickerFolders(folders, item.kind === 'folder' ? item.path : undefined, notePaths);
   const options = item.kind === 'file' ? fileTargets(all) : all;
   const here = folderOfItem(item);
@@ -64,7 +70,7 @@ export function MoveToFolderForm({ item, folders, notePaths, onMove, onClose }: 
       }}
     >
       <label className="field" htmlFor={selectId}>
-        <span>Folder</span>
+        <span>{t('dialogs.move.folder')}</span>
         <select
           id={selectId}
           value={folder}
@@ -82,7 +88,7 @@ export function MoveToFolderForm({ item, folders, notePaths, onMove, onClose }: 
           ))}
         </select>
       </label>
-      <p className="field-hint">{HINTS[item.kind]}</p>
+      <p className="field-hint">{t(HINTS[item.kind])}</p>
       {error && (
         <p className="field-error" id={errId} role="alert">
           {error}
@@ -90,10 +96,10 @@ export function MoveToFolderForm({ item, folders, notePaths, onMove, onClose }: 
       )}
       <div className="modal-actions">
         <button type="button" className="btn" onClick={onClose}>
-          Cancel
+          {t('common.cancel')}
         </button>
         <button type="submit" className="btn btn-primary" disabled={busy}>
-          Move
+          {t('common.move')}
         </button>
       </div>
     </form>

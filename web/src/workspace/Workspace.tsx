@@ -53,8 +53,9 @@ import {
   renameTarget,
   skippedText,
 } from '../folderMove';
+import { type MessageKey, t, useT } from '../i18n';
 import { newNotePathFor, resolveWikilink } from '../links';
-import { BLOCKED_MESSAGE } from '../offline/sync';
+import { blockedMessage } from '../offline/sync';
 import { needsServerFor, onlineOnly, shareAction, treeQueryFn } from '../offline/ui';
 import { useSyncEngine, useSyncStatus } from '../offline/useSync';
 import { outline } from '../outline';
@@ -185,12 +186,12 @@ function local(): Storage | undefined {
 }
 
 /** The last segment of a folder path. */
-const VIEW_LABELS: Record<View, string> = {
-  prompts: 'Prompts',
-  skills: 'Skills',
-  tasks: 'Tasks',
-  trash: 'Trash',
-  share: 'Share',
+const VIEW_LABELS: Record<View, MessageKey> = {
+  prompts: 'workspace.view.prompts',
+  skills: 'workspace.view.skills',
+  tasks: 'workspace.view.tasks',
+  trash: 'workspace.view.trash',
+  share: 'workspace.view.share',
 };
 
 /** What the first library is called unless the user types another name. */
@@ -199,10 +200,14 @@ export const DEFAULT_LIBRARY_NAME = BRAND;
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 const errText = (e: unknown) =>
-  e instanceof ApiError ? `The server said “${e.code}” (${e.status}).` : String(e);
+  e instanceof ApiError
+    ? t('workspace.error.server', { code: e.code, status: e.status })
+    : String(e);
 
 export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () => void }) {
   const qc = useQueryClient();
+  // Re-renders on a language change; strings come from the module `t`.
+  const { tn, locale } = useT();
   const [route, navigate] = useRoute();
   const meQ = useQuery({ queryKey: ['me'], queryFn: api.me, initialData: initialMe });
   const me = meQ.data;
@@ -464,9 +469,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       { title, body, url: token ? publicUrl(location.origin, token) : undefined },
       browserShareDeps(),
     );
-    if (outcome === 'copied-link') setToast('Link copied.');
-    else if (outcome === 'copied-text') setToast('Copied the note as Markdown.');
-    else if (outcome === 'failed') setToast('Sharing isn’t available in this browser.');
+    if (outcome === 'copied-link') setToast(t('workspace.share.linkCopied'));
+    else if (outcome === 'copied-text') setToast(t('workspace.share.copiedMarkdown'));
+    else if (outcome === 'failed') setToast(t('workspace.share.unavailable'));
   };
 
   // A new note in Prompts/ starts from the prompt starter text.
@@ -503,17 +508,18 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   useEffect(() => {
     if (!updateReady) return;
     setToast({
-      text: `A new version of ${BRAND} is ready.`,
+      text: t('workspace.update.ready', { brand: BRAND }),
       sticky: true,
       action: {
-        label: 'Reload',
+        label: t('workspace.update.reload'),
         // Save what's typed first: the reload starts the new version from scratch.
         run: () =>
           void (ctl.current?.flush() ?? Promise.resolve()).finally(() => void applyUpdate()),
       },
     });
   }, [updateReady, applyUpdate, setToast]);
-  const alertError = (e: unknown) => errorToast(`Something went wrong. ${errText(e)}`);
+  const alertError = (e: unknown) =>
+    errorToast(t('workspace.error.generic', { detail: errText(e) }));
 
   /**
    * M9: DELETE moves to the trash; Undo restores (and reopens) the note. M11a: a delete
@@ -521,9 +527,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
    */
   const undoTrashNote = (id: string, title: string) =>
     setToast({
-      text: `Moved “${title}” to the trash.`,
+      text: t('workspace.movedToTrash', { name: title }),
       action: {
-        label: 'Undo',
+        label: t('workspace.undo'),
         run: () => {
           if (!vaultId) return;
           void (async () => {
@@ -535,14 +541,14 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             // put it in the server's trash. One never sent never reached the trash.
             const real = engine ? engine.resolve(vaultId, id) : id;
             if (real.startsWith('tmp-')) {
-              setToast('Couldn’t undo; the note was already removed.');
+              setToast(t('workspace.trash.undoGone'));
               return;
             }
             const meta = await api.restoreTrashedNote(vaultId, real);
             onMeta(meta);
             void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
             openNote(meta.id);
-            if (meta.title !== title) setToast(`Restored as “${meta.title}”.`);
+            if (meta.title !== title) setToast(t('workspace.restoredAs', { name: meta.title }));
           })().catch(alertError);
         },
       },
@@ -559,7 +565,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     try {
       file = await files.asFile(meta);
     } catch (e) {
-      errorToast(`Couldn’t share “${meta.name}”. ${errText(e)}`);
+      errorToast(t('workspace.shareFile.failedDetail', { name: meta.name, detail: errText(e) }));
       return;
     }
     const share = async () => {
@@ -567,12 +573,13 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       // Fetching a large file can outlast the tap; the browser then wants a new one.
       if (outcome === 'needs-tap')
         setToast({
-          text: `“${meta.name}” is ready to share.`,
+          text: t('workspace.shareFile.ready', { name: meta.name }),
           sticky: true,
-          action: { label: 'Share', run: () => void share() },
+          action: { label: t('workspace.shareFile.share'), run: () => void share() },
         });
-      else if (outcome === 'unsupported') setToast('This browser can’t share files.');
-      else if (outcome === 'failed') errorToast(`Couldn’t share “${meta.name}”.`);
+      else if (outcome === 'unsupported') setToast(t('workspace.shareFile.unsupported'));
+      else if (outcome === 'failed')
+        errorToast(t('workspace.shareFile.failed', { name: meta.name }));
     };
     await share();
   };
@@ -586,16 +593,16 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     }
     void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
     setToast({
-      text: `Moved “${file.name}” to the trash.`,
+      text: t('workspace.movedToTrash', { name: file.name }),
       action: {
-        label: 'Undo',
+        label: t('workspace.undo'),
         run: () => {
           void api
             .restoreTrashedFile(vaultId, file.id)
             .then((meta) => {
               onRestoredFile(meta);
               void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
-              if (meta.name !== file.name) setToast(`Restored as “${meta.name}”.`);
+              if (meta.name !== file.name) setToast(t('workspace.restoredAs', { name: meta.name }));
             })
             .catch(alertError);
         },
@@ -646,7 +653,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     void qc.invalidateQueries({ queryKey: ['trash', vaultId] });
     setDialog(null);
     dropFromTrail(id);
-    undoTrashNote(id, meta?.title ?? 'the note');
+    undoTrashNote(id, meta?.title ?? t('workspace.theNote'));
   };
 
   /**
@@ -709,18 +716,20 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     const name = path.split('/').pop() ?? path;
     if (r.kept.length) {
       errorToast(
-        `Kept ${r.kept.length === 1 ? `“${r.kept[0]?.title}”` : `${r.kept.length} notes`} in “${name}”: changed meanwhile or not yet saved. The rest went to the trash.`,
+        r.kept.length === 1
+          ? t('workspace.folderDelete.keptOne', { title: r.kept[0]?.title ?? '', name })
+          : t('workspace.folderDelete.keptMany', { n: r.kept.length, name }),
       );
     }
     const trashed = r.notes.length + r.files.length;
     if (!trashed) {
-      if (r.folderGone) setToast(`Deleted “${name}”.`);
+      if (r.folderGone) setToast(t('workspace.folderDelete.deleted', { name }));
       return;
     }
     setToast({
-      text: `Moved “${name}” to the trash.`,
+      text: t('workspace.movedToTrash', { name }),
       action: {
-        label: 'Undo',
+        label: t('workspace.undo'),
         run: () =>
           void restoreFolderContents(r, contents.folders, {
             restoreNote: async (n) => void (await api.restoreTrashedNote(vaultId, n.id)),
@@ -773,7 +782,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   }, [engine, vaultId, noteId, syncStatus.failed]);
   /** Rename, move and trash work offline (M11a), but not on a note with a refused change. */
   const unlessBlocked = <T extends object>(item: T) =>
-    blocked ? { ...item, disabled: true as const, hint: BLOCKED_MESSAGE } : item;
+    blocked ? { ...item, disabled: true as const, hint: blockedMessage() } : item;
 
   // Names for "Deleted by …" in the trash.
   const membersQ = useQuery({
@@ -783,10 +792,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   });
   const nameOf = (userId: string) =>
     userId === me.user.id
-      ? 'you'
+      ? t('workspace.nameOf.you')
       : (membersQ.data?.members.find((m) => m.userId === userId)?.name ??
         membersQ.data?.members.find((m) => m.userId === userId)?.email ??
-        'someone else');
+        t('workspace.nameOf.someone'));
 
   const setPinsCache = (id: string, next: string[]) =>
     qc.setQueryData<Me>(['me'], (m) =>
@@ -805,8 +814,8 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       setPinsCache(vaultId, before);
       setToast(
         e instanceof ApiError && e.code === 'too_many_pins'
-          ? 'You can pin up to 50 notes. Unpin one first.'
-          : `Couldn’t update your pins. ${errText(e)}`,
+          ? t('workspace.pins.tooMany')
+          : t('workspace.pins.failed', { detail: errText(e) }),
       );
     }
   };
@@ -828,7 +837,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         return;
       }
       if (!canEdit) {
-        setToast('There’s no daily note for today, and this library is read-only for you.');
+        setToast(t('workspace.daily.readOnly'));
         return;
       }
       const tpl = plan.templatePath
@@ -877,26 +886,22 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             navigate({ vaultId: e.vaultId, noteId: e.note.id }, { replace: true });
           }
         } else if (e.kind === 'kept') {
-          setToast(`“${e.note.title}” was changed on another device, so it was kept.`);
+          setToast(t('workspace.sync.kept', { title: e.note.title }));
         } else if (e.kind === 'moved' && e.path !== e.requested) {
           setToast(
-            `“${titleFromPath(e.requested)}” was saved as “${titleFromPath(e.path)}”, because that name was taken.`,
+            t('workspace.sync.renamed', {
+              requested: titleFromPath(e.requested),
+              saved: titleFromPath(e.path),
+            }),
           );
         } else if (e.kind === 'recreated') {
-          setToast(
-            `“${e.note.title}” was deleted on another device; your changes were saved as a new note.`,
-          );
+          setToast(t('workspace.sync.recreated', { title: e.note.title }));
         } else if (e.kind === 'failed' && e.noteId === '') {
-          setToast({ text: 'A folder change couldn’t sync.', severity: 'error' });
+          setToast({ text: t('workspace.sync.folderFailed'), severity: 'error' });
         } else if (e.kind === 'failed' && cur.noteId !== e.noteId) {
-          setToast({
-            text: 'Some offline changes couldn’t sync. Open the note to copy or discard them.',
-            severity: 'error',
-          });
+          setToast({ text: t('workspace.sync.noteFailed'), severity: 'error' });
         } else if (e.kind === 'conflict' && cur.noteId !== e.noteId) {
-          setToast(
-            `“${e.current.title}” changed on another device. Your offline edits are kept: open it to choose.`,
-          );
+          setToast(t('workspace.sync.conflict', { title: e.current.title }));
         }
       }),
     [engine, navigate, setToast],
@@ -919,9 +924,11 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       const skipped = job.stats?.skipped ?? 0;
       setToast(
         (renamed
-          ? `Renamed “${basename(move.from)}” to “${basename(move.to)}”.`
-          : `Moved “${basename(move.from)}” to ${folderLabel(dirname(move.to))}.`) +
-          (skipped > 0 ? ` ${skippedText(skipped, move.from)}` : ''),
+          ? t('workspace.folderMove.renamed', { from: basename(move.from), to: basename(move.to) })
+          : t('workspace.movedTo', {
+              name: basename(move.from),
+              folder: folderLabel(dirname(move.to)),
+            })) + (skipped > 0 ? ` ${skippedText(skipped, move.from)}` : ''),
       );
     },
     onFailed: (message, move) => {
@@ -934,7 +941,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       setToast({
         text: message,
         action: {
-          label: 'Try again',
+          label: t('common.retry'),
           run: () => {
             void folderMove
               .start(move.from, move.to)
@@ -956,7 +963,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
   ): Promise<string | undefined> {
     if (!vaultId || !engine) return undefined;
     const err = await moveNoteToPath(item.id, movedNotePath(item.path, folder));
-    if (!err) setToast(`Moved “${item.title}” to ${folderLabel(folder)}.`);
+    if (!err) setToast(t('workspace.movedTo', { name: item.title, folder: folderLabel(folder) }));
     return err;
   }
 
@@ -965,15 +972,15 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     if (!vaultId || !engine) return undefined;
     if (id === noteId && ctl.current) return ctl.current.moveTo(target);
     const meta = notes.find((n) => n.id === id);
-    if (!meta) return 'That note no longer exists.';
+    if (!meta) return t('workspace.move.noteGone');
     try {
       const r = await engine.move(vaultId, id, meta.version, target);
-      if (r.kind === 'conflict') return 'This note was changed on another device. Try again.';
+      if (r.kind === 'conflict') return t('workspace.move.conflict');
       if (r.kind === 'moved') onMeta(r.meta);
       return undefined;
     } catch (e) {
       if (e instanceof PathTakenError) {
-        return `There’s already a note at “${target.replace(/\.md$/, '')}”.`;
+        return t('workspace.move.noteTaken', { path: target.replace(/\.md$/, '') });
       }
       return e instanceof Error ? e.message : String(e);
     }
@@ -985,10 +992,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     if (item.kind === 'folder')
       return folderMove.start(item.path, movedFolderPath(item.path, folder));
     const file = files.files?.find((f) => f.id === item.id);
-    if (!file) return 'That attachment no longer exists.';
+    if (!file) return t('workspace.move.fileGone');
     try {
       const moved = await files.move(file, folder);
-      setToast(`Moved “${moved.name}” to ${folderLabel(moved.folder)}.`);
+      setToast(t('workspace.movedTo', { name: moved.name, folder: folderLabel(moved.folder) }));
       return undefined;
     } catch (e) {
       return moveErrorText(e, item.name, folder);
@@ -1007,7 +1014,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     const how: Placement = from >= 0 ? { from, ...opts } : opts;
     if (hit) openNote(hit.id, how);
     else if (canEdit) void createNoteAt(newNotePathFor(raw), '', false, how).catch(alertError);
-    else setToast('That note doesn’t exist, and this library is read-only for you.');
+    else setToast(t('workspace.link.readOnly'));
   };
   const showTag = (t: string) => {
     setTagFilter(t);
@@ -1131,7 +1138,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     });
     const dir = skill && skillDirOf(skill.path);
     if (!skill || !dir) {
-      errorToast(`There is no ${SKILL_FILE} in that folder.`);
+      errorToast(t('workspace.skill.noSkillFile', { file: SKILL_FILE }));
       return;
     }
     void downloadSkillZip({
@@ -1140,18 +1147,18 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
       files: skillFiles(dir, tree),
       readNote: (id) => loadBody(vaultId, id),
       fileUrl: signedUrl,
-    }).catch((e) => errorToast(`Couldn’t download the skill. ${errText(e)}`));
+    }).catch((e) => errorToast(t('workspace.skill.downloadFailed', { detail: errText(e) })));
   };
   const noteActions = noteId
     ? [
         ...(canEdit
           ? [
               unlessBlocked({
-                label: 'Move or rename…',
+                label: t('workspace.menu.moveOrRename'),
                 onSelect: () => setDialog({ kind: 'move' }),
               }),
               unlessBlocked({
-                label: 'Move to folder…',
+                label: t('workspace.menu.moveToFolder'),
                 onSelect: () =>
                   path &&
                   setDialog({
@@ -1162,13 +1169,20 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             ]
           : []),
         ...(canEdit
-          ? [onlineOnly({ label: 'Attach file…', onSelect: files.attach }, localOnly)]
+          ? [
+              onlineOnly(
+                { label: t('workspace.menu.attachFile'), onSelect: files.attach },
+                localOnly,
+              ),
+            ]
           : []),
         ...(canEdit || publishedToken
           ? [
               onlineOnly(
                 {
-                  label: publishedToken ? 'Published link…' : 'Publish to web…',
+                  label: publishedToken
+                    ? t('workspace.menu.publishedLink')
+                    : t('workspace.menu.publish'),
                   onSelect: () => setDialog({ kind: 'publish' }),
                 },
                 localOnly,
@@ -1177,14 +1191,14 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           : []),
         onlineOnly(
           {
-            label: pins.includes(noteId) ? 'Unpin' : 'Pin to sidebar',
+            label: pins.includes(noteId) ? t('workspace.menu.unpin') : t('workspace.menu.pin'),
             onSelect: () => void togglePinned(noteId),
           },
           localOnly,
         ),
         shareAction(() => void shareCurrent().catch(alertError), localOnly),
         onlineOnly(
-          { label: 'Version history', onSelect: () => setDialog({ kind: 'history' }) },
+          { label: t('workspace.menu.history'), onSelect: () => setDialog({ kind: 'history' }) },
           localOnly,
         ),
         { separator: true as const },
@@ -1197,19 +1211,19 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           onMarkdown: () => downloadMarkdown(title, currentText()),
           onZip: () =>
             void downloadZip(title, currentText(), files.files ?? [], noteFolder, signedUrl).catch(
-              (e) => setToast(`Couldn’t download the note. ${errText(e)}`),
+              (e) => setToast(t('workspace.download.noteFailed', { detail: errText(e) })),
             ),
           onPdf: () =>
             void printNote(title, currentText(), files.files ?? [], noteFolder, signedUrl, {
               text: printTextFont,
               display: printDisplayFont,
-            }).catch((e) => setToast(`Couldn’t prepare the PDF. ${errText(e)}`)),
+            }).catch((e) => setToast(t('workspace.download.pdfFailed', { detail: errText(e) }))),
         }),
         ...(canEdit
           ? [
               { separator: true as const },
               unlessBlocked({
-                label: 'Move to trash',
+                label: t('workspace.menu.trash'),
                 danger: true,
                 onSelect: () => void trashNote().catch(alertError),
               }),
@@ -1349,27 +1363,38 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     return [
       ...(canEdit
         ? [
-            { label: 'Rename…', onSelect: () => setDialog({ kind: 'renameNote', id: n.id }) },
-            { label: 'Move to folder…', onSelect: () => setDialog({ kind: 'moveTo', item }) },
+            {
+              label: t('workspace.menu.rename'),
+              onSelect: () => setDialog({ kind: 'renameNote', id: n.id }),
+            },
+            {
+              label: t('workspace.menu.moveToFolder'),
+              onSelect: () => setDialog({ kind: 'moveTo', item }),
+            },
           ]
         : []),
       onlineOnly(
-        { label: pinned ? 'Unpin' : 'Pin to sidebar', onSelect: () => void togglePinned(n.id) },
+        {
+          label: pinned ? t('workspace.menu.unpin') : t('workspace.menu.pin'),
+          onSelect: () => void togglePinned(n.id),
+        },
         needsServerFor(offline, n.id),
       ),
-      { label: 'Open beside', onSelect: () => openNote(n.id, { beside: true }) },
+      { label: t('workspace.menu.openBeside'), onSelect: () => openNote(n.id, { beside: true }) },
       {
-        label: 'Download (.md)',
+        label: t('workspace.menu.downloadMd'),
         onSelect: () =>
           void noteBody(n.id)
             .then((body) => downloadMarkdown(n.title, body))
-            .catch((e) => errorToast(`Couldn’t download “${n.title}”. ${errText(e)}`)),
+            .catch((e) =>
+              errorToast(t('workspace.download.failed', { title: n.title, detail: errText(e) })),
+            ),
       },
       ...(canEdit
         ? [
             { separator: true as const },
             {
-              label: 'Move to trash',
+              label: t('workspace.menu.trash'),
               danger: true,
               onSelect: () => void trashNote({ id: n.id }).catch(alertError),
             },
@@ -1382,7 +1407,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
     const m = notes.find((n) => n.id === id);
     const p = m?.path ?? '';
     return {
-      title: m?.title ?? (id === noteId && title ? title : 'Untitled'),
+      title: m?.title ?? (id === noteId && title ? title : t('common.untitled')),
       folder: p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '',
     };
   };
@@ -1543,41 +1568,44 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           type="button"
           className="published-badge"
           onClick={() => setDialog({ kind: 'publish' })}
-          title="Anyone with the link can read this note"
+          title={t('workspace.tools.publishedTitle')}
         >
           <Icon name="globe" size={14} />
-          <span>Published</span>
+          <span>{t('workspace.tools.published')}</span>
         </button>
       )}
       <button
         type="button"
         className="tool-btn"
         aria-pressed={reading}
-        title={`Read (${mod}E)`}
+        title={t('workspace.tools.readTitle', { shortcut: `${mod}E` })}
         onClick={toggleRead}
       >
         <Icon name="book" size={15} />
-        <span className="tool-label">Read</span>
+        <span className="tool-label">{t('workspace.tools.read')}</span>
       </button>
       <button
         type="button"
         className="tool-btn"
         aria-pressed={focus}
-        title={`Focus (${mod}.)`}
+        title={t('workspace.tools.focusTitle', { shortcut: `${mod}.` })}
         onClick={toggleFocus}
       >
         <Icon name="focus" size={15} />
-        <span className="tool-label">Focus</span>
+        <span className="tool-label">{t('workspace.tools.focus')}</span>
       </button>
       {noteActions && (
         <Menu
-          label="Note actions"
+          label={t('workspace.menu.noteActions')}
           button={<Icon name="more" />}
           items={[
             ...noteActions,
             { separator: true },
-            { label: 'Go to heading…', onSelect: () => setDialog({ kind: 'outline' }) },
-            { label: 'Close column', onSelect: () => closeColumn() },
+            {
+              label: t('workspace.menu.goToHeading'),
+              onSelect: () => setDialog({ kind: 'outline' }),
+            },
+            { label: t('workspace.menu.closeColumn'), onSelect: () => closeColumn() },
           ]}
           align="end"
         />
@@ -1620,7 +1648,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
           }
           onMissing={() => {
             if (trashingRef.current === noteId) return;
-            errorToast('That note no longer exists.');
+            errorToast(t('workspace.move.noteGone'));
             dropFromTrail(noteId, { replace: true });
           }}
         />
@@ -1665,12 +1693,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         data-layout={layout}
       >
         <a className="skip-link" href="#main">
-          Skip to note
+          {t('workspace.skipToNote')}
         </a>
         {phone ? (
           <TrailStrip
             trail={view ? { ...emptyTrail } : trail}
-            emptyLabel={view ? VIEW_LABELS[view] : 'Home'}
+            emptyLabel={view ? t(VIEW_LABELS[view]) : t('workspace.home')}
             title={(id) => info(id).title}
             menuOpen={foldersOpen}
             onMenu={() => setFolders(!foldersOpen)}
@@ -1688,7 +1716,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               <button
                 type="button"
                 className="scrim"
-                aria-label="Close folders"
+                aria-label={t('workspace.closeFolders')}
                 onClick={() => setFolders(false)}
               />
             )}
@@ -1737,15 +1765,15 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
                   navigate({ vaultId: target, noteId: note.id }, { replace: true });
                   return undefined;
                 } catch (e) {
-                  return `Couldn’t save. ${errText(e)}`;
+                  return t('workspace.error.save', { detail: errText(e) });
                 }
               }}
             />
           ) : me.vaults.length === 0 ? (
             <EmptyState
-              title="Create your first library"
-              text="A library holds your notes and folders. You can share it with others later."
-              action="New library"
+              title={t('workspace.empty.title')}
+              text={t('workspace.empty.text')}
+              action={t('workspace.newLibrary')}
               onAction={() => setDialog({ kind: 'newVault' })}
             />
           ) : !vaultId ? null : view === 'trash' ? (
@@ -1837,7 +1865,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         {showFab && (
           <button type="button" className="fab" onClick={newPrompt}>
             <Icon name="plus" size={20} />
-            <span>New prompt</span>
+            <span>{t('workspace.newPrompt')}</span>
           </button>
         )}
 
@@ -1863,10 +1891,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'fromTemplate' && vaultId && (
           <PromptDialog
-            title={`New note from “${dialog.template.title}”`}
-            label="Note name"
-            hint="Use “/” to put it in a folder, like Meetings/Kickoff."
-            submitLabel="Create note"
+            title={t('workspace.fromTemplate.title', { title: dialog.template.title })}
+            label={t('workspace.noteName')}
+            hint={t('workspace.fromTemplate.hint')}
+            submitLabel={t('workspace.fromTemplate.submit')}
             onClose={close}
             onSubmit={async (raw) => {
               const p = newNotePathFor(raw.replace(/^\/+|\/+$/g, ''));
@@ -1879,10 +1907,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'newVault' && (
           <PromptDialog
-            title="New library"
-            label="Library name"
+            title={t('workspace.newLibrary')}
+            label={t('workspace.libraryName')}
             initial={me.vaults.length === 0 ? DEFAULT_LIBRARY_NAME : undefined}
-            submitLabel="Create library"
+            submitLabel={t('workspace.newLibrary.submit')}
             onClose={close}
             onSubmit={async (name) => {
               const v = await api.createVault({ name });
@@ -1895,10 +1923,10 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'renameVault' && vault && (
           <PromptDialog
-            title="Rename library"
-            label="Library name"
+            title={t('workspace.renameLibrary')}
+            label={t('workspace.libraryName')}
             initial={vault.name}
-            submitLabel="Rename"
+            submitLabel={t('common.rename')}
             onClose={close}
             onSubmit={async (name) => {
               const v = await api.renameVault(vault.id, { name });
@@ -1912,18 +1940,18 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'newSkill' && vaultId && (
           <PromptDialog
-            title="New skill"
-            label="Skill name"
-            hint="Lowercase letters, digits and hyphens, like cover-letters: Claude knows the skill by it."
-            submitLabel="Create skill"
+            title={t('workspace.newSkill.title')}
+            label={t('workspace.newSkill.label')}
+            hint={t('workspace.newSkill.hint')}
+            submitLabel={t('workspace.newSkill.submit')}
             onClose={close}
             onSubmit={async (typed) => {
               const name = skillName(typed);
-              if (!name) return 'Use letters or digits in the name.';
+              if (!name) return t('workspace.newSkill.invalid');
               const taken = (treeQ.data?.folders ?? []).some(
                 (f) => pathKey(f) === pathKey(`${SKILLS_FOLDER}/${name}`),
               );
-              if (taken) return `There is already a skill folder “${name}”.`;
+              if (taken) return t('workspace.newSkill.taken', { name });
               await createNoteAt(
                 `${SKILLS_FOLDER}/${name}/${SKILL_FILE}`,
                 skillNote(name, NEW_SKILL_DESCRIPTION, NEW_SKILL_BODY),
@@ -1935,16 +1963,17 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'newFolder' && vaultId && (
           <PromptDialog
-            title="New folder"
-            label="Folder path"
+            title={t('workspace.newFolder.title')}
+            label={t('workspace.newFolder.label')}
             initial={dialog.parent ? `${dialog.parent}/` : ''}
-            hint="Use “/” for nested folders, like Projects/2027."
-            submitLabel="Create folder"
+            hint={t('workspace.newFolder.hint')}
+            submitLabel={t('workspace.newFolder.submit')}
             onClose={close}
             onSubmit={async (raw) => {
               const p = raw.replace(/^\/+|\/+$/g, '');
-              if (!p) return 'Enter a folder name.';
-              if (treeQ.data?.folders.includes(p)) return `“${p}” already exists.`;
+              if (!p) return t('workspace.newFolder.empty');
+              if (treeQ.data?.folders.includes(p))
+                return t('workspace.newFolder.exists', { name: p });
               // M11a: through the engine, so it works offline too.
               if (engine) await engine.createFolder(vaultId, p);
               else await api.createFolder(vaultId, { path: p });
@@ -1956,7 +1985,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'deleteFolder' && vaultId && (
           <ConfirmDialog
-            title="Delete folder?"
+            title={t('workspace.deleteFolder.title')}
             message={
               <p>
                 {folderDeleteSummary(
@@ -1964,7 +1993,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
                 )}
               </p>
             }
-            confirmLabel="Delete folder"
+            confirmLabel={t('workspace.deleteFolder.confirm')}
             danger
             onClose={close}
             onConfirm={async () => {
@@ -1988,10 +2017,12 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'renameFolder' && (
           <PromptDialog
-            title={`Rename “${nameOfItem({ kind: 'folder', path: dialog.path })}”`}
-            label="Folder name"
+            title={t('workspace.renameTitle', {
+              name: nameOfItem({ kind: 'folder', path: dialog.path }),
+            })}
+            label={t('workspace.folderName')}
             initial={basename(dialog.path)}
-            submitLabel="Rename"
+            submitLabel={t('common.rename')}
             onClose={close}
             onSubmit={async (name) => {
               const to = renameTarget(dialog.path, name);
@@ -2007,11 +2038,11 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'move' && path && (
           <PromptDialog
-            title="Move or rename note"
-            label="Path in the library"
+            title={t('workspace.moveNote.title')}
+            label={t('workspace.moveNote.label')}
             initial={path.replace(/\.md$/, '')}
-            hint="Change the folder part to move it, like Archive/2026/Plan."
-            submitLabel="Move"
+            hint={t('workspace.moveNote.hint')}
+            submitLabel={t('common.move')}
             onClose={close}
             onSubmit={async (raw) => {
               const p = `${raw.replace(/^\/+|\/+$/g, '').replace(/\.md$/i, '')}.md`;
@@ -2027,16 +2058,17 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'delete' && dialog.changed && vaultId && (
           <ConfirmDialog
-            title="This note changed since you opened it"
+            title={t('workspace.changed.title')}
             message={
               <p>
-                A newer version (v{dialog.changed.version}, saved{' '}
-                {new Date(dialog.changed.updatedAt).toLocaleString()}) exists. Move “
-                {notes.find((n) => n.id === dialog.id)?.title ?? title}” to the trash anyway? You
-                can restore it from the trash for 30 days.
+                {t('workspace.changed.message', {
+                  version: dialog.changed.version,
+                  date: new Date(dialog.changed.updatedAt).toLocaleString(locale),
+                  title: notes.find((n) => n.id === dialog.id)?.title ?? title,
+                })}
               </p>
             }
-            confirmLabel="Move to trash anyway"
+            confirmLabel={t('workspace.changed.confirm')}
             danger
             onClose={close}
             onConfirm={() => trashNote({ id: dialog.id, changed: dialog.changed })}
@@ -2044,11 +2076,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'discardDelete' && vaultId && (
           <ConfirmDialog
-            title="Delete this note?"
-            message={
-              <p>This note has changes that haven’t synced yet. Deleting it discards them.</p>
-            }
-            confirmLabel="Move to trash"
+            title={t('workspace.discard.title')}
+            message={<p>{t('workspace.discard.message')}</p>}
+            confirmLabel={t('workspace.menu.trash')}
             danger
             onClose={close}
             onConfirm={() => trashNote({ id: dialog.id, confirmed: true })}
@@ -2061,17 +2091,15 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             const folder = dirname(target.path);
             return (
               <PromptDialog
-                title={`Rename “${target.title}”`}
-                label="Note name"
+                title={t('workspace.renameTitle', { name: target.title })}
+                label={t('workspace.noteName')}
                 initial={target.title}
-                submitLabel="Rename"
+                submitLabel={t('common.rename')}
                 onClose={close}
                 onSubmit={async (raw) => {
                   const name = raw.trim().replace(/\.md$/i, '');
-                  if (!name) return 'Enter a name.';
-                  if (name.includes('/')) {
-                    return 'Names can’t contain “/”. Use Move to folder… to move the note.';
-                  }
+                  if (!name) return t('workspace.renameNote.empty');
+                  if (name.includes('/')) return t('workspace.renameNote.slash');
                   const to = folder ? `${folder}/${name}.md` : `${name}.md`;
                   if (to === target.path) {
                     close();
@@ -2102,15 +2130,9 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
         )}
         {dialog?.kind === 'signOut' && (
           <ConfirmDialog
-            title="Sign out with changes not synced?"
-            message={
-              <p>
-                {dialog.pending === 1 ? '1 change' : `${dialog.pending} changes`} made offline
-                haven’t reached the server yet. Signing out removes this device’s copy of your
-                notes, and those changes with it.
-              </p>
-            }
-            confirmLabel="Sign out anyway"
+            title={t('workspace.signOut.title')}
+            message={<p>{tn('workspace.signOut.message', dialog.pending)}</p>}
+            confirmLabel={t('workspace.signOut.confirm')}
             danger
             onClose={close}
             onConfirm={async () => onSignOut()}
@@ -2166,7 +2188,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             notes={notes}
             offline={offline}
             onSaveVault={async (settings) => {
-              if (!vault) return 'No library is open.';
+              if (!vault) return t('workspace.settings.noLibrary');
               try {
                 const v = await api.renameVault(vault.id, { settings });
                 qc.setQueryData<Me>(['me'], (m) =>
@@ -2174,10 +2196,13 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
                 );
                 // Saved: the dialog closes and a toast says so.
                 close();
-                setToast({ text: `“${v.name}” settings saved.`, severity: 'success' });
+                setToast({
+                  text: t('workspace.settings.saved', { name: v.name }),
+                  severity: 'success',
+                });
                 return undefined;
               } catch (e) {
-                return `Couldn’t save. ${errText(e)}`;
+                return t('workspace.error.save', { detail: errText(e) });
               }
             }}
             onClose={() => {
@@ -2200,7 +2225,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
               const { vaults, next } = nextVaultAfterLeaving(fresh.vaults, vault.id);
               qc.setQueryData<Me>(['me'], { ...fresh, vaults });
               navigate(next ? { vaultId: next } : {}, { replace: true });
-              setToast(`You left “${vault.name}”.`);
+              setToast(t('workspace.left', { name: vault.name }));
             }}
           />
         )}
@@ -2211,7 +2236,7 @@ export function Workspace({ me: initialMe, onSignOut }: { me: Me; onSignOut: () 
             title={title}
             canRestore={canEdit}
             onRestore={async (v) =>
-              ctl.current ? ctl.current.restore(v) : 'The note is not open.'
+              ctl.current ? ctl.current.restore(v) : t('workspace.history.notOpen')
             }
             onClose={close}
           />

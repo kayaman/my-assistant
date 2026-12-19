@@ -7,6 +7,7 @@ import {
   vaultsAffectedByDeletion,
 } from '../account';
 import { api } from '../api';
+import { useT } from '../i18n';
 import { Modal } from '../ui/Modal';
 
 export type DeletionError = Exclude<DeletionOutcome, { kind: 'deleted' }>;
@@ -16,11 +17,12 @@ export type DeletionError = Exclude<DeletionOutcome, { kind: 'deleted' }>;
  * session (App), so this dialog never closes itself after a deletion.
  */
 export function DeleteAccountDialog({ me, onClose }: { me: Me; onClose: () => void }) {
+  const { t } = useT();
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<DeletionError>();
   return (
-    <Modal title="Delete account" onClose={() => !busy && onClose()}>
+    <Modal title={t('dialogs.deleteAccount.title')} onClose={() => !busy && onClose()}>
       <DeleteAccountForm
         me={me}
         typed={typed}
@@ -61,13 +63,14 @@ export function DeleteAccountForm({
   onSubmit: () => void;
   onCancel: () => void;
 }) {
+  const { t, tx } = useT();
   const inputId = useId();
   const errId = useId();
   const email = me.user.email;
   const { owned, left } = vaultsAffectedByDeletion(me);
   const matches = confirmMatches(typed, email);
   const errorText =
-    error?.kind === 'mismatch' ? 'That doesn’t match the email on your account.' : error?.message;
+    error?.kind === 'mismatch' ? t('dialogs.deleteAccount.mismatch') : error?.message;
 
   return (
     <form
@@ -77,16 +80,10 @@ export function DeleteAccountForm({
       }}
     >
       <div className="modal-text account-delete">
-        <p>
-          This permanently deletes your account, <strong>{email}</strong>, and signs you out on
-          every device. It can’t be undone.
-        </p>
+        <p>{tx('dialogs.deleteAccount.intro', { email: <strong>{email}</strong> })}</p>
         {owned.length > 0 ? (
           <>
-            <p>
-              These libraries you own will be deleted for everyone who has access, with all their
-              notes, history and files:
-            </p>
+            <p>{t('dialogs.deleteAccount.owned')}</p>
             <ul>
               {owned.map((v) => (
                 <li key={v.id}>{v.name}</li>
@@ -94,11 +91,11 @@ export function DeleteAccountForm({
             </ul>
           </>
         ) : (
-          <p>You don’t own any libraries, so none will be deleted.</p>
+          <p>{t('dialogs.deleteAccount.noneOwned')}</p>
         )}
         {left.length > 0 && (
           <>
-            <p>You’ll be removed from these shared libraries; they stay with their owners:</p>
+            <p>{t('dialogs.deleteAccount.left')}</p>
             <ul>
               {left.map((v) => (
                 <li key={v.id}>{v.name}</li>
@@ -108,9 +105,7 @@ export function DeleteAccountForm({
         )}
       </div>
       <label className="field" htmlFor={inputId}>
-        <span>
-          To confirm, type your email, <strong>{email}</strong>
-        </span>
+        <span>{tx('dialogs.deleteAccount.confirm', { email: <strong>{email}</strong> })}</span>
         <input
           id={inputId}
           value={typed}
@@ -133,10 +128,14 @@ export function DeleteAccountForm({
       )}
       <div className="modal-actions">
         <button type="button" className="btn" onClick={onCancel} disabled={busy}>
-          Cancel
+          {t('common.cancel')}
         </button>
         <button type="submit" className="btn btn-danger" disabled={!matches || busy}>
-          {busy ? 'Deleting…' : error?.kind === 'error' ? 'Try again' : 'Delete account'}
+          {busy
+            ? t('dialogs.deleteAccount.deleting')
+            : error?.kind === 'error'
+              ? t('common.retry')
+              : t('dialogs.deleteAccount.title')}
         </button>
       </div>
     </form>

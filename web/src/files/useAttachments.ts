@@ -13,9 +13,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { embeds, type FileContext, filesChanged } from '../editor/embeds';
+import { t } from '../i18n';
 import { checkPinSpace, filesUnder, pinState, togglePin } from '../offline/attachments';
 import type { SyncEngine } from '../offline/sync';
-import { OFFLINE_HINT } from '../offline/ui';
 import type { FolderPin } from '../workspace/Sidebar';
 import { fileUploads, type UploadContext, uploadInto } from './editorUpload';
 import { folderLabel, inlineType, mergeFiles } from './fileList';
@@ -118,7 +118,7 @@ export function useAttachments({
     if (!vaultId) return;
     const unavailable = offlineRef.current && !held.has(file.id);
     if (unavailable) {
-      notify(`“${file.name}”: ${OFFLINE_HINT.toLowerCase()}.`);
+      notify(t('note.file.offlineNotice', { name: file.name }));
       return;
     }
     try {
@@ -145,13 +145,18 @@ export function useAttachments({
         window.open(url, '_blank', 'noopener');
       }
     } catch (e) {
-      notify(`Couldn’t open “${file.name}”. ${e instanceof Error ? e.message : String(e)}`);
+      notify(
+        t('note.file.openFailed', {
+          name: file.name,
+          error: e instanceof Error ? e.message : String(e),
+        }),
+      );
     }
   }
 
   /** The file's bytes, as a File to hand to the share sheet: the copy kept here, else S3. */
   async function asFile(file: FileMeta): Promise<File> {
-    if (!vaultId) throw new Error('No library is open.');
+    if (!vaultId) throw new Error(t('note.file.noLibrary'));
     const kept =
       engine && held.has(file.id)
         ? await engine.localFile(vaultId, file.id).catch(() => undefined)
@@ -184,8 +189,8 @@ export function useAttachments({
     onProgress: (f: number) => void,
     folder = uploadFolder(folderRef.current),
   ) {
-    if (!vaultId) throw new Error('No library is open.');
-    if (offlineRef.current) throw new Error('Uploads aren’t available offline.');
+    if (!vaultId) throw new Error(t('note.file.noLibrary'));
+    if (offlineRef.current) throw new Error(t('note.file.uploadOffline'));
     const stored = await uploadFile(api, vaultId, file, { name, onProgress, folder });
     changed(
       (fs) => [...fs.filter((f) => f.id !== stored.id), treeFileOf(stored)],
@@ -257,12 +262,16 @@ export function useAttachments({
         done++;
       } catch (e) {
         notify(
-          `“${file.name || 'File'}” wasn’t uploaded. ${e instanceof Error ? e.message : String(e)}`,
+          t('note.file.notUploaded', {
+            name: file.name || t('note.file.fallbackName'),
+            error: e instanceof Error ? e.message : String(e),
+          }),
         );
       }
     }
-    if (done === 1 && picked.length === 1) notify(`Uploaded “${picked[0]?.name}” to ${where}.`);
-    else if (done > 0) notify(`Uploaded ${done} of ${picked.length} files to ${where}.`);
+    if (done === 1 && picked.length === 1)
+      notify(t('note.file.uploadedOne', { name: picked[0]?.name ?? '', where }));
+    else if (done > 0) notify(t('note.file.uploadedSome', { done, total: picked.length, where }));
   }
 
   async function remove(file: FileMeta) {
@@ -288,7 +297,7 @@ export function useAttachments({
    * vault has no folder) is created if missing. Throws PathTakenError / NotFoundError.
    */
   async function move(file: FileMeta, folder: string): Promise<FileMeta> {
-    if (!vaultId) throw new Error('No library is open.');
+    if (!vaultId) throw new Error(t('note.file.noLibrary'));
     const write = () => api.moveFile(vaultId, file.id, folder);
     const meta =
       pathKey(folder) === pathKey(FILES_FOLDER)
@@ -306,7 +315,7 @@ export function useAttachments({
     if (!engine || !vaultId) return;
     const next = togglePin(pinned, folder);
     const adding = next.length > pinned.length;
-    const where = folder ? `“${folder}”` : 'this library';
+    const where = folder ? `“${folder}”` : t('note.file.thisLibrary');
     if (adding) {
       const storage = typeof navigator === 'undefined' ? undefined : navigator.storage;
       const estimate = await storage?.estimate?.().catch(() => undefined);
@@ -322,12 +331,12 @@ export function useAttachments({
       await engine.setPinned(vaultId, next);
       notify(
         room.needed > 0
-          ? `Keeping the attachments in ${where} offline (${formatBytes(room.needed)} to download).`
-          : `Keeping the attachments in ${where} offline.`,
+          ? t('note.file.keepingSize', { where, size: formatBytes(room.needed) })
+          : t('note.file.keeping', { where }),
       );
     } else {
       await engine.setPinned(vaultId, next);
-      notify(`The attachments in ${where} are no longer kept on this device.`);
+      notify(t('note.file.notKept', { where }));
     }
   }
 
@@ -340,7 +349,10 @@ export function useAttachments({
           onToggle: () =>
             void toggleOffline(folder).catch((e) =>
               notify(
-                `Couldn’t change what ${folderLabel(folder)} keeps offline. ${e instanceof Error ? e.message : String(e)}`,
+                t('note.file.pinFailed', {
+                  where: folderLabel(folder),
+                  error: e instanceof Error ? e.message : String(e),
+                }),
               ),
             ),
         })

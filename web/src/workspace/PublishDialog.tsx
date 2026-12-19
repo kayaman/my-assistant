@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { useT } from '../i18n';
 import { Modal } from '../ui/Modal';
 
 export const publicUrl = (origin: string, token: string) =>
@@ -27,6 +28,7 @@ export function PublishPanel({
   onPublish: () => Promise<void>;
   onUnpublish: () => Promise<void>;
 }) {
+  const { t } = useT();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ error?: string; ok?: string }>({});
   const inputId = useId();
@@ -45,10 +47,7 @@ export function PublishPanel({
   if (!url) {
     return (
       <>
-        <p className="modal-text">
-          Anyone with the link will be able to read “{title}”, without signing in. Links to other
-          notes show as plain text. Search engines are asked not to index it.
-        </p>
+        <p className="modal-text">{t('dialogs.publish.intro', { title })}</p>
         {msg.error && (
           <p className="field-error" role="alert">
             {msg.error}
@@ -61,7 +60,7 @@ export function PublishPanel({
             disabled={busy || !canEdit}
             onClick={() => void run(onPublish)}
           >
-            Publish
+            {t('dialogs.publish.publish')}
           </button>
         </div>
       </>
@@ -69,11 +68,9 @@ export function PublishPanel({
   }
   return (
     <>
-      <p className="modal-text">
-        “{title}” is published. Anyone with this link can read its current text.
-      </p>
+      <p className="modal-text">{t('dialogs.publish.published', { title })}</p>
       <label className="field" htmlFor={inputId}>
-        <span>Public link</span>
+        <span>{t('dialogs.publish.link')}</span>
         <input id={inputId} value={url} readOnly onFocus={(e) => e.currentTarget.select()} />
       </label>
       {msg.error && (
@@ -94,7 +91,7 @@ export function PublishPanel({
             disabled={busy}
             onClick={() => void run(onUnpublish)}
           >
-            Stop publishing
+            {t('dialogs.publish.stop')}
           </button>
         )}
         <button
@@ -103,12 +100,12 @@ export function PublishPanel({
           onClick={async () =>
             setMsg(
               (await copyText(url))
-                ? { ok: 'Link copied.' }
-                : { error: 'Couldn’t copy. Select the link and copy it.' },
+                ? { ok: t('dialogs.publish.copied') }
+                : { error: t('dialogs.publish.copyFailed') },
             )
           }
         >
-          Copy link
+          {t('dialogs.publish.copyLink')}
         </button>
       </div>
     </>
@@ -116,9 +113,10 @@ export function PublishPanel({
 }
 
 export function PublishDialog(props: Parameters<typeof PublishPanel>[0] & { onClose: () => void }) {
+  const { t } = useT();
   return (
     <Modal
-      title={props.url ? 'Published to the web' : 'Publish to the web'}
+      title={props.url ? t('dialogs.publish.titlePublished') : t('dialogs.publish.titlePublish')}
       onClose={props.onClose}
     >
       <PublishPanel {...props} />

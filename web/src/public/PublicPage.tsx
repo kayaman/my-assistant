@@ -9,6 +9,7 @@ import { api, NotFoundError } from '../api';
 import { Editor } from '../editor/Editor';
 import { embeds } from '../editor/embeds';
 import type { LinkContext } from '../editor/livePreview';
+import { useT } from '../i18n';
 import { publicFileContext } from './publicFiles';
 
 export type PublicState =
@@ -26,6 +27,7 @@ const plainLinks: LinkContext = {
 };
 
 export function PublicNoteView({ token, state }: { token: string; state: PublicState }) {
+  const { t, tx, locale } = useT();
   const linkRef = useRef(plainLinks);
   const fileRef = useRef(publicFileContext(token));
   const extensions = useMemo(() => [embeds(fileRef)], []);
@@ -33,7 +35,7 @@ export function PublicNoteView({ token, state }: { token: string; state: PublicS
     state.kind === 'note'
       ? state.note.title
       : state.kind === 'missing'
-        ? 'Page not available'
+        ? t('landing.public.unavailableTitle')
         : BRAND;
 
   return (
@@ -42,31 +44,34 @@ export function PublicNoteView({ token, state }: { token: string; state: PublicS
       <meta name="robots" content="noindex" />
       {state.kind === 'loading' ? (
         <div className="note-loading" aria-busy="true">
-          <span className="sr-only">Loading…</span>
+          <span className="sr-only">{t('common.loading')}</span>
         </div>
       ) : state.kind === 'missing' ? (
         <div className="pane-message" role="alert">
-          <h2>This page isn’t available</h2>
-          <p>The link may be mistyped, or the note is no longer published.</p>
+          <h2>{t('landing.public.missing')}</h2>
+          <p>{t('landing.public.missingBody')}</p>
         </div>
       ) : state.kind === 'error' ? (
         <div className="pane-message" role="alert">
-          <h2>Couldn’t load this page</h2>
+          <h2>{t('landing.public.error')}</h2>
           <p>{state.message}</p>
           <button type="button" className="btn" onClick={() => location.reload()}>
-            Try again
+            {t('common.retry')}
           </button>
         </div>
       ) : (
         <article className="note-page public-note">
           <h1 className="note-title note-title-static">{state.note.title}</h1>
           <p className="public-updated">
-            Updated{' '}
-            <time dateTime={state.note.updatedAt}>
-              {new Date(state.note.updatedAt).toLocaleDateString(undefined, {
-                dateStyle: 'long',
-              })}
-            </time>
+            {tx('landing.public.updated', {
+              date: (
+                <time dateTime={state.note.updatedAt}>
+                  {new Date(state.note.updatedAt).toLocaleDateString(locale, {
+                    dateStyle: 'long',
+                  })}
+                </time>
+              ),
+            })}
           </p>
           <Editor
             initialDoc={state.note.body}
@@ -74,12 +79,12 @@ export function PublicNoteView({ token, state }: { token: string; state: PublicS
             links={linkRef.current}
             linksKey={token}
             onChange={() => {}}
-            label={`Note text: ${state.note.title}`}
+            label={t('landing.public.noteText', { title: state.note.title })}
             extensions={extensions}
           />
         </article>
       )}
-      <footer className="public-footer">Published with {BRAND}</footer>
+      <footer className="public-footer">{t('landing.public.footer', { brand: BRAND })}</footer>
     </div>
   );
 }

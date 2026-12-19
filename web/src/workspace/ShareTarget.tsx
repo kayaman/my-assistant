@@ -1,6 +1,7 @@
 import { BRAND, roleAtLeast, type VaultSummary } from '@notes/core';
 import { useEffect, useId, useState } from 'react';
 import { checkFileSize, formatBytes } from '../files/upload';
+import { useT } from '../i18n';
 import { defaultShareVault, type SharedContent, safeTitle, sharedNote } from '../share';
 
 export const INBOX = 'Inbox';
@@ -32,6 +33,7 @@ export function ShareTargetForm({
   ) => Promise<string | undefined>;
   onCancel: () => void;
 }) {
+  const { t, tx } = useT();
   const loading = !!shared.files && files === undefined;
   const fits = (files ?? []).filter((f) => !checkFileSize(f));
   const note = sharedNote(
@@ -54,25 +56,23 @@ export function ShareTargetForm({
   return (
     <section className="view-page share-target" aria-labelledby="share-h">
       <header className="view-head">
-        <h1 id="share-h">Save to {BRAND}</h1>
+        <h1 id="share-h">{t('dialogs.shareTarget.heading', { brand: BRAND })}</h1>
       </header>
       {shared.error ? (
         <>
-          <p className="view-intro">Couldn’t receive what was shared. Try sharing it again.</p>
+          <p className="view-intro">{t('dialogs.shareTarget.error')}</p>
           <div className="modal-actions">
             <button type="button" className="btn" onClick={onCancel}>
-              Back to notes
+              {t('dialogs.shareTarget.backToNotes')}
             </button>
           </div>
         </>
       ) : editable.length === 0 ? (
         <>
-          <p className="view-intro">
-            You need a library you can edit to save this. Create one, or ask to be made an editor.
-          </p>
+          <p className="view-intro">{t('dialogs.shareTarget.noEditable')}</p>
           <div className="modal-actions">
             <button type="button" className="btn" onClick={onCancel}>
-              Back to notes
+              {t('dialogs.shareTarget.backToNotes')}
             </button>
           </div>
         </>
@@ -81,7 +81,7 @@ export function ShareTargetForm({
           onSubmit={async (e) => {
             e.preventDefault();
             if (!clean) {
-              setError('Enter a title.');
+              setError(t('dialogs.shareTarget.needTitle'));
               return;
             }
             setBusy(true);
@@ -91,7 +91,7 @@ export function ShareTargetForm({
           }}
         >
           <label className="field" htmlFor={ids.vault}>
-            <span>Library</span>
+            <span>{t('dialogs.shareTarget.library')}</span>
             <select id={ids.vault} value={vaultId} onChange={(e) => setVaultId(e.target.value)}>
               {editable.map((v) => (
                 <option key={v.id} value={v.id}>
@@ -101,7 +101,7 @@ export function ShareTargetForm({
             </select>
           </label>
           <label className="field" htmlFor={ids.title}>
-            <span>Title</span>
+            <span>{t('dialogs.shareTarget.title')}</span>
             <input
               id={ids.title}
               value={title}
@@ -114,12 +114,14 @@ export function ShareTargetForm({
             />
           </label>
           <p className="field-hint">
-            Saved as <code>{`${INBOX}/${clean || '…'}.md`}</code>
+            {tx('dialogs.shareTarget.savedAs', {
+              path: <code>{`${INBOX}/${clean || '…'}.md`}</code>,
+            })}
           </p>
-          <figure className="share-preview" aria-label="What will be saved">
+          <figure className="share-preview" aria-label={t('dialogs.shareTarget.preview')}>
             {note.body && <pre>{note.body}</pre>}
             {loading ? (
-              <p className="panel-note">Loading the shared files…</p>
+              <p className="panel-note">{t('dialogs.shareTarget.loading')}</p>
             ) : (
               files &&
               files.length > 0 && (
@@ -132,7 +134,7 @@ export function ShareTargetForm({
                         <span className="share-file-name">{f.name}</span>{' '}
                         <small>
                           {tooBig
-                            ? `Too big to attach (${formatBytes(f.size)}); left out`
+                            ? t('dialogs.shareTarget.tooBig', { size: formatBytes(f.size) })
                             : formatBytes(f.size)}
                         </small>
                       </li>
@@ -142,7 +144,7 @@ export function ShareTargetForm({
               )
             )}
             {!loading && !note.body && fits.length === 0 && (
-              <p className="panel-note">Nothing was shared.</p>
+              <p className="panel-note">{t('dialogs.shareTarget.nothing')}</p>
             )}
           </figure>
           {error && (
@@ -152,14 +154,14 @@ export function ShareTargetForm({
           )}
           <div className="modal-actions">
             <button type="button" className="btn" onClick={onCancel}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
               className="btn btn-primary"
               disabled={busy || loading || !vaultId}
             >
-              Save note
+              {t('dialogs.shareTarget.save')}
             </button>
           </div>
         </form>

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { t, useT } from '../i18n';
 import '../styles/interactions.css';
 
 /** What a preview (card or peek sheet) shows for one link. */
@@ -18,10 +19,8 @@ export const PREVIEW_CHARS = 240;
 
 /** "Click to open as column N. Shift-click to replace this one." */
 export function previewHint(content: PreviewContent, column?: number): string {
-  if (content.kind === 'missing') return `No note called ${content.name} yet. Click to create it.`;
-  return column
-    ? `Click to open as column ${column}. Shift-click to replace this one.`
-    : 'Click to open it. Shift-click to replace this one.';
+  if (content.kind === 'missing') return t('note.preview.missingHint', { name: content.name });
+  return column ? t('note.preview.hintColumn', { column }) : t('note.preview.hint');
 }
 
 const GAP = 8;
@@ -61,6 +60,7 @@ export function LinkPreviewCard({
   onPointerEnter,
   onPointerLeave,
 }: Props) {
+  useT();
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number }>();
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-place when the text arrives
@@ -84,7 +84,7 @@ export function LinkPreviewCard({
       ref={ref}
       className={`link-card${content.kind === 'missing' ? ' link-card-missing' : ''}`}
       role="group"
-      aria-label={`Preview of ${label}`}
+      aria-label={t('note.preview.label', { name: label })}
       style={pos ? { top: pos.top, left: pos.left } : { visibility: 'hidden', top: 0, left: 0 }}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
@@ -101,13 +101,13 @@ export function LinkPreviewCard({
         ) : content.excerpt ? (
           <p className="link-card-text">{content.excerpt}</p>
         ) : (
-          <p className="link-card-text link-card-muted">This note is empty.</p>
+          <p className="link-card-text link-card-muted">{t('note.preview.empty')}</p>
         ))}
       <div className="link-card-foot">
         <span className="link-card-hint">{previewHint(content, column)}</span>
         {content.kind === 'note' && onOpenBeside && (
           <button type="button" className="btn btn-small" onClick={onOpenBeside}>
-            Open beside
+            {t('note.preview.openBeside')}
           </button>
         )}
       </div>

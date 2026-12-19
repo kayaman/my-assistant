@@ -6,6 +6,7 @@ import type { Me, VaultSummary } from '@notes/core';
 import { notifyAccountDeleted } from './accountEvents';
 import { type Api, ConfirmMismatchError } from './api';
 import { clearAllDrafts, type KeyedStorage, removeKeysWithPrefix } from './drafts';
+import { t } from './i18n';
 import { wipeOffline } from './offline/session';
 
 export { notifyAccountDeleted, onAccountDeleted } from './accountEvents';
@@ -39,7 +40,7 @@ export async function submitDeletion(
   } catch (e) {
     if (e instanceof ConfirmMismatchError) return { kind: 'mismatch' };
     const detail = e instanceof Error ? e.message : String(e);
-    return { kind: 'error', message: `Couldn’t delete your account (${detail}).` };
+    return { kind: 'error', message: t('landing.account.deleteFailed', { detail }) };
   }
   notifyAccountDeleted();
   return { kind: 'deleted' };

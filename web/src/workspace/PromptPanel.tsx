@@ -13,6 +13,7 @@ import {
   resolveEmbed,
 } from '@notes/core';
 import { useId, useMemo, useState } from 'react';
+import { useT } from '../i18n';
 import type { Toast } from '../ui/Toasts';
 
 export type PromptFile = FileMeta;
@@ -56,6 +57,7 @@ type Props = {
 };
 
 export function PromptPanel({ title, body, noteFolder, files, asFile, notify, deps }: Props) {
+  const { t, tn } = useT();
   const d = deps ?? browserPromptDeps();
   const id = useId();
   const [values, setValues] = useState<Record<string, string>>({});
@@ -74,17 +76,15 @@ export function PromptPanel({ title, body, noteFolder, files, asFile, notify, de
     fillPrompt(text, values, {
       now: d.now(),
       title,
-      embed: (name) => `(attached file: ${name})`,
+      embed: (name) => t('dialogs.promptPanel.attachedFile', { name }),
     });
 
-  const attachHint = ready.length
-    ? ` Attach ${ready.length === 1 ? 'its file' : `its ${ready.length} files`} yourself.`
-    : '';
+  const attachHint = ready.length ? tn('dialogs.promptPanel.attachHint', ready.length) : '';
 
   async function copy(): Promise<boolean> {
     if (!d.clipboard) {
       notify({
-        text: 'This browser can’t copy. Select the text in the note instead.',
+        text: t('dialogs.promptPanel.cantCopy'),
         severity: 'error',
       });
       return false;
@@ -93,13 +93,14 @@ export function PromptPanel({ title, body, noteFolder, files, asFile, notify, de
       await d.clipboard.writeText(output());
       return true;
     } catch {
-      notify({ text: 'Couldn’t copy the prompt.', severity: 'error' });
+      notify({ text: t('dialogs.promptPanel.copyFailed'), severity: 'error' });
       return false;
     }
   }
 
   async function onCopy() {
-    if (await copy()) notify({ text: `Prompt copied.${attachHint}`, severity: 'success' });
+    if (await copy())
+      notify({ text: t('dialogs.promptPanel.copied', { hint: attachHint }), severity: 'success' });
   }
 
   async function onOpen() {
@@ -107,14 +108,14 @@ export function PromptPanel({ title, body, noteFolder, files, asFile, notify, de
     if (out.length > MAX_CLAUDE_URL_TEXT) {
       if (await copy()) {
         notify({
-          text: `Too long to open directly: prompt copied, paste it in Claude.${attachHint}`,
+          text: t('dialogs.promptPanel.tooLong', { hint: attachHint }),
         });
       }
       d.open('https://claude.ai/new');
       return;
     }
     d.open(claudeUrl(out));
-    if (ready.length) notify({ text: `Opened in Claude.${attachHint}` });
+    if (ready.length) notify({ text: t('dialogs.promptPanel.opened', { hint: attachHint }) });
   }
 
   async function onShare() {
@@ -125,24 +126,29 @@ export function PromptPanel({ title, body, noteFolder, files, asFile, notify, de
       if (ready.length) {
         const withFiles = { ...data, files: await Promise.all(ready.map(asFile)) };
         if (d.canShare?.(withFiles)) data = withFiles;
-        else notify({ text: `This device can’t share files: sharing the text only.${attachHint}` });
+        else notify({ text: t('dialogs.promptPanel.noFileShare', { hint: attachHint }) });
       }
       await d.share(data);
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') return;
       if (e instanceof DOMException && e.name === 'NotAllowedError') {
-        notify({ text: 'Files are ready.', action: { label: 'Share', run: () => void onShare() } });
+        notify({
+          text: t('dialogs.promptPanel.filesReady'),
+          action: { label: t('dialogs.promptPanel.share'), run: () => void onShare() },
+        });
         return;
       }
-      notify({ text: 'Couldn’t share the prompt.', severity: 'error' });
+      notify({ text: t('dialogs.promptPanel.shareFailed'), severity: 'error' });
     } finally {
       setBusy(false);
     }
   }
 
   const summary = [
-    args.length ? `${filled} of ${args.length} filled` : 'no fields',
-    attached.length ? `${attached.length} ${attached.length === 1 ? 'file' : 'files'}` : '',
+    args.length
+      ? t('dialogs.promptPanel.filled', { filled, total: args.length })
+      : t('dialogs.promptPanel.noFields'),
+    attached.length ? tn('dialogs.prompts.files', attached.length) : '',
   ]
     .filter(Boolean)
     .join(', ');
@@ -150,7 +156,7 @@ export function PromptPanel({ title, body, noteFolder, files, asFile, notify, de
   return (
     <details className="prompt-panel" open>
       <summary>
-        <span className="prompt-panel-title">Use this prompt</span>
+        <span className="prompt-panel-title">{t('dialogs.promptPanel.use')}</span>
         <span className="prompt-panel-summary">{summary}</span>
       </summary>
       {args.length > 0 && (
@@ -167,30 +173,30 @@ export function PromptPanel({ title, body, noteFolder, files, asFile, notify, de
             </label>
           ))}
           <p id={`${id}-hint`} className="prompt-hint">
-            Empty fields stay as {'{{name}}'} in the prompt.
+            {t('dialogs.promptPanel.emptyHint', { code: '{{name}}' })}
           </p>
         </div>
       )}
       {attached.length > 0 && (
-        <ul className="prompt-files" aria-label="Attached files">
+        <ul className="prompt-files" aria-label={t('dialogs.promptPanel.attached')}>
           {attached.map((a) => (
             <li key={a.name} className={a.file ? undefined : 'missing'}>
               {a.name}
-              {!a.file && <span className="sr-only"> (not in this library)</span>}
+              {!a.file && <span className="sr-only">{t('dialogs.promptPanel.notInLibrary')}</span>}
             </li>
           ))}
         </ul>
       )}
       <div className="prompt-actions">
         <button type="button" className="btn btn-primary" onClick={() => void onCopy()}>
-          Copy prompt
+          {t('dialogs.promptPanel.copy')}
         </button>
         <button type="button" className="btn" onClick={() => void onOpen()}>
-          Open in Claude
+          {t('dialogs.promptPanel.open')}
         </button>
         {d.share && (
           <button type="button" className="btn" disabled={busy} onClick={() => void onShare()}>
-            {busy ? 'Preparing…' : 'Share…'}
+            {busy ? t('dialogs.promptPanel.preparing') : t('dialogs.promptPanel.shareMenu')}
           </button>
         )}
       </div>

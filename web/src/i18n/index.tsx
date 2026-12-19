@@ -83,9 +83,12 @@ export function useLocalePref(): LocalePref {
 
 export type Vars = Record<string, string | number>;
 
+/** `{name}`, but not the `{{argument}}` of a prompt shown as text. */
+const HOLE = /(?<!\{)\{(\w+)\}(?!\})/g;
+
 function fill(text: string, vars?: Vars): string {
   if (!vars) return text;
-  return text.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
+  return text.replace(HOLE, (m, k: string) => (k in vars ? String(vars[k]) : m));
 }
 
 function lookup(key: MessageKey, locale: Locale): string {
@@ -102,7 +105,8 @@ export type PluralKey = PluralBase<MessageKey>;
 
 /** `{n}` items: picks `key.one` or `key.other` by the locale's plural rules; `{n}` is filled. */
 export function tn(key: PluralKey, n: number, vars?: Vars): string {
-  const form = new Intl.PluralRules(current).select(n) === 'one' ? 'one' : 'other';
+  // CLDR puts 0 with 1 in Portuguese ("0 nota"); Brazilian usage says "0 notas".
+  const form = n !== 0 && new Intl.PluralRules(current).select(n) === 'one' ? 'one' : 'other';
   return t(`${key}.${form}` as MessageKey, { n, ...vars });
 }
 
@@ -111,7 +115,7 @@ export function tn(key: PluralKey, n: number, vars?: Vars): string {
  * <strong>) are spliced in; string and number values are filled as text.
  */
 export function tx(key: MessageKey, vars: Record<string, ReactNode>): ReactNode {
-  const parts = lookup(key, current).split(/(\{\w+\})/);
+  const parts = lookup(key, current).split(/((?<!\{)\{\w+\}(?!\}))/);
   return parts.map((p, i) => {
     const m = /^\{(\w+)\}$/.exec(p);
     const name = m?.[1];

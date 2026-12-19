@@ -49,6 +49,7 @@ import {
   type WriteResult,
 } from '../api';
 import { clearDraft, type Draft, stashDraft, takeDraft } from '../drafts';
+import { t } from '../i18n';
 import { prunePins, remapPins, wantedFiles } from './attachments';
 import { isNetworkError } from './net';
 import { nextToReplay, noteIdOf, UNDO_GRACE_MS } from './outbox';
@@ -129,8 +130,12 @@ export type TrashResult =
   | { kind: 'queued' }
   | { kind: 'conflict'; current: Note };
 
-/** Rename, move and delete are refused on a note whose change the server refused. */
+/**
+ * Rename, move and delete are refused on a note whose change the server refused. The thrown
+ * Error carries this English sentinel; show people `blockedMessage()` (in their language).
+ */
 export const BLOCKED_MESSAGE = 'Resolve this note’s unsent change first';
+export const blockedMessage = (): string => t('note.sync.blocked');
 
 export type DraftPort = {
   stash: (vaultId: string, noteId: string, draft: Draft) => void;

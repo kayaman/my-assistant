@@ -4,6 +4,7 @@
  * dismissed.
  */
 import { useEffect } from 'react';
+import { useT } from '../i18n';
 import { Icon } from './Icon';
 
 export type ToastSeverity = 'info' | 'success' | 'error';
@@ -68,6 +69,7 @@ export function Toasts({
 }
 
 function ToastView({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: number) => void }) {
+  const { t } = useT();
   useEffect(() => {
     const ms = toastDelay(toast);
     if (ms === undefined) return;
@@ -95,7 +97,7 @@ function ToastView({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: num
       <button
         type="button"
         className="icon-btn"
-        aria-label="Dismiss"
+        aria-label={t('note.toast.dismiss')}
         onClick={() => onDismiss(toast.id)}
       >
         <Icon name="close" size={14} />

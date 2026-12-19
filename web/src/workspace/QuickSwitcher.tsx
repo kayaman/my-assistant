@@ -3,6 +3,7 @@ import { useId, useMemo, useState } from 'react';
 import { filterCommands, type ReadyCommand } from '../commands';
 import { templatesIn } from '../daily';
 import { fuzzyFilter } from '../fuzzy';
+import { useT } from '../i18n';
 import { withRecentFirst } from '../recent';
 import { mergeResults, type PaletteMode } from '../search/fullText';
 import { Snippet } from '../search/Snippet';
@@ -106,6 +107,7 @@ export function QuickSwitcher({
   commands,
   onClose,
 }: Props) {
+  const { t, tx } = useT();
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const listId = useId();
@@ -185,7 +187,9 @@ export function QuickSwitcher({
           {o.command.shortcutLabel && <kbd>{o.command.shortcutLabel}</kbd>}
         </>
       ) : o.kind === 'template' ? (
-        <span className="palette-create">New note from template “{o.note.title}”</span>
+        <span className="palette-create">
+          {t('sidebar.palette.fromTemplate', { title: o.note.title })}
+        </span>
       ) : o.kind === 'hit' ? (
         <>
           <span className="palette-hit-head">
@@ -195,7 +199,7 @@ export function QuickSwitcher({
           {o.hit.snippet && <Snippet text={o.hit.snippet} highlights={o.hit.highlights} />}
         </>
       ) : (
-        <span className="palette-create">Create note “{o.title}”</span>
+        <span className="palette-create">{t('sidebar.palette.create', { title: o.title })}</span>
       )}
     </div>
   );
@@ -203,18 +207,18 @@ export function QuickSwitcher({
   const fulltext = mode === 'fulltext';
   const serverNote =
     server.status === 'error'
-      ? 'Full-text search is unavailable right now.'
+      ? t('sidebar.palette.unavailable')
       : hitOptions.length === 0 && server.status === 'loading'
-        ? 'Searching…'
+        ? t('sidebar.palette.searching')
         : hitOptions.length === 0 && server.status === 'done'
           ? fulltext || titleOptions.length === 0
-            ? 'No notes contain that.'
-            : 'No other notes contain that.'
+            ? t('sidebar.palette.noHits')
+            : t('sidebar.palette.noOtherHits')
           : undefined;
 
   return (
     <Modal
-      title={fulltext ? 'Search in notes' : 'Go to note'}
+      title={fulltext ? t('sidebar.searchInNotes') : t('sidebar.palette.goToNote')}
       onClose={onClose}
       variant="palette"
       hideTitle
@@ -229,17 +233,17 @@ export function QuickSwitcher({
         aria-activedescendant={options[current] ? optId(current) : undefined}
         aria-label={
           fulltext
-            ? 'Search the text of every note'
+            ? t('sidebar.palette.fulltextLabel')
             : commands
-              ? 'Find or create a note, or type > for actions'
-              : 'Find or create a note'
+              ? t('sidebar.palette.labelActions')
+              : t('sidebar.palette.label')
         }
         placeholder={
           fulltext
-            ? 'Search in notes…'
+            ? t('sidebar.palette.fulltextPlaceholder')
             : commands
-              ? 'Find a prompt or note, or > for actions…'
-              : 'Find or create a note…'
+              ? t('sidebar.palette.placeholderActions')
+              : t('sidebar.palette.placeholder')
         }
         value={query}
         onChange={(e) => {
@@ -263,36 +267,38 @@ export function QuickSwitcher({
         className="palette-list"
         id={listId}
         role="listbox"
-        aria-label={command ? 'Actions' : 'Matching notes'}
+        aria-label={command ? t('sidebar.palette.actions') : t('sidebar.palette.matching')}
       >
         {titleOptions.map((o, i) => renderOption(o, i))}
         {!fulltext && !command && !q && titleOptions.length === 0 && (
-          <p className="palette-empty">No notes yet.</p>
+          <p className="palette-empty">{t('sidebar.noNotesYet')}</p>
         )}
         {command && titleOptions.length === 0 && (
           <p className="palette-empty" role="status">
             {commands
-              ? 'No actions match.'
+              ? t('sidebar.palette.noActions')
               : canCreate && onTemplate
-                ? `No templates match. Templates are the notes in “${templatesFolder || 'the library root'}”.`
-                : 'Templates need edit access to this library.'}
+                ? t('sidebar.palette.noTemplates', {
+                    folder: templatesFolder || t('sidebar.palette.libraryRoot'),
+                  })
+                : t('sidebar.palette.templatesNeedEdit')}
           </p>
         )}
-        {fulltext && !q && <p className="palette-empty">Type to search the text of every note.</p>}
+        {fulltext && !q && <p className="palette-empty">{t('sidebar.palette.typeToSearch')}</p>}
         {offline && (
           <p className="palette-empty" role="status">
-            Offline: searching note titles only.
+            {t('sidebar.palette.offline')}
           </p>
         )}
         {q && !offline && (
           // biome-ignore lint/a11y/useSemanticElements: an option group inside a listbox, not a form
           <div role="group" aria-labelledby={sectionId}>
             <div className="palette-section" id={sectionId} role="presentation">
-              In notes
+              {t('sidebar.palette.inNotes')}
               {server.status === 'loading' && hitOptions.length > 0 && (
                 <span className="palette-section-busy" aria-hidden="true">
                   {' '}
-                  · searching…
+                  {t('sidebar.palette.searchingInline')}
                 </span>
               )}
             </div>
@@ -302,37 +308,32 @@ export function QuickSwitcher({
                 {serverNote}
               </p>
             )}
-            {mayLag && (
-              <p className="palette-lag">Recent edits can take a few seconds to show up here.</p>
-            )}
+            {mayLag && <p className="palette-lag">{t('sidebar.palette.mayLag')}</p>}
           </div>
         )}
       </div>
       <p className="palette-help" aria-hidden="true">
-        <kbd>↑</kbd>
-        <kbd>↓</kbd> to choose, <kbd>Enter</kbd> {command ? 'to run' : 'to open'}, <kbd>Esc</kbd> to
-        close
+        {tx(command ? 'sidebar.palette.helpRun' : 'sidebar.palette.helpOpen', {
+          up: <kbd>↑</kbd>,
+          down: <kbd>↓</kbd>,
+          enter: <kbd>Enter</kbd>,
+          esc: <kbd>Esc</kbd>,
+        })}
         {!fulltext && (
           <>
             {!offline && !command && (
               <>
                 {' '}
-                · <kbd>{isMac ? '⌘⇧F' : 'Ctrl Shift F'}</kbd> searches note text only
+                {tx('sidebar.palette.helpFulltext', {
+                  keys: <kbd>{isMac ? '⌘⇧F' : 'Ctrl Shift F'}</kbd>,
+                })}
               </>
             )}
             {commands ? (
-              <>
-                {' '}
-                · <kbd>&gt;</kbd> actions
-              </>
+              <> {tx('sidebar.palette.helpActions', { keys: <kbd>&gt;</kbd> })}</>
             ) : (
               canCreate &&
-              onTemplate && (
-                <>
-                  {' '}
-                  · <kbd>&gt;</kbd> new note from a template
-                </>
-              )
+              onTemplate && <> {tx('sidebar.palette.helpTemplates', { keys: <kbd>&gt;</kbd> })}</>
             )}
           </>
         )}

@@ -1,6 +1,7 @@
 import type { Job } from '@notes/core';
 import { useEffect, useId, useState } from 'react';
 import { api } from '../api';
+import { useT } from '../i18n';
 import {
   checkImportFile,
   jobErrorText,
@@ -32,6 +33,7 @@ export function ExportDialog({
   folder?: string;
   onClose: () => void;
 }) {
+  const { t } = useT();
   const [job, setJob] = useState<Job>();
   const [error, setError] = useState<string>();
 
@@ -53,11 +55,16 @@ export function ExportDialog({
 
   const ready = job?.status === 'done' && job.url;
   return (
-    <Modal title={folder ? `Download “${folder}”` : `Export “${vaultName}”`} onClose={onClose}>
+    <Modal
+      title={
+        folder
+          ? t('dialogs.export.titleFolder', { folder })
+          : t('dialogs.export.titleVault', { name: vaultName })
+      }
+      onClose={onClose}
+    >
       <p className="modal-text">
-        {folder
-          ? 'A .zip with the notes in this folder and its subfolders as Markdown files, and the files they embed under attachments/. The download link works for a day.'
-          : 'A .zip with every note as a Markdown file in its folder, and the attachments under attachments/. The download link works for a day.'}
+        {folder ? t('dialogs.export.introFolder') : t('dialogs.export.introVault')}
       </p>
       {error ? (
         <p className="field-error" role="alert">
@@ -65,20 +72,20 @@ export function ExportDialog({
         </p>
       ) : ready ? (
         <p className="transfer-status" role="status">
-          Your export is ready.
+          {t('dialogs.export.ready')}
         </p>
       ) : (
         <p className="transfer-status" role="status" aria-busy="true">
-          {job?.status === 'running' ? 'Packing your notes…' : 'Starting the export…'}
+          {job?.status === 'running' ? t('dialogs.export.packing') : t('dialogs.export.starting')}
         </p>
       )}
       <div className="modal-actions">
         <button type="button" className="btn" onClick={onClose}>
-          {ready ? 'Close' : 'Cancel'}
+          {ready ? t('common.close') : t('common.cancel')}
         </button>
         {ready && job.url && (
           <a className="btn btn-primary" href={job.url} download={exportZipName(vaultName, folder)}>
-            Download .zip
+            {t('dialogs.export.download')}
           </a>
         )}
       </div>
@@ -106,6 +113,7 @@ export function ImportDialog({
   onImported: () => void;
   onClose: () => void;
 }) {
+  const { t } = useT();
   const [state, setState] = useState<ImportState>({ kind: 'pick' });
   const inputId = useId();
 
@@ -135,15 +143,12 @@ export function ImportDialog({
 
   const busy = state.kind === 'uploading' || state.kind === 'running';
   return (
-    <Modal title={`Import into “${vaultName}”`} onClose={onClose}>
-      <p className="modal-text">
-        Import a .zip of Markdown files, such as an Obsidian vault. Notes keep their folders; a note
-        whose path is taken is imported as “name (imported)”. Other files become attachments.
-      </p>
+    <Modal title={t('dialogs.import.title', { name: vaultName })} onClose={onClose}>
+      <p className="modal-text">{t('dialogs.import.intro')}</p>
       {state.kind === 'pick' && (
         <>
           <label className="field" htmlFor={inputId}>
-            <span>Zip file</span>
+            <span>{t('dialogs.import.file')}</span>
             <input
               id={inputId}
               type="file"
@@ -163,13 +168,13 @@ export function ImportDialog({
       )}
       {state.kind === 'uploading' && (
         <div className="transfer-status" role="status">
-          <span>Uploading {state.name}…</span>
-          <progress max={1} value={state.progress} aria-label="Upload progress" />
+          <span>{t('dialogs.import.uploading', { name: state.name })}</span>
+          <progress max={1} value={state.progress} aria-label={t('dialogs.import.progress')} />
         </div>
       )}
       {state.kind === 'running' && (
         <p className="transfer-status" role="status" aria-busy="true">
-          Importing {state.name}…
+          {t('dialogs.import.importing', { name: state.name })}
         </p>
       )}
       {state.kind === 'done' && state.job.stats && (
@@ -179,7 +184,7 @@ export function ImportDialog({
       )}
       {state.kind === 'done' && !state.job.stats && (
         <p className="transfer-status" role="status">
-          The import finished.
+          {t('dialogs.import.finished')}
         </p>
       )}
       {state.kind === 'failed' && (
@@ -189,7 +194,7 @@ export function ImportDialog({
       )}
       <div className="modal-actions">
         <button type="button" className="btn" onClick={onClose}>
-          {busy ? 'Hide' : 'Close'}
+          {busy ? t('dialogs.import.hide') : t('common.close')}
         </button>
         {state.kind === 'failed' && (
           <button
@@ -197,7 +202,7 @@ export function ImportDialog({
             className="btn btn-primary"
             onClick={() => setState({ kind: 'pick' })}
           >
-            Try another file
+            {t('dialogs.import.another')}
           </button>
         )}
       </div>

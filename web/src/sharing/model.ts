@@ -1,5 +1,6 @@
 import type { Role, VaultSummary } from '@notes/core';
 import { ApiError } from '../api';
+import { t } from '../i18n';
 
 /** Two letters for the avatar: first and last word of the name, else the email's first letter. */
 export function initials(p: { name?: string; email: string }): string {
@@ -25,18 +26,18 @@ export function sharingError(e: unknown): string {
   if (e instanceof ApiError) {
     switch (e.code) {
       case 'already_member':
-        return 'That person already has access to this library or has a pending invite.';
+        return t('dialogs.sharing.err.alreadyMember');
       case 'owner_immutable':
-        return 'The library owner’s access can’t be changed or removed.';
+        return t('dialogs.sharing.err.ownerImmutable');
       case 'invalid_email':
-        return 'That doesn’t look like an email address.';
+        return t('dialogs.sharing.err.invalidEmail');
       case 'member_not_found':
-        return 'That person no longer has access. The list has been refreshed.';
+        return t('dialogs.sharing.err.memberNotFound');
       case 'busy':
-        return 'The library is busy right now. Please try again.';
+        return t('dialogs.sharing.err.busy');
     }
-    if (e.status === 403) return 'Only the library owner can manage who has access.';
-    return `Something went wrong (${e.code}). Please try again.`;
+    if (e.status === 403) return t('dialogs.sharing.err.forbidden');
+    return t('dialogs.sharing.err.other', { code: e.code });
   }
   return e instanceof Error ? e.message : String(e);
 }
@@ -53,8 +54,18 @@ export function nextVaultAfterLeaving(
 /** TanStack Query key of a vault's member list (Share dialog and shared badge). */
 export const membersKey = (vaultId: string) => ['members', vaultId] as const;
 
-export const ROLE_LABEL: Record<Role, string> = {
-  owner: 'Owner',
-  editor: 'Editor',
-  viewer: 'Viewer',
+/** "Owner", "Editor", "Viewer" in the current language (read at use time). */
+export const ROLE_LABEL: Readonly<Record<Role, string>> = {
+  get owner() {
+    return t('dialogs.sharing.role.owner');
+  },
+  get editor() {
+    return t('dialogs.sharing.role.editor');
+  },
+  get viewer() {
+    return t('dialogs.sharing.role.viewer');
+  },
 };
+
+/** The role as a lowercase word ("owner"), in the current language. */
+export const roleWord = (role: Role): string => t(`dialogs.sharing.roleWord.${role}`);

@@ -1,9 +1,15 @@
 /** M10 UI rules: the status chip, online-only actions, and live updates to the open note. */
 import type { Note, Tree } from '@notes/core';
+import { t, tn } from '../i18n';
 import { isNetworkError } from './net';
 import type { SyncStatus } from './sync';
 
+/**
+ * The English hint, kept for tests and for callers not yet switched; show people
+ * `offlineHint()`, which follows the language.
+ */
 export const OFFLINE_HINT = 'Not available offline';
+export const offlineHint = (): string => t('note.offline.hint');
 
 export type SyncTone = 'offline' | 'busy' | 'ok' | 'error';
 
@@ -16,28 +22,27 @@ export function syncLabel(
   extra: { movingFolder?: boolean } = {},
 ): { text: string; tone: SyncTone } {
   const failed = s.failed ?? 0;
-  const refused = `${failed} couldn’t sync`;
+  const refused = tn('note.sync.refused', failed);
   if (!s.online) {
     const waiting =
       s.pending > 0
-        ? ` · ${s.pending} ${s.pending === 1 ? 'change' : 'changes'} waiting`
+        ? ` · ${tn('note.sync.waiting', s.pending)}`
         : failed > 0
           ? ` · ${refused}`
           : '';
-    return { text: `Offline${waiting}`, tone: 'offline' };
+    return { text: `${t('note.sync.offline')}${waiting}`, tone: 'offline' };
   }
   // M12: a folder move job runs on the server; the chip says so until it is done.
-  if (extra.movingFolder) return { text: 'Moving folder…', tone: 'busy' };
-  if (s.pending > 0) return { text: 'Syncing…', tone: 'busy' };
+  if (extra.movingFolder) return { text: t('note.sync.movingFolder'), tone: 'busy' };
+  if (s.pending > 0) return { text: t('note.sync.syncing'), tone: 'busy' };
   const n = s.downloading ?? 0;
-  if (n > 0) {
-    return { text: `Downloading ${n} ${n === 1 ? 'attachment' : 'attachments'}…`, tone: 'busy' };
-  }
+  if (n > 0) return { text: tn('note.sync.downloading', n), tone: 'busy' };
   // Refused writes are never resent: they wait for the user, not for a sync.
   if (failed > 0) return { text: refused, tone: 'error' };
   // A routine poll (nothing to send, synced before) doesn't flash "Syncing…".
-  if (s.syncing && s.lastSyncedAt === undefined) return { text: 'Syncing…', tone: 'busy' };
-  return { text: 'Synced', tone: 'ok' };
+  if (s.syncing && s.lastSyncedAt === undefined)
+    return { text: t('note.sync.syncing'), tone: 'busy' };
+  return { text: t('note.sync.synced'), tone: 'ok' };
 }
 
 /** Menu items that need the server: disabled offline, with a tooltip saying why. */
@@ -45,7 +50,7 @@ export function onlineOnly<T extends object>(
   item: T,
   offline: boolean,
 ): T | (T & { disabled: true; hint: string }) {
-  return offline ? { ...item, disabled: true, hint: OFFLINE_HINT } : item;
+  return offline ? { ...item, disabled: true, hint: offlineHint() } : item;
 }
 
 /**
@@ -58,7 +63,7 @@ export const needsServerFor = (offline: boolean, noteId: string | undefined): bo
 
 /** "Share…" (public link or Markdown): disabled where the note can't be read from the server. */
 export function shareAction(onSelect: () => void, localOnly: boolean) {
-  return onlineOnly({ label: 'Share…', onSelect }, localOnly);
+  return onlineOnly({ label: t('note.share'), onSelect }, localOnly);
 }
 
 /**

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '../api';
+import { type Locale, useT } from '../i18n';
 import { Modal } from '../ui/Modal';
 
 type Props = {
@@ -12,9 +13,19 @@ type Props = {
   onClose: () => void;
 };
 
-const fmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const formats = new Map<Locale, Intl.DateTimeFormat>();
+/** One formatter per language, made when first needed. */
+function fmt(locale: Locale): Intl.DateTimeFormat {
+  let f = formats.get(locale);
+  if (!f) {
+    f = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+    formats.set(locale, f);
+  }
+  return f;
+}
 
 export function HistoryDrawer({ vaultId, noteId, title, canRestore, onRestore, onClose }: Props) {
+  const { t, locale } = useT();
   const history = useQuery({
     queryKey: ['history', vaultId, noteId],
     queryFn: () => api.history(vaultId, noteId),
@@ -34,14 +45,14 @@ export function HistoryDrawer({ vaultId, noteId, title, canRestore, onRestore, o
   const [busy, setBusy] = useState(false);
 
   return (
-    <Modal title={`History of “${title}”`} onClose={onClose} variant="drawer">
+    <Modal title={t('note.history.title', { title })} onClose={onClose} variant="drawer">
       {history.isError ? (
         <p className="field-error" role="alert">
-          Couldn't load the history: {String(history.error)}
+          {t('note.history.loadFailed', { error: String(history.error) })}
         </p>
       ) : (
         <div className="history">
-          <ol className="history-list" aria-label="Versions, newest first">
+          <ol className="history-list" aria-label={t('note.history.versions')}>
             {versions.map((v) => (
               <li key={v.version}>
                 <button
@@ -54,22 +65,22 @@ export function HistoryDrawer({ vaultId, noteId, title, canRestore, onRestore, o
                   }}
                 >
                   <span className="history-v">
-                    Version {v.version}
-                    {v.version === current && <em> current</em>}
+                    {t('note.history.version', { version: v.version })}
+                    {v.version === current && <em> {t('note.history.current')}</em>}
                   </span>
-                  <small>{fmt.format(new Date(v.updatedAt))}</small>
+                  <small>{fmt(locale).format(new Date(v.updatedAt))}</small>
                 </button>
               </li>
             ))}
           </ol>
-          <section className="history-preview" aria-label="Preview">
+          <section className="history-preview" aria-label={t('note.history.preview')}>
             {preview.data ? (
-              <pre>{preview.data.body || '(empty)'}</pre>
+              <pre>{preview.data.body || t('note.history.empty')}</pre>
             ) : preview.isError ? (
-              <p className="field-error">Couldn't load this version.</p>
+              <p className="field-error">{t('note.history.versionFailed')}</p>
             ) : (
               <p className="panel-note">
-                {selected === undefined ? 'No versions yet.' : 'Loading…'}
+                {selected === undefined ? t('note.history.none') : t('common.loading')}
               </p>
             )}
             {error && (
@@ -91,7 +102,7 @@ export function HistoryDrawer({ vaultId, noteId, title, canRestore, onRestore, o
                     else onClose();
                   }}
                 >
-                  Restore version {selected}
+                  {t('note.history.restore', { version: selected })}
                 </button>
               </div>
             )}
